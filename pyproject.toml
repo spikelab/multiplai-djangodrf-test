@@ -1,0 +1,34 @@
+[project]
+name = "multiplai-djangodrf-test"
+version = "0.1.0"
+description = "A Django + DRF backend used as a benchmark target for code review and build tools."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "django>=5.2.20,<5.3",
+    "djangorestframework>=3.18.3,<3.19",
+    "django-filter>=26.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-django>=4.14.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+python_files = ["test_*.py"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["**/migrations/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ"]

@@ -1,0 +1,21 @@
+# Settings for buildme and pm-spec (multiplai-dev / multiplai-pm).
+
+context: |
+  A multi-tenant invoicing and subscriptions API built with Django 5.2 and
+  Django REST Framework. Backend only, SQLite only, no outside services.
+  Managed with uv, linted with ruff, tested with pytest-django.
+
+memory_files:
+  # The stack key picks buildme's Django/DRF reference doc
+  # (django-drf-best-practices.md); the list holds the memory files the
+  # build's agents get for this stack.
+  stacks:
+    django:
+      - python.md
+
+reference_docs:
+  django:
+    - django-drf-best-practices.md
+
+tdd:
+  test_command: "uv run pytest -q"
