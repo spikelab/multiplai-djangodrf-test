@@ -253,6 +253,21 @@ def delete_line(*, line: LineItem, actor) -> None:
         recalculate_totals(invoice)
 
 
+def _record_invoice_event(
+    invoice: Invoice, actor, action: str, from_state: str, to_state: str
+) -> None:
+    """Audit a status change, with the invoice's read form at this moment as `data`."""
+    audit_services.record_event(
+        invoice.organization,
+        actor,
+        action,
+        invoice,
+        from_state,
+        to_state,
+        InvoiceReadSerializer(invoice).data,
+    )
+
+
 def settle_if_due(invoice: Invoice, *, actor) -> Invoice:
     """Mark a cleared open or uncollectible invoice paid; otherwise change nothing.
 
@@ -265,15 +280,7 @@ def settle_if_due(invoice: Invoice, *, actor) -> Invoice:
     prior_status = invoice.status
     invoice.status = InvoiceStatus.PAID
     invoice.save(update_fields=["status", "updated_at"])
-    audit_services.record_event(
-        invoice.organization,
-        actor,
-        "invoice.paid",
-        invoice,
-        prior_status,
-        InvoiceStatus.PAID,
-        InvoiceReadSerializer(invoice).data,
-    )
+    _record_invoice_event(invoice, actor, "invoice.paid", prior_status, InvoiceStatus.PAID)
     return invoice
 
 
@@ -296,6 +303,23 @@ def _ensure_sequence(organization_id: int) -> None:
         organization_id=organization_id,
         last_number=max((int(number[4:]) for number in used), default=0),
     )
+
+
+def _issue(invoice: Invoice, *, issued_at: datetime | None) -> None:
+    """Give the draft its organization's next number and its dates, and save it as open.
+
+    The due date uses the organization's current payment terms, read fresh here.
+    """
+    organization_id = invoice.organization_id
+    _ensure_sequence(organization_id)
+    sequence_number = bump_sequence(organization_id)
+    organization = Organization.objects.get(pk=organization_id)
+    invoice.organization = organization
+    invoice.number = f"INV-{sequence_number:06d}"
+    invoice.issued_at = issued_at or timezone.now()
+    invoice.due_at = invoice.issued_at + timedelta(days=organization.payment_terms_days)
+    invoice.status = InvoiceStatus.OPEN
+    invoice.save(update_fields=["number", "issued_at", "due_at", "status", "updated_at"])
 
 
 def finalize_invoice(
@@ -325,22 +349,8 @@ def finalize_invoice(
             )
         if not fresh.lines.exists():
             raise BadRequest(NO_LINES)
-        _ensure_sequence(fresh.organization_id)
-        number = bump_sequence(fresh.organization_id)
-        organization = Organization.objects.get(pk=fresh.organization_id)
-        fresh.organization = organization
-        fresh.number = f"INV-{number:06d}"
-        fresh.issued_at = issued_at or timezone.now()
-        fresh.due_at = fresh.issued_at + timedelta(days=organization.payment_terms_days)
-        fresh.status = InvoiceStatus.OPEN
-        fresh.save(update_fields=["number", "issued_at", "due_at", "status", "updated_at"])
-        audit_services.record_event(
-            organization,
-            actor,
-            "invoice.finalized",
-            fresh,
-            InvoiceStatus.DRAFT,
-            InvoiceStatus.OPEN,
-            InvoiceReadSerializer(fresh).data,
+        _issue(fresh, issued_at=issued_at)
+        _record_invoice_event(
+            fresh, actor, "invoice.finalized", InvoiceStatus.DRAFT, InvoiceStatus.OPEN
         )
         return settle_if_due(fresh, actor=actor)
