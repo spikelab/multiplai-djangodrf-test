@@ -1042,7 +1042,7 @@ Deleting an organization, customer, product, price or user is therefore refused,
 
 Staff can add and change rows of the other five models of this component in admin, within these limits:
 - On the change pages of `Membership`, `Customer`, `Product` and `Price`, `organization` SHALL be read-only, so a row never moves to another organization after it is added. On the `Membership` change page, and in existing rows of the `Organization` membership inline, `user` SHALL also be read-only, so only `role` can be changed.
-- A price SHALL be immutable in admin as it is through the API (see "A price can only be deactivated after creation"). On the `Price` change page every field except `active` SHALL be read-only, and values posted for them are not applied. A save that sets `active` from false to true SHALL be refused with a form error and change nothing.
+- A price SHALL be immutable in admin as it is through the API (see "A price can only be deactivated after creation"). On the `Price` change page every field except `active` SHALL be read-only, and values posted for them are not applied. A save that sets `active` from false to true SHALL be refused with a form error and change nothing. Staff SHALL NOT delete a price in admin, whether or not any record references it: the `Price` admin offers no delete, and a posted delete confirmation gets 403 and changes nothing.
 - The `Price` add page SHALL apply the field rules of "Price creation and validation" to `currency`, `unit_amount`, `type`, `interval` and `interval_count`, and SHALL refuse a `product` whose organization differs from the price's organization. Each refusal is a form error with the message the API gives for that field, and no price is saved.
 
 Other admin edits are held to the database constraints and the `on_delete` rules, not to this component's API rules; for example, the last-owner rule does not apply. Membership adds, role changes and deletes made in admin, including through the `Organization` inline, SHALL each write one audit row through `record_event` in the same transaction as the change, with the staff user as actor and the action, states, `object_id` and `data` given in "Membership changes write audit rows". An admin save that leaves a membership's role unchanged writes no row. Other admin edits of this component write no audit row. Each later component states, for each of its own models, whether Django admin may add, change or delete it, and whether admin edits are held to that component's rules.
@@ -1080,6 +1080,11 @@ The `Organization` add and change pages SHALL offer an inline for memberships. T
 - **THEN** after the first post a fresh read shows every field as the test read it before the request
 - **AND** after the second post the price is inactive with its other fields unchanged
 - **AND** the third post shows a form error and the price stays inactive
+
+#### Scenario: Price cannot be deleted in admin
+- **WHEN** a superuser posts the admin delete confirmation for an `acme` price that no record references
+- **THEN** the response is 403
+- **AND** the price still exists and a fresh read shows every field as the test read it before the request
 
 #### Scenario: Price added in admin follows the creation rules
 - **WHEN** a superuser posts the Price add form for a recurring `acme` price with no `interval`, and then for an `acme` price whose `product` is a `beta` product
