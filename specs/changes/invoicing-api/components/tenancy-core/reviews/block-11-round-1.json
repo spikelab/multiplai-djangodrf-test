@@ -1,0 +1,215 @@
+{
+  "generated_at": "2026-12-11T13:29:42.236074+00:00",
+  "kind": "review",
+  "block": {
+    "number": 11,
+    "name": "Operators view customers, catalogue and audit rows in Django admin; prices stay immutable"
+  },
+  "round": 1,
+  "head_sha": "99b65a249061eedb40090377a36c56837156569e",
+  "reviewed_sha": "99b65a249061eedb40090377a36c56837156569e",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Price rules stay in catalog/validation.py and are shared by the serializer and `PriceAddForm`. `PRICE_IMMUTABLE` was moved there, not copied. The admin modules import only their own models, validation and Django. Small duplication remains: the `Invalid pk` message is written out again as an f-string at catalog/admin.py:67, and also appears at catalog/services.py:100. `INTEGER_INVALID` (catalog/admin.py:15) hand-copies DRF's message instead of deriving it.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "All block acceptance criteria have tests with outcome assertions: status codes, exact messages, full-row `model_to_dict` before/after, and AuditLog counts unchanged. There are no mocks. Gaps: no test for an email clash on the Customer change page (which currently gives a 500, see findings), no negative `interval_count` case on the add form, no blank-currency case, and no fresh-clone or `git diff main` check (the test_writer's note says these are left to the reviewer).",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "All Build items match the spec: `CustomerAdmin` fields, list_display and readonly org; `ProductAdmin`; `PriceAddForm` and `PriceChangeForm` Meta and clean logic; `PriceAdmin` get_form, readonly fields, delete permission and actions; `AuditLogAdmin` permissions and list_display. No admin path writes an audit row. The GREEN evidence shows only `pytest` (391 passed). No output is shown for ruff, `manage.py check`, migrate or `makemigrations --check` on a fresh clone, so that block criterion is claimed but unevidenced.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 4,
+      "evidence": "The add form and the API share validators and messages for currency, interval rules, interval_count 0 and a foreign product. There are seams. A negative `interval_count` gets Django's 'greater than or equal to 0.' in admin (the `PositiveSmallIntegerField` formfield sets min_value=0) but 'greater than or equal to 1.' from the API. A blank currency gets 'This field is required.' in admin but 'Currency must be a 3-letter code.' from the API. The Customer change page skips the `customer_email_ci_per_org` constraint check because `organization` is read-only, so a clashing email surfaces as an IntegrityError.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 4,
+      "evidence": "PROTECT FKs and `has_delete_permission=False` keep prices and audit rows from being deleted. The admin write paths use plain ModelAdmin saves with no lock, as the spec allows. As a result, (a) a Customer change-page email clash hits the DB constraint as an unhandled IntegrityError, and (b) `PriceChangeForm` checks reactivation against the instance read at request start, while `obj.save()` rewrites every column. A concurrent API deactivation can therefore be undone by an admin save that keeps `active` checked.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 4.0,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.0"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "Changing a customer's email on the admin change page to one that already exists in the same organization in another case raises an unhandled IntegrityError (500) instead of a form error. `organization` is read-only there, so Django's ModelForm excludes it from validation, and `UniqueConstraint.validate` skips any constraint whose expressions reference an excluded field.",
+      "severity": "Minor",
+      "confidence": 0.72,
+      "evidence": "customers/admin.py:14-17 `get_readonly_fields` returns (\"organization\",) on change. customers/models.py:16-18 `UniqueConstraint(Lower(\"email\"), \"organization\", name=\"customer_email_ci_per_org\")`. The installed django/db/models/constraints.py:670-674 reads `# Ignore constraints with excluded fields. if exclude and any(self._expression_refs_exclude(model, expression, exclude) ...)`. Fix: add a `CustomerAdmin` change form whose `clean_email` checks `Customer.objects.filter(organization_id=self.instance.organization_id, email__iexact=...).exclude(pk=self.instance.pk)`. It could reuse the API's clash check and message from customers/services.py (e.g. `email_taken`) so admin and API agree. Also add a test that posts a case-variant duplicate email on the change page and expects a form error and unchanged state.",
+      "dimension": "Integration Coherence",
+      "file_path": "customers/admin.py",
+      "line": 14,
+      "reviewers": [],
+      "finding_id": "B11-R1-F1",
+      "defect_class": "DB constraint unvalidated in admin form, 500 on clash",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "The Price add form refuses a negative `interval_count` with a message different from the API's. The model's `PositiveSmallIntegerField` formfield applies min_value=0, so `-1` gets 'Ensure this value is greater than or equal to 0.' and never reaches `validate_price_fields`. The API has no min_value on `interval_count` (catalog/serializers.py:35-38) and answers 'Ensure this value is greater than or equal to 1.' for a recurring price, or 'Must be empty for one-off prices.' for a one-off price.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "catalog/admin.py:31-50 `PriceAddForm` declares only `currency` explicitly, so `interval_count` uses the model formfield. catalog/serializers.py:35 comment: `# No min_value: the >= 1 rule comes from validate_price_fields.` catalog/admin.py:57 `if {\"type\", \"interval\", \"interval_count\"} <= cleaned.keys():` skips the shared check once the field-level min fails. Fix: declare `interval_count = forms.IntegerField(required=False, max_value=MAX_INTERVAL_COUNT, error_messages={...})` with no min_value, mirroring the serializer, so `validate_price_fields` produces the message.",
+      "dimension": "Integration Coherence",
+      "file_path": "catalog/admin.py",
+      "line": 44,
+      "reviewers": [],
+      "finding_id": "B11-R1-F2",
+      "defect_class": "admin/API validation message divergence",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "The fresh-clone criteria (ruff, `manage.py check`, migrate and `makemigrations --check` against a temp DB, and `git diff main` showing protected files unchanged) have no evidence in the report. The GREEN evidence shows only `pytest` with 391 passed.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "The implementer report's GREEN section contains only pytest output. The implementation notes say: 'The fresh-clone and \"git diff main\" criteria are left to the reviewer and the existing test_migrations.py and test_smoke.py'. The diff itself touches none of the protected files (ci.yml, test_smoke.py, config/views.py, pyproject.toml, settings.py), which supports the `git diff main` criterion for this block.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md",
+      "line": 117,
+      "reviewers": [],
+      "finding_id": "B11-R1-F3",
+      "defect_class": "unevidenced acceptance criterion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "A blank currency on the Price add page gets Django's 'This field is required.', while the API's `CurrencyField` maps blank to 'Currency must be a 3-letter code.' The implementer's note acknowledges this choice, but it is still a message the admin and API do not share.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "catalog/admin.py:33 `currency = forms.CharField()` (default required message). catalog/fields.py:11 `default_error_messages = {\"blank\": CURRENCY_INVALID}`. Fix if parity is wanted: `forms.CharField(error_messages={\"required\": CURRENCY_INVALID})`.\nREJECTED: This is a recorded decision. The implementer's notes in the diff say the spec doesn't define the blank-currency message on the add page, and that Django's 'This field is required.' is kept on purpose. The spec names no message for blank currency in admin, so this is a choice rather than a deviation.",
+      "dimension": "Integration Coherence",
+      "file_path": "catalog/admin.py",
+      "line": 33,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "admin/API validation message divergence",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a recorded decision. The implementer's notes in the diff say the spec doesn't define the blank-currency message on the add page, and that Django's 'This field is required.' is kept on purpose. The spec names no message for blank currency in admin, so this is a choice rather than a deviation."
+    },
+    {
+      "claim": "The reactivation guard in `PriceChangeForm.clean` compares against the instance read at the start of the admin request, and ModelAdmin's `save_model` then writes every column from that stale instance. Suppose an API PATCH `{\"active\": false}` commits between the admin's GET/read and its POST with `active` still checked. The admin save then silently reactivates the price, bypassing immutability, with no audit row.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "catalog/admin.py:78-80 `# self.instance still holds the stored values ...` `if not self.instance.active and cleaned.get(\"active\"): raise ValidationError(PRICE_IMMUTABLE)`. There is no `save_model` override, so the default `obj.save()` updates all fields. Fix: override `PriceAdmin.save_model` on change to write only the deactivation, e.g. `Price.objects.filter(pk=obj.pk, active=True).update(active=False)` when `active` went to False, and do nothing otherwise. Alternatively, re-read under `locking.lock_row(Price, pk)` before saving.\nREJECTED: The scenario misreads the admin flow. `changeform_view` re-reads the object with `get_object` on the POST, not at the earlier GET. It also runs inside `transaction.atomic`, and on this SQLite backend a concurrent commit between that read and the write would surface as a locked or busy error, not a silent overwrite. The form only carries `active`, and the guard compares against the value read in the same transaction. The spec asks for no locking or audit in admin edits, so the suggested `lock_row` or conditional-update rework goes beyond the block.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "catalog/admin.py",
+      "line": 76,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "stale-read full-row save bypasses invariant",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The scenario misreads the admin flow. `changeform_view` re-reads the object with `get_object` on the POST, not at the earlier GET. It also runs inside `transaction.atomic`, and on this SQLite backend a concurrent commit between that read and the write would surface as a locked or busy error, not a silent overwrite. The form only carries `active`, and the guard compares against the value read in the same transaction. The spec asks for no locking or audit in admin edits, so the suggested `lock_row` or conditional-update rework goes beyond the block."
+    },
+    {
+      "claim": "The foreign-product refusal message is written out a second time as its own f-string in the admin form, duplicating the same literal in the price service. The two copies can drift apart.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "catalog/admin.py:67 `self.add_error(\"product\", f'Invalid pk \"{product.pk}\" - object does not exist.')` and catalog/services.py:100 `{\"product\": [f'Invalid pk \"{product_id}\" - object does not exist.']}`. Fix: put an `INVALID_PK = 'Invalid pk \"{pk}\" - object does not exist.'` template in catalog/validation.py and format it in both places.\nREJECTED: This is a style preference. The string is a fixed contract shared across the whole build (`{\"<field>\": [\"Invalid pk \\\"<id>\\\" - object does not exist.\"]}`), and it is DRF's standard `does_not_exist` text, not a project-defined message that could drift. Both copies match the spec exactly, and the project's standards don't require centralizing it.",
+      "dimension": "Code Architecture",
+      "file_path": "catalog/admin.py",
+      "line": 67,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "duplicated message literal",
+      "other_locations": [
+        "catalog/services.py:100"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a style preference. The string is a fixed contract shared across the whole build (`{\"<field>\": [\"Invalid pk \\\"<id>\\\" - object does not exist.\"]}`), and it is DRF's standard `does_not_exist` text, not a project-defined message that could drift. Both copies match the spec exactly, and the project's standards don't require centralizing it."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "Changing a customer's email on the admin change page to one that already exists in the same organization in another case raises an unhandled IntegrityError (500) instead of a form error. `organization` is read-only there, so Django's ModelForm excludes it from validation, and `UniqueConstraint.validate` skips any constraint whose expressions reference an excluded field.",
+      "severity": "Minor",
+      "confidence": 0.72,
+      "evidence": "customers/admin.py:14-17 `get_readonly_fields` returns (\"organization\",) on change. customers/models.py:16-18 `UniqueConstraint(Lower(\"email\"), \"organization\", name=\"customer_email_ci_per_org\")`. The installed django/db/models/constraints.py:670-674 reads `# Ignore constraints with excluded fields. if exclude and any(self._expression_refs_exclude(model, expression, exclude) ...)`. Fix: add a `CustomerAdmin` change form whose `clean_email` checks `Customer.objects.filter(organization_id=self.instance.organization_id, email__iexact=...).exclude(pk=self.instance.pk)`. It could reuse the API's clash check and message from customers/services.py (e.g. `email_taken`) so admin and API agree. Also add a test that posts a case-variant duplicate email on the change page and expects a form error and unchanged state.",
+      "dimension": "Integration Coherence",
+      "file_path": "customers/admin.py",
+      "line": 14,
+      "reviewers": [],
+      "finding_id": "B11-R1-F1",
+      "defect_class": "DB constraint unvalidated in admin form, 500 on clash",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "The Price add form refuses a negative `interval_count` with a message different from the API's. The model's `PositiveSmallIntegerField` formfield applies min_value=0, so `-1` gets 'Ensure this value is greater than or equal to 0.' and never reaches `validate_price_fields`. The API has no min_value on `interval_count` (catalog/serializers.py:35-38) and answers 'Ensure this value is greater than or equal to 1.' for a recurring price, or 'Must be empty for one-off prices.' for a one-off price.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "catalog/admin.py:31-50 `PriceAddForm` declares only `currency` explicitly, so `interval_count` uses the model formfield. catalog/serializers.py:35 comment: `# No min_value: the >= 1 rule comes from validate_price_fields.` catalog/admin.py:57 `if {\"type\", \"interval\", \"interval_count\"} <= cleaned.keys():` skips the shared check once the field-level min fails. Fix: declare `interval_count = forms.IntegerField(required=False, max_value=MAX_INTERVAL_COUNT, error_messages={...})` with no min_value, mirroring the serializer, so `validate_price_fields` produces the message.",
+      "dimension": "Integration Coherence",
+      "file_path": "catalog/admin.py",
+      "line": 44,
+      "reviewers": [],
+      "finding_id": "B11-R1-F2",
+      "defect_class": "admin/API validation message divergence",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "The fresh-clone criteria (ruff, `manage.py check`, migrate and `makemigrations --check` against a temp DB, and `git diff main` showing protected files unchanged) have no evidence in the report. The GREEN evidence shows only `pytest` with 391 passed.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "The implementer report's GREEN section contains only pytest output. The implementation notes say: 'The fresh-clone and \"git diff main\" criteria are left to the reviewer and the existing test_migrations.py and test_smoke.py'. The diff itself touches none of the protected files (ci.yml, test_smoke.py, config/views.py, pyproject.toml, settings.py), which supports the `git diff main` criterion for this block.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md",
+      "line": 117,
+      "reviewers": [],
+      "finding_id": "B11-R1-F3",
+      "defect_class": "unevidenced acceptance criterion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
