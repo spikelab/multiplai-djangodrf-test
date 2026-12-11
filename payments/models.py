@@ -46,3 +46,26 @@ class Refund(models.Model):
 
     def __str__(self) -> str:
         return f"Refund {self.pk} of {self.amount} on payment {self.payment_id}"
+
+
+class CreditNote(models.Model):
+    """An amount taken off an open invoice's balance, in integer minor units; issued, never
+    changed."""
+
+    organization = models.ForeignKey(
+        "tenancy.Organization", on_delete=models.PROTECT, related_name="credit_notes"
+    )
+    invoice = models.ForeignKey(
+        "invoicing.Invoice", on_delete=models.PROTECT, related_name="credit_notes"
+    )
+    amount = models.PositiveBigIntegerField()
+    reason = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gte=1), name="credit_note_amount_gte_1"),
+        ]
+
+    def __str__(self) -> str:
+        return f"Credit note {self.pk} of {self.amount} on invoice {self.invoice_id}"

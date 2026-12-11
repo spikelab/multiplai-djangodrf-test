@@ -14,3 +14,4 @@ PAYMENT_STATUS = "Payments can be recorded only on open or uncollectible invoice
 PAYMENT_CURRENCY_MISMATCH = "Payment currency must match the invoice currency ({currency})."
 AMOUNT_EXCEEDS_DUE = "Amount exceeds the amount due ({amount_due})."
 REFUND_EXCEEDS_PAYMENT = "Refunds would exceed the payment amount ({remaining} remaining)."
+CREDIT_NOTE_STATUS = "Credit notes can be issued only on open invoices."

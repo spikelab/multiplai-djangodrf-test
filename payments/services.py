@@ -11,6 +11,7 @@ from rest_framework.exceptions import ValidationError
 from audit import services as audit_services
 from invoicing.messages import (
     AMOUNT_EXCEEDS_DUE,
+    CREDIT_NOTE_STATUS,
     INVALID_PK,
     PAYMENT_CURRENCY_MISMATCH,
     PAYMENT_STATUS,
@@ -18,8 +19,12 @@ from invoicing.messages import (
 )
 from invoicing.models import Invoice, InvoiceStatus
 from invoicing.services import lock_invoice, settle_if_due
-from payments.models import Payment, Refund
-from payments.serializers import PaymentReadSerializer, RefundReadSerializer
+from payments.models import CreditNote, Payment, Refund
+from payments.serializers import (
+    CreditNoteReadSerializer,
+    PaymentReadSerializer,
+    RefundReadSerializer,
+)
 from tenancy import hooks
 from tenancy.roles import Role
 
@@ -37,6 +42,10 @@ def _check_payable(invoice: Invoice, *, amount: int, currency: str) -> None:
         raise ValidationError(
             {"currency": [PAYMENT_CURRENCY_MISMATCH.format(currency=invoice.currency)]}
         )
+    _check_within_due(invoice, amount=amount)
+
+
+def _check_within_due(invoice: Invoice, *, amount: int) -> None:
     amount_due = invoice.amount_due
     if amount > amount_due:
         raise ValidationError({"amount": [AMOUNT_EXCEEDS_DUE.format(amount_due=amount_due)]})
@@ -137,3 +146,47 @@ def record_refund(*, payment: Payment, amount: int, reason: str, actor) -> Refun
             RefundReadSerializer(refund).data,
         )
     return refund
+
+
+def _check_creditable(invoice: Invoice, *, amount: int) -> None:
+    """Refuse the credit note on the invoice's fresh read: status, then amount."""
+    if invoice.status != InvoiceStatus.OPEN:
+        raise ValidationError({"invoice": [CREDIT_NOTE_STATUS]})
+    _check_within_due(invoice, amount=amount)
+
+
+def issue_credit_note(*, invoice: Invoice, amount: int, reason: str, actor) -> CreditNote:
+    """Credit part of an open invoice's balance, settling it when cleared.
+
+    Only `invoice.pk` and `invoice.organization_id` are trusted; every check runs on the fresh
+    read taken after the invoice's write lock.
+    """
+    hooks.before_transaction("payments.issue_credit_note", invoice_id=invoice.pk)
+    with transaction.atomic():
+        fresh = lock_invoice(
+            invoice.pk,
+            not_found=ValidationError({"invoice": [INVALID_PK.format(pk=invoice.pk)]}),
+            actor=actor,
+            organization_id=invoice.organization_id,
+            min_role=Role.ADMIN,
+        )
+        _check_creditable(fresh, amount=amount)
+        credit_note = CreditNote.objects.create(
+            organization_id=fresh.organization_id,
+            invoice=fresh,
+            amount=amount,
+            reason=reason,
+        )
+        Invoice.objects.filter(pk=fresh.pk).update(amount_credited=F("amount_credited") + amount)
+        fresh.refresh_from_db()
+        audit_services.record_event(
+            fresh.organization,
+            actor,
+            "credit_note.created",
+            credit_note,
+            None,
+            None,
+            CreditNoteReadSerializer(credit_note).data,
+        )
+        settle_if_due(fresh, actor=actor)
+    return credit_note

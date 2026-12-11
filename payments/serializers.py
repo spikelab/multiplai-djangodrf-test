@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from catalog.fields import CurrencyField
 from invoicing.models import Invoice
-from payments.models import Payment, Refund
+from payments.models import CreditNote, Payment, Refund
 from tenancy.fields import TenantPrimaryKeyRelatedField
 
 
@@ -35,5 +35,18 @@ class RefundReadSerializer(serializers.ModelSerializer):
 
 class RefundCreateSerializer(serializers.Serializer):
     payment = TenantPrimaryKeyRelatedField(queryset=Payment.objects.all())
+    amount = serializers.IntegerField(min_value=1)
+    reason = serializers.CharField()
+
+
+class CreditNoteReadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CreditNote
+        fields = ("id", "organization", "invoice", "amount", "reason", "created_at")
+        read_only_fields = fields
+
+
+class CreditNoteCreateSerializer(serializers.Serializer):
+    invoice = TenantPrimaryKeyRelatedField(queryset=Invoice.objects.all())
     amount = serializers.IntegerField(min_value=1)
     reason = serializers.CharField()

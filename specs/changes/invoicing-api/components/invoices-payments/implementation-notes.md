@@ -75,3 +75,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec does not say whether `reason` may be blank; the tests require it to be present and not blank, as refunds do. The audit row's `object_type` is "creditnote" (from `_meta.model_name`). `tests/factories.py` already failed `ruff format --check` because of `make_payment`'s wrapping; left as is.
+
+## Block 7 — Credit notes, and the full money-movement picture (implementer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  No admin registrations exist yet for the invoicing or payments models, although the invoicing-wiring spec requires them; no test in this block covers that, so I left it alone. I regenerated payments/0001_initial.py to add CreditNote, as block 6 did for Refund, instead of adding a 0002.

@@ -4,8 +4,10 @@ from invoicing.messages import INVOICE_LOCKED
 from invoicing.views import ReadFormMixin
 from payments import services
 from payments.filters import PaymentFilter
-from payments.models import Payment, Refund
+from payments.models import CreditNote, Payment, Refund
 from payments.serializers import (
+    CreditNoteCreateSerializer,
+    CreditNoteReadSerializer,
     PaymentCreateSerializer,
     PaymentReadSerializer,
     RefundCreateSerializer,
@@ -70,6 +72,34 @@ class RefundViewSet(
         with locking.api_lock_conflict(INVOICE_LOCKED):
             serializer.instance = services.record_refund(
                 payment=data["payment"],
+                amount=data["amount"],
+                reason=data["reason"],
+                actor=self.request.user,
+            )
+
+
+class CreditNoteViewSet(
+    ReadFormMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    TenantGenericViewSet,
+):
+    """Credit notes of the organization: every member reads; admins and above issue them.
+    Credit notes are immutable, so no update or delete is offered."""
+
+    read_serializer_class = CreditNoteReadSerializer
+    write_serializer_classes = {"create": CreditNoteCreateSerializer}
+    min_roles = {"create": Role.ADMIN}
+
+    def get_queryset(self):
+        return CreditNote.objects.filter(organization=self.organization).order_by("id")
+
+    def perform_create(self, serializer) -> None:
+        data = serializer.validated_data
+        with locking.api_lock_conflict(INVOICE_LOCKED):
+            serializer.instance = services.issue_credit_note(
+                invoice=data["invoice"],
                 amount=data["amount"],
                 reason=data["reason"],
                 actor=self.request.user,
