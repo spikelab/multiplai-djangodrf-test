@@ -15,6 +15,7 @@ from invoicing import services as invoicing_services
 from invoicing.models import Invoice
 from subscriptions.messages import (
     ALREADY_CANCELED,
+    ALREADY_SCHEDULED,
     CUSTOMER_ARCHIVED,
     INVALID_PK,
     PRICE_INACTIVE,
@@ -190,6 +191,45 @@ def change_price(*, subscription: Subscription, price_id: int | None, actor) -> 
             fresh,
             str(old_price_id),
             str(new.pk),
+            SubscriptionSerializer(fresh).data,
+        )
+        return fresh
+
+
+def cancel_subscription(
+    *, subscription: Subscription, at_period_end: bool, actor, require_role: str | None = "admin"
+) -> Subscription:
+    """Schedule the cancel for the period end, or cancel at once. Reads only the instance's pk
+    and organization, so a stale instance is safe; never writes the period fields or invoices.
+    With `require_role=None` the caller is not re-checked."""
+    hooks.before_transaction("subscriptions.cancel_subscription", subscription_id=subscription.pk)
+    with transaction.atomic():
+        locking.lock_row(Subscription, subscription.pk)
+        if require_role is not None:
+            recheck_caller(
+                organization_id=subscription.organization_id, user=actor, min_role=require_role
+            )
+        fresh = Subscription.objects.select_related("organization").get(pk=subscription.pk)
+        if fresh.status == SubscriptionStatus.CANCELED:
+            raise Conflict(ALREADY_CANCELED)
+        if at_period_end and fresh.cancel_at_period_end:
+            raise Conflict(ALREADY_SCHEDULED)
+
+        if at_period_end:
+            fresh.cancel_at_period_end = True
+            save_fields(fresh, ["cancel_at_period_end"])
+            action, to_state = "subscription.cancel_scheduled", SubscriptionStatus.ACTIVE
+        else:
+            fresh.status = SubscriptionStatus.CANCELED
+            save_fields(fresh, ["status"])
+            action, to_state = "subscription.canceled", SubscriptionStatus.CANCELED
+        audit_services.record_event(
+            fresh.organization,
+            actor,
+            action,
+            fresh,
+            SubscriptionStatus.ACTIVE,
+            to_state,
             SubscriptionSerializer(fresh).data,
         )
         return fresh

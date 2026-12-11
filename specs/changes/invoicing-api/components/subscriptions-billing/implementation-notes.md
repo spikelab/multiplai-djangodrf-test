@@ -35,3 +35,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The block says the race scenario is added under tests/, so I wrote `tests/concurrent_scenarios/subscriptions.py` as test support; the module did not exist yet. The stale-instance service test uses `actor=None, require_role=None`; the spec implies this works (`require_role: str | None`, and run_billing hooks cancel through the service) but never states the null-actor case for this service outright.
+
+## Block 5 — Cancel a subscription immediately or at period end (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The block lists `CancelSerializer` under `subscriptions/views.py`. I put it in `subscriptions/serializers.py`, where the project keeps its other subscription serializers, and the view uses it through `write_serializer_classes`. A POST with no body still gets the `default=True` (no false value from form-style input).

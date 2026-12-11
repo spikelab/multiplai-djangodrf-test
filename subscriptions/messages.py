@@ -12,3 +12,4 @@ PRICE_MISMATCH = (
     "New price must have the same currency, interval and interval_count as the current price."
 )
 ALREADY_CANCELED = "Subscription is already canceled."
+ALREADY_SCHEDULED = "Subscription is already scheduled to cancel at period end."

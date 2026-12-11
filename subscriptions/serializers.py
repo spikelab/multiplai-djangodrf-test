@@ -30,3 +30,9 @@ class SubscriptionUpdateSerializer(serializers.Serializer):
     """What a client may send on PATCH: only `price`; every other field is ignored."""
 
     price = TenantPrimaryKeyRelatedField(queryset=Price.objects.all(), required=False)
+
+
+class CancelSerializer(serializers.Serializer):
+    """The cancel body: `at_period_end` defaults to a cancel at the end of the period."""
+
+    at_period_end = serializers.BooleanField(required=False, default=True)
