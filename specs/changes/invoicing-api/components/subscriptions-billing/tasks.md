@@ -47,7 +47,7 @@ This block adds the `Subscription` model, links invoices to a subscription perio
   - `organization = ForeignKey("tenancy.Organization", PROTECT, related_name="subscriptions")`
   - `customer = ForeignKey("customers.Customer", PROTECT, related_name="subscriptions")`
   - `price = ForeignKey("catalog.Price", PROTECT, related_name="subscriptions")`
-  - `status = CharField(max_length=10, choices=SubscriptionStatus.choices, default="active")`
+  - `status = CharField(max_length=10, choices=SubscriptionStatus.choices, default=SubscriptionStatus.ACTIVE)`
   - `current_period_start = DateTimeField()` and `current_period_end = DateTimeField()`
   - `cancel_at_period_end = BooleanField(default=False)`
   - `billing_anchor_day = PositiveSmallIntegerField()`
@@ -67,6 +67,7 @@ Because the read form gains a key, these existing tests are updated:
 - `INVOICE_KEYS` in `tests/test_invoice_drafts.py` (lines 28–33) gains `"subscription"`.
 - The exact `Meta.fields` list in `tests/test_invoice_drafts.py` (lines 432–437) gets `"subscription"` after `"lines"`.
 - `READ_KEYS` in `tests/test_invoice_void.py` (lines 23–28) gains `"subscription"`.
+- `tests/test_invoice_finalize.py` line 173: `len(body) == 22` becomes `len(body) == 23`.
 
 **Admin.** `subscriptions/admin.py` registers `SubscriptionAdmin(ViewOnlyAdmin)`, with:
 - `list_display = ("__str__", "organization", "customer", "price", "status", "current_period_end", "cancel_at_period_end")`;
@@ -78,7 +79,7 @@ Because the read form gains a key, these existing tests are updated:
 - `current_period_start` defaults to `timezone.now()`.
 - `billing_anchor_day` defaults to `current_period_start.day`.
 - `current_period_end` defaults to `period_end(start, interval=price.interval, interval_count=price.interval_count, anchor_day=anchor)`.
-- `status` defaults to `"active"`.
+- `status` defaults to `SubscriptionStatus.ACTIVE`.
 - It saves the subscription and returns it.
 
 **Tests**, in `tests/test_subscription_model.py`:
@@ -99,7 +100,7 @@ Because the read form gains a key, these existing tests are updated:
 - The factory returns an `active` subscription whose `current_period_end > current_period_start`.
 - `tests/test_migrations.py` gains `test_migrate_on_an_empty_file_creates_the_subscription_table_and_invoice_link`. After `migrate`, `subscriptions_subscription` exists and `invoicing_invoice` has a `subscription_id` column.
 
-**Exercise:** `uv run pytest tests/test_subscription_model.py tests/test_migrations.py tests/test_invoice_drafts.py tests/test_invoice_void.py -q`
+**Exercise:** `uv run pytest tests/test_subscription_model.py tests/test_migrations.py tests/test_invoice_drafts.py tests/test_invoice_void.py tests/test_invoice_finalize.py -q`
 
 Interfaces:
 - Produces: `subscriptions.models.SubscriptionStatus(models.TextChoices)`: `ACTIVE = "active"`, `CANCELED = "canceled"`
@@ -144,7 +145,7 @@ This block serves `GET` and `POST /api/orgs/<slug>/subscriptions/` and `GET /api
   8. Set `start = timezone.now()`, `anchor = start.day` and `end = period_end(...)`.
   9. Insert the subscription.
   10. Call `build_period_invoice`, then `invoicing_services.finalize_invoice(inv, actor=actor, issued_at=start)`.
-  11. Call `audit_services.record_event(organization, actor, "subscription.created", sub, None, "active", SubscriptionSerializer(sub).data)`.
+  11. Call `audit_services.record_event(organization, actor, "subscription.created", sub, None, SubscriptionStatus.ACTIVE, SubscriptionSerializer(sub).data)`.
 
 **`subscriptions/views.py`:**
 - `SubscriptionViewSet(ReadFormMixin, ListModelMixin, RetrieveModelMixin, CreateModelMixin, TenantGenericViewSet)`.
@@ -228,7 +229,7 @@ This block adds `PATCH /api/orgs/<slug>/subscriptions/<id>/`, which applies only
   5. If `price_id` is `None`, return `fresh`.
   6. Re-read the new price with `select_related("product").filter(pk=price_id, organization_id=...)`. If it is missing, raise `{"price": [INVALID_PK.format(pk=price_id)]}`.
   7. If `price_id == fresh.price_id`, return `fresh`. Nothing is written and no rule is checked.
-  8. If `fresh.status == "canceled"`, raise `Conflict(ALREADY_CANCELED)`.
+  8. If `fresh.status == SubscriptionStatus.CANCELED`, raise `Conflict(ALREADY_CANCELED)`.
   9. Call `check_subscribable_price(new)`.
   10. If currency, interval or `interval_count` differs from `fresh.price`, raise `{"price": [PRICE_MISMATCH]}`.
   11. Set `fresh.price = new` and call `save_fields(fresh, ["price"])`.
@@ -288,8 +289,8 @@ This block adds `POST /api/orgs/<slug>/subscriptions/<id>/cancel/`. It takes an 
 4. Re-read `fresh`.
 5. If `fresh` is canceled, raise `Conflict(ALREADY_CANCELED)`.
 6. If `at_period_end` is true and `fresh.cancel_at_period_end` is already true, raise `Conflict(ALREADY_SCHEDULED)`.
-7. With `at_period_end` true: set `cancel_at_period_end=True`, call `save_fields(fresh, ["cancel_at_period_end"])`, and record `"subscription.cancel_scheduled"` from `"active"` to `"active"`.
-8. With `at_period_end` false: set `status="canceled"`, call `save_fields(fresh, ["status"])`, and record `"subscription.canceled"` from `"active"` to `"canceled"`.
+7. With `at_period_end` true: set `cancel_at_period_end=True`, call `save_fields(fresh, ["cancel_at_period_end"])`, and record `"subscription.cancel_scheduled"` from `SubscriptionStatus.ACTIVE` to `SubscriptionStatus.ACTIVE`.
+8. With `at_period_end` false: set `status=SubscriptionStatus.CANCELED`, call `save_fields(fresh, ["status"])`, and record `"subscription.canceled"` from `SubscriptionStatus.ACTIVE` to `SubscriptionStatus.CANCELED`.
 
 Both events use `data=SubscriptionSerializer(fresh).data`. The service never writes the period fields and never touches invoices.
 
@@ -336,6 +337,13 @@ Satisfies: subscription-api ("Cancel a subscription": all six scenarios; "Subscr
 
 This block adds `manage.py run_billing [--now <ISO datetime>]`. Each due period is billed or canceled in its own transaction, which takes the subscription's write lock and then works from a fresh read. The run catches up missed periods and prints one summary line. Uniqueness conflicts and locked-database errors are not handled yet: they end the run, and Block 7 turns them into skips.
 
+**Messages.** `subscriptions/messages.py` gains the run's operator-facing format strings. `billing.py` imports them and calls `.format()`; it has no inline message literals:
+- `NOT_BILLED = "run_billing: subscription {id} not billed: {reason}"`
+- `REASON_BAD_INTERVAL = "price {price_id} is not a recurring price with a valid interval"`
+- `REASON_OTHER_ORG = "price or customer belongs to another organization"`
+- `REASON_ANCHOR_RANGE = "billing_anchor_day {day} is out of range"`
+- `REASON_PERIOD_MISMATCH = "current_period_end {end} does not match the period rules"`
+
 **`subscriptions/billing.py` types:**
 - `OutcomeKind(enum.Enum)` has `BILLED`, `CANCELED`, `SKIPPED_ALREADY_BILLED`, `NOT_ACTIVE`, `NOT_DUE` and `REFUSED`.
 - `PeriodOutcome` is a `@dataclass(frozen=True)` with fields `kind: OutcomeKind`, `current_period_end: datetime | None = None` and `reason: str | None = None`.
@@ -346,10 +354,10 @@ This block adds `manage.py run_billing [--now <ISO datetime>]`. Each due period 
 
 | Check | Reason |
 |---|---|
-| The price is not recurring with an `interval` in `("month", "year")` and `interval_count >= 1` | `f"price {price_id} is not a recurring price with a valid interval"` |
-| The price or customer is in another organization | `"price or customer belongs to another organization"` |
-| The anchor day is outside 1–31 | `f"billing_anchor_day {n} is out of range"` |
-| `current_period_end != period_end(current_period_start, …)` | `f"current_period_end {end.isoformat()} does not match the period rules"` |
+| The price is not recurring with an `interval` in `("month", "year")` and `interval_count >= 1` | `REASON_BAD_INTERVAL.format(price_id=price_id)` |
+| The price or customer is in another organization | `REASON_OTHER_ORG` |
+| The anchor day is outside 1–31 | `REASON_ANCHOR_RANGE.format(day=n)` |
+| `current_period_end != period_end(current_period_start, …)` | `REASON_PERIOD_MISMATCH.format(end=end.isoformat())` |
 
 **`bill_next_period`** runs in one `transaction.atomic()`:
 1. `locking.lock_row(Subscription, subscription_id)`.
@@ -357,7 +365,7 @@ This block adds `manage.py run_billing [--now <ISO datetime>]`. Each due period 
 3. If the subscription is not active, return `NOT_ACTIVE`.
 4. If `current_period_start >= expected_start`, return `SKIPPED_ALREADY_BILLED` with the fresh `current_period_end`.
 5. If `current_period_end > now`, return `NOT_DUE`.
-6. If `cancel_at_period_end` is set: set status `canceled`, call `save_fields(fresh, ["status"])`, record `subscription.canceled` with actor `None` from `"active"` to `"canceled"`, and return `CANCELED`.
+6. If `cancel_at_period_end` is set: set status `SubscriptionStatus.CANCELED`, call `save_fields(fresh, ["status"])`, record `subscription.canceled` with actor `None` from `SubscriptionStatus.ACTIVE` to `SubscriptionStatus.CANCELED`, and return `CANCELED`.
 7. If `refusal_reason` gives a reason, return `REFUSED` with it.
 8. Otherwise, bill the period:
    - `start = fresh.current_period_end` and `end = period_end(start, …)`.
@@ -369,12 +377,12 @@ This block adds `manage.py run_billing [--now <ISO datetime>]`. Each due period 
 Any other exception propagates. It rolls back only the current period and ends the run.
 
 **`run`:**
-- It lists `Subscription.objects.filter(status="active", current_period_end__lte=now).order_by("id").values_list("id", "current_period_end")`.
+- It lists `Subscription.objects.filter(status=SubscriptionStatus.ACTIVE, current_period_end__lte=now).order_by("id").values_list("id", "current_period_end")`.
 - For each subscription, it sets `expected` to the listed end and loops. Each pass calls `hooks.before_transaction("subscriptions.billing_period", subscription_id=sid)`, then `bill_next_period`, and handles the outcome:
   - `BILLED`: add 1 to `invoices_created`, add the id to `billed_ids`, set `expected` to the new end, and continue.
   - `SKIPPED_ALREADY_BILLED`: add 1 to `skipped`, set `expected` to the re-read end, and continue.
   - `CANCELED`: add 1 to `canceled` and stop.
-  - `REFUSED`: write `f"run_billing: subscription {sid} not billed: {reason}\n"` to stderr and stop.
+  - `REFUSED`: write `messages.NOT_BILLED.format(id=sid, reason=outcome.reason) + "\n"` to stderr and stop.
   - `NOT_ACTIVE` or `NOT_DUE`: stop.
 
 **Command.** The package `subscriptions/management/__init__.py`, `commands/__init__.py` and `commands/run_billing.py` holds `Command(BaseCommand)`:
@@ -453,6 +461,7 @@ Interfaces:
 - Produces: `subscriptions.billing.bill_next_period(*, subscription_id: int, now: datetime, expected_start: datetime) -> PeriodOutcome`
 - Produces: `subscriptions.billing.run(*, now: datetime, stdout, stderr) -> Summary`
 - Produces: management command `run_billing [--now <ISO datetime>]`
+- Produces: `subscriptions.messages.NOT_BILLED`, `REASON_BAD_INTERVAL`, `REASON_OTHER_ORG`, `REASON_ANCHOR_RANGE`, `REASON_PERIOD_MISMATCH` (values above)
 - Produces: `tests.billing_support.Fixture(subscriptions: dict[str, Subscription], prices: dict[str, Price])`, `invoice_snapshot(fixture: Fixture, fields: tuple[str, ...]) -> set[tuple]`, `subscription_snapshot(fixture: Fixture) -> set[tuple]`, `reference_snapshot(build: Callable[[], Fixture], now: str, fields: tuple[str, ...], *, before_run: Callable[[Fixture], None] | None = None) -> set[tuple]`
 - Consumes: Block 1: `subscriptions.periods.period_end(start: datetime, *, interval: str, interval_count: int, anchor_day: int) -> datetime`
 - Consumes: Block 3: `subscriptions.services.build_period_invoice(*, subscription: Subscription, price: Price, period_start: datetime, period_end: datetime) -> Invoice`
@@ -466,18 +475,20 @@ Satisfies: billing-run ("run_billing command entry point": all three scenarios; 
 
 `run_billing` now treats two failures as skipped periods instead of ending the run: a locked database, and an invoice that already exists for the period. In both cases the run moves on safely.
 
+**Messages.** `subscriptions/messages.py` gains `REASON_INVOICE_UNUSABLE = "invoice {invoice_id} for period {period_start} cannot be used"`.
+
 **`subscriptions/billing.py`:**
 - `OutcomeKind` gains `ADVANCED`.
-- `accepted_period_invoice(invoice, subscription)` is true when the invoice's organization and customer match the subscription, its currency equals `subscription.price.currency`, and its status is one of `open`, `paid` or `uncollectible`.
+- `accepted_period_invoice(invoice, subscription)` is true when the invoice's organization and customer match the subscription, its currency equals `subscription.price.currency`, and `invoice.status in (InvoiceStatus.OPEN, InvoiceStatus.PAID, InvoiceStatus.UNCOLLECTIBLE)` (`invoicing.models.InvoiceStatus`).
 - `resolve_conflict` runs in a new `atomic()`. It calls `locking.lock_row(Subscription, subscription_id)`, re-reads the subscription with `select_related` as in `bill_next_period`, then applies the first case that matches:
 
   | Fresh state | Result |
   |---|---|
   | Subscription is canceled | `NOT_ACTIVE` |
   | `current_period_start >= period_start` | `ADVANCED` with the fresh end |
-  | `cancel_at_period_end` is set | Set `canceled` with `save_fields(fresh, ["status"])`, record `subscription.canceled` with actor `None`, return `CANCELED` |
+  | `cancel_at_period_end` is set | Set `SubscriptionStatus.CANCELED` with `save_fields(fresh, ["status"])`, record `subscription.canceled` with actor `None`, return `CANCELED` |
   | `refusal_reason` gives a reason | `REFUSED` with that reason |
-  | The invoice found by `Invoice.objects.filter(subscription_id=subscription_id, period_start=period_start).first()` is not accepted | `REFUSED` with reason `f"invoice {inv.pk} for period {period_start.isoformat()} cannot be used"` |
+  | The invoice found by `Invoice.objects.filter(subscription_id=subscription_id, period_start=period_start).first()` is not accepted | `REFUSED` with reason `REASON_INVOICE_UNUSABLE.format(invoice_id=inv.pk, period_start=period_start.isoformat())` |
   | Otherwise | Advance to `[period_start, period_end(period_start, …))` with `save_fields`, record `subscription.renewed` with actor `None` from the old start to `period_start.isoformat()`, and return `ADVANCED` with the new end |
 
 **Changes to `run`.** Both `bill_next_period` and `resolve_conflict` are wrapped:
@@ -512,6 +523,7 @@ Satisfies: billing-run ("run_billing command entry point": all three scenarios; 
 
 Interfaces:
 - Produces: `subscriptions.billing.OutcomeKind.ADVANCED`
+- Produces: `subscriptions.messages.REASON_INVOICE_UNUSABLE` (value above)
 - Produces: `subscriptions.billing.accepted_period_invoice(invoice: Invoice, subscription: Subscription) -> bool`
 - Produces: `subscriptions.billing.resolve_conflict(*, subscription_id: int, period_start: datetime, now: datetime) -> PeriodOutcome`
 - Consumes: Block 6: `subscriptions.billing.bill_next_period(*, subscription_id: int, now: datetime, expected_start: datetime) -> PeriodOutcome`

@@ -1,43 +1,93 @@
 # Evaluation Rubric
 
-## Code Architecture (weight: 2)
+Weighted total = Σ(score × weight) / Σ(weight). Weights: Spec Compliance 3, Code Architecture 2, Integration Coherence 2, Test Quality 1.
 
-Score against the repository's documented standards first, such as CONTEXT.md, CONVENTIONS.md, ADRs, the layering rules in `tests/test_layering.py`, and the existing `ViewOnlyAdmin`, `TenantGenericViewSet`, `ReadFormMixin` and `locking` and `hooks` seams. Use the twelve-smell baseline only where the project documents nothing. Phrase every baseline finding as a heuristic, for example "possible Feature Envy". Never treat it as a hard violation. Ignore anything ruff already enforces.
+## Spec Compliance (weight: 3)
+
+Check every WHEN/THEN scenario in the eight capability specs against both the implementation and a named test. The scenarios most at risk are:
+
+- **Period arithmetic:** month-end and leap-day clamping to `min(anchor_day, monthrange)`. Later periods return to the anchor day (Jan 31 → Feb 28 → Mar 31). Results keep the UTC time of day and tzinfo.
+- **Create:**
+  - The period is set by the server. Client-sent `status`, `billing_anchor_day` and `current_period_start` are ignored.
+  - The refusal checks run in the specified order and return the exact 400 bodies for archived customer, inactive price, inactive product and one-off price.
+  - The first invoice is finalized with `issued_at == period_start`. Its line description uses the spaced U+2013 en dash.
+  - The create is atomic when finalize fails.
+- **PATCH:**
+  - The steps run in the specified order: lock, recheck caller, fresh read, `price_id is None` no-op, tenant pk check, same-price no-op, canceled → 409, subscribable check, currency/interval/count mismatch.
+  - An invalid pk returns 400 and never 409, even on a canceled subscription.
+  - The same price returns 200 and writes no audit row, even when that price is inactive.
+- **Cancel:**
+  - `at_period_end` defaults to true.
+  - Already canceled returns 409. A repeated scheduled cancel returns 409 with `ALREADY_SCHEDULED`.
+  - An immediate cancel on a scheduled subscription is allowed.
+  - Cancel never writes the period fields or touches invoices.
+  - Two concurrent immediate cancels give exactly one 200 and one `canceled` row.
+- **run_billing:**
+  - `--now` parsing: naive input is read as UTC, aware input is converted to UTC, invalid input raises `CommandError("Invalid --now value: …")`.
+  - Each period is billed in its own transaction. Missed periods are caught up.
+  - `cancel_at_period_end` is handled before the refusal checks.
+  - `refusal_reason` checks run in order and write exactly one stderr `not billed:` line.
+  - An archived customer or a deactivated price or product is still billed.
+  - The summary line is printed exactly once.
+- **Skips (Block 7):**
+  - A locked database (`is_database_locked`) and an `IntegrityError` on an existing period invoice are counted as skips. Any other error is re-raised.
+  - `resolve_conflict` applies its first-match table.
+  - `accepted_period_invoice` accepts only open, paid or uncollectible invoices that match the subscription's organization, customer and currency.
+  - The run advances past an accepted invoice without counting it twice.
+- **Stop/resume S1–S5:** each run is compared against `reference_snapshot` using the specified field tuples.
+- **Audit:**
+  - Event names, actors (requesting user, or `None` for the command), and string or ISO `from_state`/`to_state` match the table.
+  - Each audit row is written in the same transaction as its change.
+  - No audit row is written on a refusal or no-op.
+- **Build checks:** ruff, `check`, pytest, migrate on empty SQLite, and `makemigrations --check --dry-run` all exit 0.
 
 | Score | Criteria |
 |-------|----------|
-| 5 | The layers are clean. `periods.py` is pure arithmetic with no ORM. `services.py` owns create, price change and cancel. `billing.py` owns the run, the outcomes and conflict resolution. The views are thin: they validate, call one service inside `api_lock_conflict`, and return the read form. `subscriptions` imports only from `ALLOWED["subscriptions"]`, and `invoicing` reaches back only through the FK and migration dependency. Invoice building is shared through `build_period_invoice` and is not copied between create and run. The writes go through the single `save_fields` seam. Outcomes use the `OutcomeKind` enum and the `PeriodOutcome` and `Summary` dataclasses, not bare strings or tuples. The user-facing strings live only in `subscriptions/messages.py`. The run's outcome handling is a single dispatch point, not repeated if-chains. The management command only parses `--now` and delegates to `billing.run`. Names match the spec's interfaces exactly. |
-| 3 | The structure is mostly sound, with isolated issues. For example, part of the business logic sits in a view or serializer. The period-end or refusal logic is partly duplicated between `bill_next_period` and `resolve_conflict`. A message literal is inlined instead of imported. There is a possible Message Chain such as `fresh.price.product.organization`, where the spec offers a direct field. There is a possible Primitive Obsession with status strings where `SubscriptionStatus` exists. The layering test passes, but the seams are used inconsistently. |
-| 1 | The logic is tangled across layers. Billing or locking lives in views or the command. Invoice construction is copied in several places. `subscriptions` imports outside the allowed set, or the layering test is edited to hide this. Writes bypass `save_fields` or the locking helpers. Ad-hoc string or tuple results are used instead of the outcome types. One module mixes several unrelated reasons to change, a possible Divergent Change. Names do not match the published interfaces. |
+| 5 | Every scenario across all eight specs is implemented exactly as written, including the cases above: order of checks, exact error strings and bodies, status codes (400 vs 403 vs 404 vs 409), audit fields, and summary format. Each scenario maps to a test that asserts the specified outcome. Migrations depend on the specified predecessors, and `makemigrations --check` is clean. The four existing invoice tests are updated for the new `subscription` key, and the invoice body has 23 keys. |
+| 3 | The main flows work: create with first invoice, price change, both cancel modes, multi-period catch-up, and the summary line. One or two edge scenarios are missing or approximate. Examples: the check order in PATCH differs so a canceled subscription with an unknown price gets 409, the stderr wording differs, the leap-year clamp after Feb 29 is wrong, or a skip is double-counted. Most scenarios have tests. |
+| 1 | Core behaviour is missing or wrong. Examples: periods drift after a short month, the subscription is saved without its invoice (or the reverse) on failure, a canceled subscription is billed, `run_billing` stops on the first locked period or crashes on an existing invoice, audit rows are missing, or the build checks fail. |
+
+## Code Architecture (weight: 2)
+
+Score against the repo's documented standards first. These include the `tests/test_layering.py` allow-list (`subscriptions` may import only `tenancy`, `customers`, `catalog`, `audit`, `invoicing`, `payments`), the existing `ViewOnlyAdmin`, `ReadFormMixin`/`ReadFormPatchMixin`, `TenantGenericViewSet`, `TenantPrimaryKeyRelatedField`, `locking`, `hooks` and `recheck_caller` patterns, and the convention that messages live in `messages.py`.
+
+Where the repo documents nothing, apply the twelve-smell baseline as labelled heuristics only. Write "possible X", never a hard violation. Skip anything ruff already enforces.
+
+Likely hotspots in this change:
+
+- **Possible Duplicated Code:**
+  - `bill_next_period` and `resolve_conflict` both cancel-at-period-end and advance-and-audit.
+  - The three services (create, change price, cancel) share the lock, recheck and re-read preamble.
+- **Possible Repeated Switches:** `OutcomeKind` is dispatched in more than one place inside `run`.
+- **Possible Primitive Obsession:** raw `"active"`/`"canceled"` or `"month"`/`"year"` strings appear instead of `SubscriptionStatus` or the interval checks in `periods.py`.
+- **Possible Feature Envy:** `billing.py` reaches into invoice internals instead of using `builders` and `finalize_invoice`.
+- **Possible Speculative Generality:** extra parameters or hooks beyond the specified seams (`save_fields`, `before_transaction` points, `require_role`).
+
+| Score | Criteria |
+|-------|----------|
+| 5 | Responsibilities are clearly separated: `periods.py` is pure date math with no ORM, `services.py` holds API-facing mutations, `billing.py` holds run orchestration and per-period transactions, and views are thin wrappers that call services inside `api_lock_conflict`. The layering test passes with the specified allow-list. Invoices are created only through `invoicing.builders` and `invoicing.services.finalize_invoice`, never by reimplementing numbering or totals. All user-facing and operator strings come from `subscriptions/messages.py`, and `billing.py` has no inline message literals. Shared steps (cancel-at-period-end, advance-and-renew) are factored, or the duplication is minimal and deliberate. `save_fields` is the single write seam. Baseline smells are absent, or are noted only as minor possibilities. |
+| 3 | The structure broadly follows the repo's patterns, with some leakage. Examples: business rules sit partly in the view or serializer, some message strings are inline, the cancel and advance logic is copy-pasted between `bill_next_period` and `resolve_conflict`, or status and interval strings are used where enums or helpers exist. Layering still passes. |
+| 1 | Module boundaries are violated. Examples: forbidden imports that fail or bypass the layering test, invoice rows or sequence numbers built by hand in `subscriptions`, ORM logic in `periods.py`, mutations in views without services, or no locking or hook seams. Several baseline smells are clearly present and hurt maintainability. |
+
+## Integration Coherence (weight: 2)
+
+This dimension covers how the new `subscriptions` app fits with its neighbours across the stack: `tenancy`, `customers`, `catalog`, `invoicing`, `payments` and `audit`, plus the REST API, Django admin and management command.
+
+| Score | Criteria |
+|-------|----------|
+| 5 | **Invoice integration:** the invoice ↔ subscription link is added by a migration in `invoicing` that depends on `subscriptions.0001_initial`, with `PROTECT` and the `(subscription, period_start)` unique constraint. The link appears read-only as the last key of `InvoiceReadSerializer`. Invoice write serializers and admin forms silently ignore the link and period fields. Existing invoice API contracts are otherwise unchanged. |
+| | **Shared infrastructure:** routes are registered on `tenant_router` and behave like the other tenant resources (404 for non-members, role gating via `min_roles`, 405 on DELETE). Subscription and Invoice admin are both view-only. API calls and `run_billing` use the same services, period math and audit vocabulary, so a subscription created over the API is billed correctly by the command. |
+| | **Locking and transactions:** every write takes the write lock first (`UPDATE "tenancy_organization"` on create, `UPDATE "subscriptions_subscription"` on PATCH, cancel and billing) before any fresh SELECT. `before_transaction` hook points use the specified names. Locked-database errors become 409 with `SUBSCRIPTION_LOCKED` in the API and skips in the run, and are never 500. Everything is timezone-aware UTC end to end. |
+| 3 | The app works with its neighbours, with some seams. Examples: the invoice read form gains the key but some existing invoice tests are not updated, the admin lets the link be edited, lock order is right on most paths but a SELECT precedes the lock on one, or the API and command use slightly different period or audit conventions. |
+| 1 | The integration is broken. Examples: a migration cycle or missing dependency, the invoice API exposes a writable subscription link, routes are not tenant-scoped (cross-org reads are possible), the command bypasses the finalize service or audit, locks are missing so races produce duplicate invoices or 500s, or naive datetimes reach the database. |
 
 ## Test Quality (weight: 1)
 
 | Score | Criteria |
 |-------|----------|
-| 5 | Each scenario asserts observable outcomes. These include the HTTP status and the exact JSON body, DB rows re-read fresh, audit rows (`event`, actor, `from_state`, `to_state`), invoice number and sequence-row state, the exact stdout summary line, and the stderr `not billed:` lines. The counts are checked as unchanged on every refusal and race. The period-arithmetic table covers month-end clamping, leap years, Feb 29 yearly anchors, contiguity and UTC offsets. The race tests use the real `hooks.before_transaction` and `block_statements` and `CaptureQueriesContext` to prove the lock order. Patched collaborators such as `finalize_invoice`, `bump_sequence`, `build_invoice` and `save_fields` raise realistic errors, like `OperationalError("database is locked")` and `InvoiceStateConflict`, that honor the real contract. `concurrent_immediate_cancels` synchronizes the threads with `threading.Barrier`, not sleeps. The stop-and-resume tests compare against `reference_snapshot` and do not hand-copy expected values. The clock is frozen through `tests.clock.freeze`. |
-| 3 | Most scenarios assert outcomes, but some checks are weak. For example, they check only the status code without the body, use `>=` counts instead of exact counts, skip the audit or sequence assertions on the race paths, or leave a few edge rows of the period table untested. Some mocks are asserted with `.called` alongside a real outcome check. |
-| 1 | Tests mostly check mocks (`assert_called_*`) with no DB or response assertions. Mock setup outweighs assertions. Patched collaborators return values the real code never would. Fixed `time.sleep` stands in for synchronization. Production hooks or methods exist only for tests beyond the specified `save_fields` and `before_transaction` seams. The S1–S5 or race scenarios are missing, or they pass trivially. |
-
-## Spec Compliance (weight: 3)
-
-| Score | Criteria |
-|-------|----------|
-| 5 | Every WHEN/THEN scenario in the eight specs is implemented and has a named test. The coverage includes:<ul><li>**Periods:** the period table, `months_for` errors with the exact messages, and the anchor-day clamp that keeps the time of day.</li><li>**Model:** fields, the anchor `CheckConstraint`, the `subscription_due_idx` index, PROTECT FKs, `invoice_one_per_subscription_period`, read-only admin returning 403s with unchanged rows, a clean `check --fail-level WARNING`, and migration dependencies as listed.</li><li>**Invoice read form:** `subscription` is the last key, and client-sent link and period fields are ignored in the API and admin.</li><li>**API roles:** viewer reads, 403 for member and viewer with the exact body, 404 for non-members, and 405 on DELETE.</li><li>**Create:** the first invoice is finalized with `issued_at = period_start`, the line description uses an en dash, refusals are checked in the specified order, and client fields are ignored.</li><li>**PATCH:** only `price` is applied. A same-price no-op writes nothing. Mismatch, inactive and invalid-pk responses use the exact bodies. Invalid pk gets 400 before the 409 for canceled.</li><li>**Cancel:** `at_period_end` defaults to true, with 409 for already canceled and already scheduled, and invoices and period fields are untouched.</li><li>**`run_billing`:** `--now` is parsed (naive as UTC, an invalid value raises `CommandError`), missed periods are caught up, periods are canceled at period end, refusals go to stderr, and the summary format matches exactly.</li><li>**Skips:** locked-database and uniqueness conflicts are handled through `resolve_conflict` and `accepted_period_invoice`.</li><li>**Audit and stop-and-resume:** audit events use string price ids and ISO UTC starts, S1–S5 pass against the reference, and all repository checks run green, including `makemigrations --check`.</li></ul> |
-| 3 | The core flows work: create with the first invoice, PATCH, cancel, a basic run with catch-up, and the summary. Some scenarios are missing or only loosely matched. For example, error bodies differ in wording, the refusal order is wrong, the `INVALID_PK` vs `ALREADY_CANCELED` precedence is reversed, the naive `--now` is not treated as UTC, the S4 skip paths are incomplete, audit `from_state` and `to_state` are not strings or ISO, or the updates to existing invoice-key tests are missing. |
-| 1 | Major requirements are absent or wrong. Examples: the first invoice is not created atomically with the subscription, the run is not one transaction per period, catch-up is missing, the uniqueness constraint is missing, admin is writable, client-sent link fields are applied, or the summary line format differs. Repository checks fail on a fresh clone. |
-
-## Integration Coherence (weight: 2)
-
-| Score | Criteria |
-|-------|----------|
-| 5 | The new app integrates through the existing contracts without changing them:<ul><li>`subscriptions` is registered in `INSTALLED_APPS` right after `"payments"`.</li><li>The router basename is `subscriptions`.</li><li>The migration graph is valid: `invoicing.0003` depends on `subscriptions.0001`, and there are no circular model imports.</li><li>Invoices are built through `invoicing.builders` and finalized through `invoicing.services.finalize_invoice` with the correct actor (the requesting user on create, `None` on the run). This produces `invoice.finalized` audit rows and consumes the `InvoiceSequence` correctly.</li><li>`record_event` from `audit` and `recheck_caller` and `Role` from `tenancy` are reused, as are the `TenantPrimaryKeyRelatedField` and the existing locking helpers (`lock_row`, `api_lock_conflict`, `is_database_locked`).</li><li>API responses reuse the project's error shapes (`{"detail": …}` and field-keyed lists).</li><li>Data written by the API (create, PATCH, scheduled cancel) is exactly what `run_billing` consumes. Billing after a PATCH uses the new price. A cancel through a stale instance keeps the period fields the run wrote.</li><li>Datetimes are aware UTC end to end.</li></ul> |
-| 3 | The integration works, but with friction. For example, the code reimplements a small helper that already exists in `invoicing`, `audit` or `locking`. The actor passed to `finalize_invoice` is inconsistent. Error shapes drift slightly from the project's conventions. The existing invoice tests need more edits than the three specified key-list updates. |
-| 1 | Cross-module contracts are broken or bypassed. Examples: invoices are written directly instead of finalized through the service, sequence numbering is bypassed, existing invoice serializers or write paths are altered beyond appending the read-only `subscription` key, migrations conflict or depend on each other in a cycle, naive datetimes leak between the API and the command, or the run cannot bill subscriptions created through the API. |
-
-## Transactional Integrity & Concurrency (weight: 2)
-
-| Score | Criteria |
-|-------|----------|
-| 5 | Every write path follows the spec's ordering:<ol><li>`hooks.before_transaction` runs at the named point.</li><li>`atomic()` opens.</li><li>`lock_row` runs as the first statement: an `UPDATE` on `tenancy_organization` for create, or on `subscriptions_subscription` for PATCH, cancel and billing.</li><li>`recheck_caller` runs.</li><li>The fresh re-read happens.</li><li>The checks run, then the writes, then the audit, all in the same transaction.</li></ol>Any failure, including a patched `finalize_invoice`, a locked `bump_sequence` or a locked `save_fields`, rolls back the subscription, invoice, sequence and audit together. A locked database maps to 409 with the subscription-locked body in the API, and to a counted skip in the run. Other `OperationalError` and `IntegrityError` cases re-raise. The run commits each period independently, so earlier periods survive a later failure. Its re-checks after the lock produce `NOT_ACTIVE`, `SKIPPED_ALREADY_BILLED` or `ADVANCED`, so a period is never double-billed. `resolve_conflict` takes over only accepted invoices: `open`, `paid` or `uncollectible`, with the same organization, customer and currency. Concurrent immediate cancels yield exactly one 200, one 409 and one `canceled` audit row, never a 500. |
-| 3 | Transactions and locks are present, but the ordering or scope is slightly off. For example, a `SELECT` happens before the lock, the audit is written outside the atomic block, a skip is double-counted in the summary, or an unaccepted invoice status is taken. The main tests pass, but one race or rollback scenario is unverified. |
-| 1 | Writes are not atomic. Examples: a subscription persists without its invoice, checks run on stale instances before the lock, `select_for_update` is used against the spec, or every `OperationalError` or `IntegrityError` is swallowed. Duplicate invoices per period are possible, a killed run cannot resume cleanly, or concurrent cancels produce two audit rows or a 500. |
+| 5 | **Observable outcomes:** tests assert database state, response bodies, audit rows, the stderr and stdout lines, and the `InvoiceSequence` row. They do not stop at checking that mocks were called. |
+| | **Fault injection:** patches (`finalize_invoice`, `bump_sequence`, `build_invoice`, `save_fields`) raise realistic errors, such as `OperationalError("database is locked")` or `InvoiceStateConflict`, at the real seams. Every injected failure is followed by assertions that counts and state are unchanged. |
+| | **Races and clocks:** race tests use the `before_transaction` hooks and the barrier-based `concurrent_immediate_cancels` scenario, never fixed sleeps. Lock order is checked with `CaptureQueriesContext`/`block_statements`. The clock is frozen with `tests.clock.freeze`, and all datetimes are aware UTC. |
+| | **Edge cases and comparisons:** the period table covers short months, leap years and multi-year periods. Stop/resume tests compare against `reference_snapshot` taken before the fixture is built. Factories (`make_subscription`, `make_invoice(subscription=…)`) keep setup lighter than the assertions. No production methods exist only for tests beyond the specified seams. |
+| 3 | Most scenarios are tested with real assertions, but some are thin. Examples: only `status_code` is checked without the body, a patched failure asserts that an exception was raised but not that counts are unchanged, races are covered only by mocks, or snapshot comparisons are partial. A few mock-only assertions appear. |
+| 1 | Tests mostly interrogate mocks (`assert_called_once`) with no outcome checks. Other failures: the concurrency, lock-order or stop/resume tests are missing; sleeps are used for synchronization; mocks don't follow the real collaborator's contract (for example, a fake `finalize_invoice` that doesn't number the invoice); or tests depend on wall-clock time. |
