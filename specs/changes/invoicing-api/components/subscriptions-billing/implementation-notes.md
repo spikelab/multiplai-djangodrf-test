@@ -30,3 +30,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec leaves three things open, and the tests pick one answer for each. (1) It does not say which refusal wins when a new price both fails a subscribable rule (inactive price, inactive product, not recurring) and mismatches the current price's currency, interval or interval_count. The tests follow the block's step order, so the subscribable check comes first: an inactive EUR price sent to a USD subscription gets `{"price": ["Price is not active."]}`, not the mismatch message (`test_unsubscribable_price_gets_the_create_messages[inactive-price]`). (2) The spec says a no-op or refused PATCH leaves the subscription "unchanged". The tests take that to include `updated_at`, so a no-op must not save the row, while a valid change sets `updated_at` to the request time. (3) The audit table gives no `data` for `subscription.price_changed`. The tests expect the subscription's read form after the change (`data["price"]` is the new price id), the same serializer that create uses. The spec could state all three.
+
+## Block 5 — Cancel a subscription immediately or at period end (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The block says the race scenario is added under tests/, so I wrote `tests/concurrent_scenarios/subscriptions.py` as test support; the module did not exist yet. The stale-instance service test uses `actor=None, require_role=None`; the spec implies this works (`require_role: str | None`, and run_billing hooks cancel through the service) but never states the null-actor case for this service outright.
