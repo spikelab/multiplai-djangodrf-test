@@ -12,14 +12,12 @@ from datetime import datetime
 
 from django.db import IntegrityError, OperationalError, transaction
 
-from audit import services as audit_services
 from catalog.models import Price
 from invoicing import services as invoicing_services
 from invoicing.models import Invoice, InvoiceStatus
 from subscriptions import messages, services
 from subscriptions.models import Subscription, SubscriptionStatus
 from subscriptions.periods import MONTHS_PER_INTERVAL, period_end
-from subscriptions.serializers import SubscriptionSerializer
 from tenancy import hooks, locking
 
 
@@ -99,18 +97,6 @@ def refusal_reason(subscription: Subscription) -> str | None:
     return None
 
 
-def _record(subscription: Subscription, action: str, from_state: str, to_state: str) -> None:
-    audit_services.record_event(
-        subscription.organization,
-        None,
-        action,
-        subscription,
-        from_state,
-        to_state,
-        SubscriptionSerializer(subscription).data,
-    )
-
-
 def accepted_period_invoice(invoice: Invoice, subscription: Subscription) -> bool:
     """Whether an invoice made outside the run can stand as the subscription's period invoice.
 
@@ -138,7 +124,9 @@ def _lock_and_read(subscription_id: int) -> Subscription:
 def _cancel_at_period_end(fresh: Subscription) -> PeriodOutcome:
     fresh.status = SubscriptionStatus.CANCELED
     services.save_fields(fresh, ["status"])
-    _record(fresh, "subscription.canceled", SubscriptionStatus.ACTIVE, SubscriptionStatus.CANCELED)
+    services.record_subscription_event(
+        fresh, None, "subscription.canceled", SubscriptionStatus.ACTIVE, SubscriptionStatus.CANCELED
+    )
     return PeriodOutcome(OutcomeKind.CANCELED)
 
 
@@ -160,9 +148,7 @@ def _bill_period(fresh: Subscription) -> PeriodOutcome:
     """Invoice the period starting at the current period's end, then advance to it."""
     start = fresh.current_period_end
     end = _end_of_period_from(fresh, start)
-    invoice = services.build_period_invoice(
-        subscription=fresh, price=fresh.price, period_start=start, period_end=end
-    )
+    invoice = services.build_period_invoice(subscription=fresh, period_start=start, period_end=end)
     invoicing_services.finalize_invoice(invoice, actor=None, issued_at=start)
     _advance(fresh, start, end)
     return PeriodOutcome(OutcomeKind.BILLED, current_period_end=end)
@@ -173,7 +159,9 @@ def _advance(fresh: Subscription, start: datetime, end: datetime) -> None:
     old_start = fresh.current_period_start
     fresh.current_period_start, fresh.current_period_end = start, end
     services.save_fields(fresh, ["current_period_start", "current_period_end"])
-    _record(fresh, "subscription.renewed", old_start.isoformat(), start.isoformat())
+    services.record_subscription_event(
+        fresh, None, "subscription.renewed", old_start.isoformat(), start.isoformat()
+    )
 
 
 def _take_period_invoice(fresh: Subscription, period_start: datetime) -> PeriodOutcome:

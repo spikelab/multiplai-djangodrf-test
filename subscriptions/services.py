@@ -49,10 +49,27 @@ def save_fields(subscription: Subscription, fields: list[str]) -> None:
     subscription.save(update_fields=[*fields, "updated_at"])
 
 
+def record_subscription_event(
+    subscription: Subscription, actor, action: str, from_state: str | None, to_state: str
+) -> None:
+    """Audit a subscription change, with its read form at this moment as `data`."""
+    audit_services.record_event(
+        subscription.organization,
+        actor,
+        action,
+        subscription,
+        from_state,
+        to_state,
+        SubscriptionSerializer(subscription).data,
+    )
+
+
 def build_period_invoice(
-    *, subscription: Subscription, price: Price, period_start: datetime, period_end: datetime
+    *, subscription: Subscription, period_start: datetime, period_end: datetime
 ) -> Invoice:
-    """Insert the draft invoice for one period: one line at the price, totals computed."""
+    """Insert the draft invoice for one period: one line at the subscription's price, totals
+    computed."""
+    price = subscription.price
     invoice = builders.build_invoice(
         organization=subscription.organization,
         customer=subscription.customer,
@@ -138,17 +155,11 @@ def create_subscription(
             billing_anchor_day=anchor,
         )
         invoice = build_period_invoice(
-            subscription=subscription, price=price, period_start=start, period_end=end
+            subscription=subscription, period_start=start, period_end=end
         )
         invoicing_services.finalize_invoice(invoice, actor=actor, issued_at=start)
-        audit_services.record_event(
-            organization,
-            actor,
-            "subscription.created",
-            subscription,
-            None,
-            SubscriptionStatus.ACTIVE,
-            SubscriptionSerializer(subscription).data,
+        record_subscription_event(
+            subscription, actor, "subscription.created", None, SubscriptionStatus.ACTIVE
         )
         return subscription
 
@@ -191,14 +202,8 @@ def change_price(*, subscription: Subscription, price_id: int | None, actor) -> 
         old_price_id = fresh.price_id
         fresh.price = new
         save_fields(fresh, ["price"])
-        audit_services.record_event(
-            fresh.organization,
-            actor,
-            "subscription.price_changed",
-            fresh,
-            str(old_price_id),
-            str(new.pk),
-            SubscriptionSerializer(fresh).data,
+        record_subscription_event(
+            fresh, actor, "subscription.price_changed", str(old_price_id), str(new.pk)
         )
         return fresh
 
@@ -226,13 +231,5 @@ def cancel_subscription(
             fresh.status = SubscriptionStatus.CANCELED
             save_fields(fresh, ["status"])
             action, to_state = "subscription.canceled", SubscriptionStatus.CANCELED
-        audit_services.record_event(
-            fresh.organization,
-            actor,
-            action,
-            fresh,
-            SubscriptionStatus.ACTIVE,
-            to_state,
-            SubscriptionSerializer(fresh).data,
-        )
+        record_subscription_event(fresh, actor, action, SubscriptionStatus.ACTIVE, to_state)
         return fresh
