@@ -35,3 +35,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The interface gives `audit_membership_created` a return type of `-> AuditLog`, but the design's layering forbids `tenancy` importing `audit.models`. I left the annotation out and described the return value in the docstring.
+
+## Block 3 — Admins add members by username (refactorer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec gives `audit_membership_created` the return type `-> AuditLog`, but importing `AuditLog` from `audit.models` into `tenancy` would break the documented layering (`tenancy` may import only `audit.services`). The annotation is left out.
