@@ -9,7 +9,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from audit import services as audit_services
 from catalog.models import Price, Product
 from catalog.serializers import PriceSerializer, ProductSerializer
-from catalog.validation import PRICE_IMMUTABLE
+from catalog.validation import PRICE_IMMUTABLE, PRODUCT_INVALID_PK
 from tenancy import hooks, locking
 from tenancy.exceptions import BadRequest
 from tenancy.guard import recheck_caller
@@ -96,9 +96,7 @@ def create_price(*, organization: Organization, actor, data: dict) -> Price:
         recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.ADMIN)
         product = Product.objects.filter(pk=product_id, organization=organization).first()
         if product is None:
-            raise ValidationError(
-                {"product": [f'Invalid pk "{product_id}" - object does not exist.']}
-            )
+            raise ValidationError({"product": [PRODUCT_INVALID_PK.format(pk=product_id)]})
         return Price.objects.create(
             organization=product.organization,
             product=product,

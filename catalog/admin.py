@@ -10,7 +10,12 @@ from django.core.exceptions import ValidationError
 
 from catalog.models import Price, Product
 from catalog.serializers import MAX_INTERVAL_COUNT
-from catalog.validation import PRICE_IMMUTABLE, normalize_currency, validate_price_fields
+from catalog.validation import (
+    PRICE_IMMUTABLE,
+    PRODUCT_INVALID_PK,
+    normalize_currency,
+    validate_price_fields,
+)
 
 # DRF's IntegerField message, so admin and API refuse a non-integer alike.
 INTEGER_INVALID = "A valid integer is required."
@@ -67,8 +72,7 @@ class PriceAddForm(forms.ModelForm):
                 self.add_error(None, exc)
         organization, product = cleaned.get("organization"), cleaned.get("product")
         if organization and product and product.organization_id != organization.id:
-            # The API's message for a product outside the price's organization.
-            self.add_error("product", f'Invalid pk "{product.pk}" - object does not exist.')
+            self.add_error("product", PRODUCT_INVALID_PK.format(pk=product.pk))
         return cleaned
 
 
