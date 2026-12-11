@@ -153,6 +153,18 @@
 - operator-admin: Referenced records cannot be deleted (user with membership)
 - migrations-and-checks: "Organization slug arrives in three migrations" (all scenarios); "Migrate and makemigrations checks run in pytest; CI file unchanged" (Migrate on an empty file; Models and migrations agree)
 
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
+
 ## 2. Owner changes organization settings under the write lock, with an audit row
 
 **What it delivers.** `PATCH /api/orgs/<slug>/` lets an owner change `name` and `payment_terms_days`. It is the first guarded change, so this block builds the shared machinery every later write uses:
@@ -280,6 +292,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - audit-log: "AuditLog model"; "record_event helper" (One row written; Caller rollback removes the row); "Other audited changes of this component" (Settings change writes one row)
 - operator-admin: Referenced records cannot be deleted (user who is the actor of an audit row)
 
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
+
 ## 3. Admins add members by username
 
 **What it delivers.** This block adds `GET`/`POST /api/orgs/<slug>/memberships/` and `GET /memberships/<id>/`.
@@ -376,6 +400,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 **Satisfies:**
 - memberships: "Every member lists memberships"; "Add a member by existing username" (all scenarios); "Admins manage only members and viewers" (Admin cannot add an admin); "Owners manage every role" (Owner adds an admin); "Membership changes write audit rows" (Add writes one row; Audit failure rolls back the change); "The organization keeps at least one owner" (Write lock not taken in time, POST part)
 - tenant-access: "Tenant querysets are filtered by the organization" (Unknown id in the caller's own organization, memberships part)
+
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
 
 ## 4. Membership role changes and removals keep at least one owner
 
@@ -509,6 +545,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - tenant-access: "Role ranks and per-action minimum role" (PUT is not offered, membership part)
 - audit-log: "record_event helper" (Delete row keeps the deleted id and the state before the delete, captured-data part)
 
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
+
 ## 5. Members create, edit and list customers
 
 **What it delivers.** This block adds the `customers` app and `/api/orgs/<slug>/customers/`.
@@ -624,6 +672,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - tenant-access: "Organization resolved from the slug for every tenant request"; "Non-members and unknown slugs get the same 404" (customers parts, Non-member write is also 404); "Tenant querysets are filtered by the organization" (Object of another organization through a member's own slug; Unknown id, customers part; Page past the end is not rewritten; List never mixes organizations); "Role ranks and per-action minimum role" (Role below the minimum; method-not-offered and PUT customer parts); "Server-set fields are read-only"
 - operator-admin: Referenced records cannot be deleted (organization with a customer)
 
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
+
 ## 6. Members archive customers
 
 **What it delivers.** This block adds `POST /api/orgs/<slug>/customers/<id>/archive/` for members and above.
@@ -690,6 +750,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - customers: "Archive a customer" (Member archives; Archive twice; Viewer cannot archive; Two archives at the same time; Write lock not taken in time)
 - audit-log: "record_event helper" (Row keeps its snapshot); "Other audited changes of this component" (Archive writes one row)
 - api-platform-settings: "SQLite stays the database" (Caller's role is re-checked on the fresh read, customer archive part)
+
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
 
 ## 7. Admins manage products
 
@@ -792,6 +864,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - api-platform-settings: "Installed apps for the tenant foundation" (New apps are installed); "SQLite stays the database" (Caller's role is re-checked, product parts)
 - tenant-access: "Role ranks and per-action minimum role" (Method not offered, product parts; PUT is not offered, product parts); "Tenant querysets are filtered by the organization" (Unknown id, products part; Object of another organization through a member's own slug, products part; List never mixes organizations, products part)
 - audit-log: "Other audited changes of this component" (product.deactivated / product.activated rows)
+
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
 
 ## 8. Admins create prices that can only be deactivated
 
@@ -951,6 +1035,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - migrations-and-checks: "Pytest configuration unchanged" (Factories are plain functions)
 - operator-admin: Referenced records cannot be deleted (product with a price)
 
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
+
 ## 9. Admins read the audit log
 
 **What it delivers.** This block adds `GET /api/orgs/<slug>/audit-log/` and `/audit-log/<id>/`, read-only, for admins and owners.
@@ -1021,6 +1117,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - tenant-access: "Tenant router under /api/orgs/<org_slug>/" (This component's routes resolve); "Non-members and unknown slugs get the same 404" (Cross-organization 404 on every viewset of this component); "Tenant querysets are filtered by the organization" (Audit log filter value naming another organization's record or no audit row); "Role ranks and per-action minimum role" (Method not offered, caller below the write minimum, audit-log part)
 - api-platform-settings: "Page-number pagination at 50 per page" (Every list endpoint of this component is paginated)
 
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
+
 ## 10. Operators create organizations and manage memberships in Django admin
 
 **What it delivers.** Organizations and memberships are registered in Django admin, unscoped, for staff and superusers.
@@ -1088,6 +1196,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 **Satisfies:**
 - operator-admin: "Every model of this component is registered in Django admin, unscoped" (Non-staff user is kept out; Organization created in admin; First owner added in admin; Membership changes in admin are audited; Organization is fixed on admin change pages, membership part; Admin delete of a referenced organization is refused)
 - memberships: "The organization keeps at least one owner" (the admin-exemption paragraph: Django admin is not held to the last-owner rule)
+
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
 
 ## 11. Operators view customers, catalogue and audit rows in Django admin; prices stay immutable
 
@@ -1175,3 +1295,15 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - operator-admin: "Every model of this component is registered in Django admin, unscoped" (Superuser sees every changelist; Admin is not tenant-scoped; Price is immutable in admin; Price cannot be deleted in admin; Price added in admin follows the creation rules; Organization is fixed on admin change pages, customer and product parts; Audit log is read-only in admin)
 - migrations-and-checks: "System stays clean at WARNING" (Check passes); "Migrate and makemigrations checks run in pytest; CI file unchanged" (CI file is unchanged); "No new runtime dependency"; "Pytest configuration unchanged" (Pytest config unchanged); "Migrations stay excluded from ruff"; "Fresh clone passes every check" (All commands pass)
 - health-endpoint: Existing smoke test is untouched and passes (`git diff main -- tests/test_smoke.py` is empty)
+
+<!-- buildme:inputs: written by buildme after the plan check; edits here are replaced -->
+**What this block's agents also get**
+
+- Requirements: every requirement of this component's specs (not the test writer, which gets them as its specs)
+- Implementation plan: the whole of `../../implementation-plan.md`
+- `rubric.md`: every agent
+- `unknowns.md`: the test writer
+- The test writer: signatures of the existing code this block names, read when it runs
+- Memory files: `technical-pref.md`, `python.md`
+- Reference docs: `django-drf-best-practices.md`
+<!-- /buildme:inputs -->
