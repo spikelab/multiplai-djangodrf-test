@@ -20,10 +20,11 @@ reference_docs:
 tdd:
   test_command: "uv run pytest -q"
 
-# buildme's spend caps for this change (Spike, 2026-12-10): $500 for the
-# whole epic, which is also each component's own ceiling.
+# buildme's spend caps for this change (Spike, 2026-12-10; raised from $500
+# on 2026-12-11): $750 for the whole epic, which is also each component's own
+# ceiling.
 budget:
-  max_usd: 500
+  max_usd: 750
 
 epic:
-  max_usd: 500
+  max_usd: 750
