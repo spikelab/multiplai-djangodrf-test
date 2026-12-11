@@ -120,3 +120,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   I did not test a permission being revoked between the first check and the fresh read. Django's `ModelBackend` caches permissions on `request.user` for the rest of the request, so such a test would pin down caching behaviour rather than this fix.
+
+## Block 1 — Fix finding afd6e7dde8 (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The review's suggested fix, plain `super().has_delete_permission(...)`, would have blocked every draft delete, because the parent class `ViewOnlyAdmin` always returns `False`. The fix uses `super(ViewOnlyAdmin, self)` to reach Django's model-permission check instead.

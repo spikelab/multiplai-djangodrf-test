@@ -51,7 +51,12 @@ class InvoiceAdmin(ViewOnlyAdmin):
     list_select_related = ("organization", "customer")
 
     def has_delete_permission(self, request, obj=None):
-        return obj is not None and obj.status == InvoiceStatus.DRAFT
+        # Skip ViewOnlyAdmin's blanket refusal but keep Django's `delete_invoice` model check.
+        return (
+            super(ViewOnlyAdmin, self).has_delete_permission(request, obj)
+            and obj is not None
+            and obj.status == InvoiceStatus.DRAFT
+        )
 
     def get_deleted_objects(self, objs, request):
         deleted_objects, model_count, perms_needed, protected = super().get_deleted_objects(
