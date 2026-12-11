@@ -20,6 +20,10 @@ INVOICE_FIELDS = (
     "status", "number", "customer_id", "currency", "discount_percent", "subtotal", "discount",
     "tax", "total", "amount_paid", "amount_credited", "amount_refunded", "issued_at", "due_at",
 )  # fmt: skip
+LINE_FIELDS = (
+    "invoice_id", "description", "quantity", "unit_amount", "price_id", "tax_rate", "subtotal",
+    "discount", "tax", "total",
+)  # fmt: skip
 
 
 def _draft_with_line(org):
@@ -77,16 +81,19 @@ CASES = [
 
 
 def _snapshot():
-    invoice_model = require("invoicing.models").Invoice
+    invoicing_models = require("invoicing.models")
     counts = {
         model._meta.label: model.objects.count()
         for label in ("invoicing", "payments")
         if apps.is_installed(label)
         for model in apps.get_app_config(label).get_models()
     }
-    invoices = list(invoice_model.objects.order_by("pk").values_list("pk", *INVOICE_FIELDS))
+    invoices = list(
+        invoicing_models.Invoice.objects.order_by("pk").values_list("pk", *INVOICE_FIELDS)
+    )
+    lines = list(invoicing_models.LineItem.objects.order_by("pk").values_list("pk", *LINE_FIELDS))
     audit = require("audit.models").AuditLog.objects.count()
-    return counts, invoices, audit
+    return counts, invoices, lines, audit
 
 
 @pytest.mark.parametrize(("build", "role"), CASES)
