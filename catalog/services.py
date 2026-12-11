@@ -9,13 +9,13 @@ from rest_framework.exceptions import NotFound, ValidationError
 from audit import services as audit_services
 from catalog.models import Price, Product
 from catalog.serializers import PriceSerializer, ProductSerializer
+from catalog.validation import PRICE_IMMUTABLE
 from tenancy import hooks, locking
 from tenancy.exceptions import BadRequest
 from tenancy.guard import recheck_caller
 from tenancy.models import Organization
 from tenancy.roles import Role
 
-PRICE_IMMUTABLE = "A price cannot be changed after creation; only active can be set to false."
 PRICE_FIELDS = ("currency", "unit_amount", "type", "interval", "interval_count", "active")
 # Fields a price PATCH compares with the fresh read, parsed by the create serializer's fields.
 PRICE_COMPARED_FIELDS = ("currency", "unit_amount", "type", "interval", "interval_count")

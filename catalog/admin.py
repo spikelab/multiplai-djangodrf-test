@@ -9,9 +9,8 @@ from django.contrib import admin
 from django.core.exceptions import ValidationError
 
 from catalog.models import Price, Product
-from catalog.validation import normalize_currency, validate_price_fields
+from catalog.validation import PRICE_IMMUTABLE, normalize_currency, validate_price_fields
 
-PRICE_IMMUTABLE = "A price cannot be changed after creation; only active can be set to false."
 # DRF's IntegerField message, so admin and API refuse a non-integer alike.
 INTEGER_INVALID = "A valid integer is required."
 

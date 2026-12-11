@@ -8,6 +8,7 @@ CURRENCY_INVALID = "Currency must be a 3-letter code."
 REQUIRED_FOR_RECURRING = "Required for recurring prices."
 EMPTY_FOR_ONE_OFF = "Must be empty for one-off prices."
 INTERVAL_COUNT_TOO_LOW = "Ensure this value is greater than or equal to 1."
+PRICE_IMMUTABLE = "A price cannot be changed after creation; only active can be set to false."
 
 
 def normalize_currency(value: str) -> str:
