@@ -19,15 +19,15 @@ def update_settings(*, organization: Organization, actor, data: dict) -> Organiz
         locking.lock_row(Organization, organization.pk)
         recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.OWNER)
         fresh = Organization.objects.select_for_update().get(pk=organization.pk)
-        changed = [
-            field
+        changes = {
+            field: data[field]
             for field in SETTINGS_FIELDS
             if field in data and data[field] != getattr(fresh, field)
-        ]
-        if changed:
-            for field in changed:
-                setattr(fresh, field, data[field])
-            fresh.save(update_fields=changed)
+        }
+        if changes:
+            for field, value in changes.items():
+                setattr(fresh, field, value)
+            fresh.save(update_fields=list(changes))
             audit_services.record_event(
                 fresh,
                 actor,
