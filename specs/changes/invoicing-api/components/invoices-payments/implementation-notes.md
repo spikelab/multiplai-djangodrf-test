@@ -90,3 +90,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The hook installed by a test also receives finalize_invoice's own "invoicing.finalize_invoice" point, so each test hook acts only on "invoicing.admin_delete". The write-lock test accepts the invoice pk in the UPDATE either quoted or bare, because lock_row may be given the URL's string object_id rather than an int. The draft delete GET test checks the `perms_lacking` and `protected` context keys of Django 5.2's delete_view.
+
+## Block 8 — Django admin: view-only invoicing records and the guarded draft delete (implementer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  Django's normal post-delete redirect goes to the admin index when change permission is false, so the draft delete builds its own redirect to `admin:invoicing_invoice_changelist`. The delete reuses `invoicing.services.lock_invoice` with a private "invoice gone" exception rather than calling `lock_row` and re-reading by hand.
