@@ -183,15 +183,16 @@ The `webhooks` app SHALL define `WebhookDelivery` with these fields: `endpoint`,
 - **THEN** the audit row is written and the `WebhookDelivery` table row count is unchanged
 
 ### Requirement: Delivery payload form
-Each delivery's `payload` SHALL be `{"type": <event type>, "created_at": <ISO 8601 time of the audit row>, "organization": <organization slug>, "data": <the event's read serializer output>}`, and its `event_type` SHALL equal `payload["type"]`.
+Each delivery's `payload` SHALL be `{"type": <event type>, "created_at": <ISO 8601 time of the audit row>, "organization": <organization slug>, "data": <the audit row's data>}`, and its `event_type` SHALL equal `payload["type"]`. `data` SHALL be the same snapshot that `record_event` in `tenancy-core` stores in the audit row's `data`, taken under the rules stated there. For a delete event such as `membership.deleted`, that snapshot is the object's read serializer output as it was just before the delete, captured inside the same transaction, and the audit row's `object_id` is the deleted object's id; for every other event it is the read output after the change. The delivery SHALL NOT take its own, separate snapshot.
 
 #### Scenario: Payload for a finalized invoice
 - **WHEN** an admin finalizes an invoice in organization `acme` that has one active endpoint subscribed to `invoice.finalized`
 - **THEN** the delivery's payload has exactly the keys `type`, `created_at`, `organization` and `data`; `type` is `invoice.finalized`; `organization` is `acme`; `created_at` equals the audit row's timestamp; and `data` equals the invoice read serializer output for that invoice after finalizing
 
 #### Scenario: Payload for a deleted membership
-- **WHEN** an owner removes a membership in an organization with an endpoint subscribed to `membership.deleted`
-- **THEN** the delivery's `data` equals the membership read serializer output captured by the test before the delete
+- **WHEN** an owner removes a membership in an organization with an endpoint subscribed to `membership.deleted`, and the test captured that membership's read serializer output just before the delete
+- **THEN** the delivery's `data` equals the captured output, including the membership's `id`, and equals the `data` of the `membership.deleted` audit row
+- **AND** that audit row's `object_id` equals the deleted membership's id
 
 ### Requirement: Deliveries share the audit row's transaction
 Deliveries SHALL be written in the same database transaction as the audit row they belong to. If the transaction rolls back, neither the audit row nor its deliveries SHALL remain.
@@ -220,6 +221,8 @@ The `webhooks` app SHALL contain no code that opens a network connection or send
 
 ### Requirement: Exponential backoff on failure
 `record_attempt(delivery, ok=False, error=<text>)` on a `pending` delivery SHALL increment `attempts` by 1, set `last_error` to `<text>`, and set `next_attempt_at` to the call time plus 2^(n−1) minutes, where n is the new `attempts` value: 1, 2, 4, 8 and 16 minutes. For failures 1 to 4, the delivery SHALL stay `pending`. On failure 5, the delivery SHALL become `failed`, with `next_attempt_at` set to the call time plus 16 minutes. This follows the backoff use case: `next_attempt_at` moves 1, 2, 4, 8 and then 16 minutes later, and the delivery reads `failed` after the fifth failure. A `failed` delivery accepts no further attempts; only redeliver makes it `pending` again.
+
+This is the confirmed product decision for failure 5. The use case states that a failed delivery keeps `next_attempt_at` 16 minutes after the fifth failure, so the value is kept and not cleared; the plan's earlier default of clearing it is replaced by this rule. On a `failed` delivery, `next_attempt_at` only records when the next attempt would have been due under the schedule. It schedules nothing: `record_attempt` refuses the delivery (see S6) until redeliver resets it.
 
 #### Scenario: Five failures follow the schedule
 - **WHEN** with the clock frozen at time T a test calls `record_attempt(ok=False, error="timeout n")` five times on one pending delivery, re-reading it from the database after each call

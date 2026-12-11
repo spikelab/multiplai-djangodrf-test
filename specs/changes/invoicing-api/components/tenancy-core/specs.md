@@ -15,7 +15,7 @@
 - **THEN** the `authtoken_token` table exists and a `Token` can be created for a user
 
 ### Requirement: Page-number pagination at 50 per page
-`REST_FRAMEWORK` in `config/settings.py` SHALL set `DEFAULT_PAGINATION_CLASS` to `rest_framework.pagination.PageNumberPagination` and `PAGE_SIZE` to 50 (R2 changes). Every list endpoint SHALL return an object with `count`, `next`, `previous` and `results`.
+`REST_FRAMEWORK` in `config/settings.py` SHALL set `DEFAULT_PAGINATION_CLASS` to `rest_framework.pagination.PageNumberPagination` and `PAGE_SIZE` to 50 (R2 changes). Every list endpoint SHALL return an object with `count`, `next`, `previous` and `results`. A page number past the end of a list SHALL get 404 with body `{"detail": "Invalid page."}`. This is the one exception to the tenant-access rule that every 404 from a tenant endpoint has the body `{"detail": "Not found."}` (see "Tenant querysets are filtered by the organization").
 
 #### Scenario: First page holds 50 items
 - **WHEN** an organization has 51 customers and a member sends `GET /api/orgs/<slug>/customers/`
@@ -243,9 +243,9 @@ A request from an authenticated user who has no membership in the organization, 
 - **THEN** every response is 404 with body `{"detail": "Not found."}`
 
 ### Requirement: Tenant querysets are filtered by the organization
-Every tenant queryset SHALL be filtered by the resolved organization. An object id that belongs to another organization SHALL be treated as not found. A related-object id sent in a request body that belongs to another organization SHALL be refused exactly like an id that does not exist: 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}`. This applies to every related field of every tenant serializer in this and later components.
+Every tenant queryset SHALL be filtered by the resolved organization. An object id that belongs to another organization SHALL be treated as not found. A related-object id sent in a request body that belongs to another organization SHALL be refused exactly like an id that does not exist: 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}`. This applies to every related field of every tenant serializer in this and later components, whenever the request sets that field. A related field that a component makes write-once, so that a value sent for it on update is not applied, is not set by an update request; that component states what an id sent there on update receives.
 
-Every 404 from a tenant endpoint of this and later components SHALL have the body `{"detail": "Not found."}`. This covers an unknown or foreign slug, a caller who is not a member, an object id of another organization, and an id in the caller's own organization that does not exist. It replaces the framework's default lookup message, such as `No Customer matches the given query.`, which the tenant base viewset SHALL NOT pass on.
+Every 404 from a tenant endpoint of this and later components that comes from a failed lookup SHALL have the body `{"detail": "Not found."}`. A failed lookup is an unknown or foreign slug, a caller who is not a member, an object id of another organization, or an id in the caller's own organization that does not exist. This replaces the framework's default lookup message, such as `No Customer matches the given query.`, which the tenant base viewset SHALL NOT pass on. The one exception is a page number past the end of a list: that 404 keeps the pagination body `{"detail": "Invalid page."}` (see "Page-number pagination at 50 per page"), and the tenant base viewset SHALL NOT rewrite it.
 
 #### Scenario: Object of another organization through a member's own slug
 - **WHEN** a user who is a member of both `acme` and `beta` sends `GET /api/orgs/acme/customers/<id>/` with the id of a `beta` customer
@@ -254,6 +254,10 @@ Every 404 from a tenant endpoint of this and later components SHALL have the bod
 #### Scenario: Unknown id in the caller's own organization
 - **WHEN** a member of `acme` sends `GET /api/orgs/acme/customers/<id>/`, `GET /api/orgs/acme/products/<id>/` and `GET /api/orgs/acme/memberships/<id>/` with an id that no row has
 - **THEN** each response is 404 with body `{"detail": "Not found."}`, byte-identical to the response for a `beta` customer's id
+
+#### Scenario: Page past the end is not rewritten
+- **WHEN** `acme` has 1 customer and a member of `acme` sends `GET /api/orgs/acme/customers/?page=99`
+- **THEN** the response is 404 with body `{"detail": "Invalid page."}`
 
 #### Scenario: List never mixes organizations
 - **WHEN** `acme` and `beta` each have one customer and a member of both lists `/api/orgs/acme/customers/`
@@ -496,6 +500,8 @@ A concurrent membership change therefore waits until the first one commits and t
 
 A refused request SHALL NOT get a 500 or a database-locked error, and it SHALL write no change and no audit row. After both requests the organization SHALL still have at least one owner.
 
+If the write lock still cannot be taken when SQLite's busy timeout expires, the membership create, PATCH or DELETE SHALL be rolled back and SHALL get 409 with body `{"detail": "The organization is being changed by another request. Try again."}`. It changes no membership and writes no audit row.
+
 This rule binds API requests. Django admin is an unscoped operator tool (Q11) and is not held to it. An organization created in admin has no owner until the operator adds an owner membership there (see operator-admin). Only Django admin can give an owner to an organization that has none. An organization with no membership is reachable by no API user.
 
 #### Scenario: Last owner leaves
@@ -540,6 +546,11 @@ This rule binds API requests. Django admin is an unscoped operator tool (Q11) an
 - **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
 - **AND** the membership still exists with role `admin`
 
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the organization-row update inside the membership service to raise `django.db.OperationalError("database is locked")`, and an owner sends a membership `POST` for an existing non-member, a `PATCH` with `{"role": "viewer"}` for a member, and a `DELETE` for that member
+- **THEN** each response is 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and none is 500
+- **AND** the membership list and the AuditLog row count match what the test read before the requests
+
 #### Scenario: Organization without an owner
 - **WHEN** an organization is created in Django admin with no membership, and any authenticated user sends `GET /api/orgs/<its slug>/`
 - **THEN** the response is 404 with body `{"detail": "Not found."}`
@@ -556,7 +567,7 @@ This rule binds API requests. Django admin is an unscoped operator tool (Q11) an
 - **THEN** the response is 405 with body `{"detail": "Method \"PUT\" not allowed."}` and the member's role is still `member`
 
 ### Requirement: Membership changes write audit rows
-Creating, updating and deleting a membership SHALL each write exactly one audit row through `record_event`, in the same transaction as the change. The actions are `membership.created` (from_state null, to_state the role), `membership.updated` (from_state the old role, to_state the new role) and `membership.deleted` (from_state the role, to_state null). Refused requests SHALL write no row.
+Creating, updating and deleting a membership SHALL each write exactly one audit row through `record_event`, in the same transaction as the change. The actions are `membership.created` (from_state null, to_state the role), `membership.updated` (from_state the old role, to_state the new role) and `membership.deleted` (from_state the role, to_state null). For `membership.deleted`, the row's `object_id` and `data` follow the delete rule of "record_event helper": they are the deleted membership's id and its read output as it was just before the delete. Refused requests SHALL write no row.
 
 #### Scenario: Add writes one row
 - **WHEN** an admin adds a member
@@ -568,7 +579,7 @@ Creating, updating and deleting a membership SHALL each write exactly one audit 
 
 #### Scenario: Removal writes one row
 - **WHEN** an admin removes a viewer
-- **THEN** exactly one new row exists with action `membership.deleted`, from_state `viewer` and to_state null
+- **THEN** exactly one new row exists with action `membership.deleted`, object_type `membership`, object_id the removed membership's id, from_state `viewer` and to_state null
 
 #### Scenario: Audit failure rolls back the change
 - **WHEN** a test patches `record_event` to raise an exception and an admin adds a member
@@ -622,7 +633,7 @@ Creating, updating and deleting a membership SHALL each write exactly one audit 
 ### Requirement: Customer email is unique per organization, ignoring case
 Two customers of one organization SHALL NOT share an email when compared case-insensitively. A clash SHALL get 400 with body `{"email": ["A customer with this email already exists in this organization."]}`. The same email in another organization SHALL be allowed. Because every customer has a non-blank email (see Customer CRUD for members and above), the rule covers every customer of the organization, archived or not, and there are no empty emails to exempt.
 
-The rule SHALL hold under concurrent creates and edits. Customer create and PATCH follow the shared rule for guarded changes in "SQLite stays the database", and make the clash check against the fresh read. A database constraint, `UniqueConstraint(Lower("email"), "organization")`, SHALL also hold the rule. A create or PATCH that loses a race with a concurrent clashing write, or whose clash is caught only by the database constraint, SHALL get the same 400 body and change nothing. It SHALL NOT get a 500.
+The rule SHALL hold under concurrent creates and edits. Customer create and PATCH follow the shared rule for guarded changes in "SQLite stays the database": the transaction first takes SQLite's write lock with an update to the organization's row that leaves its values unchanged, and makes the clash check against the fresh read. A database constraint, `UniqueConstraint(Lower("email"), "organization")`, SHALL also hold the rule. A create or PATCH that loses a race with a concurrent clashing write, or whose clash is caught only by the database constraint, SHALL get the same 400 body and change nothing. It SHALL NOT get a 500. If the write lock still cannot be taken when SQLite's busy timeout expires, the create or PATCH SHALL be rolled back and SHALL get 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and it changes no customer.
 
 #### Scenario: Same email in different case
 - **WHEN** a customer `buyer@example.com` exists and a member posts a customer with `Buyer@Example.COM`
@@ -645,8 +656,15 @@ The rule SHALL hold under concurrent creates and edits. Customer create and PATC
 - **THEN** the response is 400 with body `{"email": ["A customer with this email already exists in this organization."]}`, not 500
 - **AND** the organization still has one customer with that email
 
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the organization-row update inside customer create and PATCH to raise `django.db.OperationalError("database is locked")`, and a member posts a new customer and sends `PATCH` with `{"name": "New Name"}` to an existing one
+- **THEN** each response is 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and neither is 500
+- **AND** the customer count and the existing customer's fields match what the test read before the requests
+
 ### Requirement: Archive a customer
 `POST /api/orgs/<slug>/customers/<id>/archive/` SHALL set `archived_at` to the current time for member and above. `archived_at` SHALL be read-only on create and PATCH. Archiving an already archived customer SHALL get 400 with body `{"detail": "Customer is already archived."}`. The archive request itself SHALL change only `archived_at`; it changes no existing invoice or subscription of the customer. Refusing new invoices and subscriptions for archived customers, including draft edits and finalize of drafts whose customer has since been archived, and what `run_billing` does with subscriptions of archived customers, are specified by `invoices-payments` and `subscriptions-billing`.
+
+Archive is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the customer's row that leaves its values unchanged, then re-read the customer and check `archived_at` against that fresh read. Of two concurrent archives of the same customer, the loser gets 400 with body `{"detail": "Customer is already archived."}`, changes nothing and writes no audit row. If the write lock still cannot be taken when SQLite's busy timeout expires, the archive SHALL be rolled back and SHALL get 409 with body `{"detail": "The customer is being changed by another request. Try again."}`, leaving `archived_at` unchanged and writing no audit row.
 
 #### Scenario: Member archives
 - **WHEN** a member posts to the archive route of an active customer
@@ -663,6 +681,16 @@ The rule SHALL hold under concurrent creates and edits. Customer create and PATC
 #### Scenario: archived_at in PATCH is ignored
 - **WHEN** a member sends `PATCH` with `{"archived_at": "2026-01-01T00:00:00Z"}` on an active customer
 - **THEN** the response is 200 with `archived_at` null
+
+#### Scenario: Two archives at the same time
+- **WHEN** a customer on a file-based SQLite database is active, and a transactional test releases two threads together, each posting to its archive route as a member
+- **THEN** one response is 200 and the other is 400 with body `{"detail": "Customer is already archived."}`, and neither is 500
+- **AND** exactly one `customer.archived` AuditLog row exists for the customer
+
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the customer-row update inside archive to raise `django.db.OperationalError("database is locked")`, and a member posts to the archive route of an active customer
+- **THEN** the response is 409 with body `{"detail": "The customer is being changed by another request. Try again."}`
+- **AND** `archived_at` is still null and the AuditLog row count matches what the test counted before the request
 
 ### Requirement: Customer list hides archived customers and filters
 The customer list SHALL leave out archived customers unless `?include_archived=true` is given. It SHALL filter by `?email=` (exact match, ignoring case) and by `?archived=true|false`. When `archived` is given, it alone decides which customers are listed. Retrieving an archived customer by id SHALL still return 200.
@@ -761,6 +789,8 @@ The customer list SHALL leave out archived customers unless `?include_archived=t
 ### Requirement: A price can only be deactivated after creation
 After creation, the only allowed change to a price SHALL be `PATCH` with `{"active": false}`. Any PATCH that changes another field, or that sets `active` to true, SHALL get 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}` and leave the price unchanged. PUT and DELETE SHALL not be offered: under the tenant-access rule for methods not offered (write minimum `admin`), an admin or owner gets 405, and a member or viewer gets 403.
 
+Price PATCH is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the price's row that leaves its values unchanged, then re-read the price and make the checks above against that fresh read. Of two concurrent `{"active": false}` PATCHes of the same active price, both get 200 with `active` false, and only the one that changes `active` writes the `price.deactivated` row. If the write lock still cannot be taken when SQLite's busy timeout expires, the PATCH SHALL be rolled back and SHALL get 409 with body `{"detail": "The price is being changed by another request. Try again."}`, leaving the price unchanged and writing no audit row.
+
 #### Scenario: Deactivate
 - **WHEN** an admin sends `PATCH /prices/<id>/` with `{"active": false}`
 - **THEN** the response is 200 with `active` false
@@ -781,6 +811,16 @@ After creation, the only allowed change to a price SHALL be `PATCH` with `{"acti
 - **WHEN** a member sends `DELETE /prices/<id>/`
 - **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and the price still exists
 
+#### Scenario: Two deactivations at the same time
+- **WHEN** an active price on a file-based SQLite database is deactivated by two threads that a transactional test releases together, each sending `PATCH` with `{"active": false}` as an admin
+- **THEN** both responses are 200 with `active` false, and neither is 500
+- **AND** exactly one `price.deactivated` AuditLog row exists for the price
+
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the price-row update inside price PATCH to raise `django.db.OperationalError("database is locked")`, and an admin sends `PATCH` with `{"active": false}` on an active price
+- **THEN** the response is 409 with body `{"detail": "The price is being changed by another request. Try again."}`
+- **AND** the price is still active and the AuditLog row count matches what the test counted before the request
+
 # Capability: audit-log
 
 ## ADDED Requirements
@@ -795,6 +835,8 @@ After creation, the only allowed change to a price SHALL be `PATCH` with `{"acti
 ### Requirement: record_event helper
 A helper `record_event(organization, actor, action, obj, from_state, to_state, data)` SHALL write exactly one `AuditLog` row inside the caller's transaction. `object_type` SHALL be the lower-case model name of `obj` and `object_id` its primary key. `data` SHALL be the object's read serializer output, taken at the moment the row is written, inside the caller's transaction and after the change it records. It is a snapshot: later changes to the object SHALL NOT change the row. A test SHALL compare a row's `data` with the object's read output captured right after the event, not with a read made later in the test. This component owns the signature; `webhooks-store` extends it.
 
+A delete is the one exception to taking `object_id` and `data` after the change, because the row no longer exists and Django clears a deleted instance's primary key. For a delete event, such as `membership.deleted`, the row's `object_id` SHALL be the deleted object's id and its `data` SHALL be the object's read serializer output as it was just before the delete. Both are captured inside the same transaction, after the write lock is taken and before the row is deleted, and the audit row is written in that transaction. A test of a delete event SHALL compare the row's `data` with the object's read output captured just before the delete.
+
 #### Scenario: One row written
 - **WHEN** a test calls `record_event` for a membership inside `transaction.atomic()`
 - **THEN** exactly one AuditLog row exists with object_type `membership`, object_id the membership's id, and the given action, states and data
@@ -806,6 +848,11 @@ A helper `record_event(organization, actor, action, obj, from_state, to_state, d
 #### Scenario: Row keeps its snapshot
 - **WHEN** a member archives a customer, the test captures the customer's read output right after that response, and the member then renames the customer
 - **THEN** the `customer.archived` row's `data` equals the captured output, and its `name` is the name before the rename
+
+#### Scenario: Delete row keeps the deleted id and the state before the delete
+- **WHEN** the test captures a viewer's membership read output (`GET` on its detail route), an admin then deletes that membership, and the admin lists the audit log with `?object_type=membership&object_id=<deleted id>`
+- **THEN** the list includes the `membership.deleted` row, whose `object_id` is the deleted id
+- **AND** that row's `data` equals the output the test captured before the delete, including its `id`
 
 ### Requirement: Other audited changes of this component
 Besides the membership changes in "Membership changes write audit rows", this component SHALL write exactly one audit row through `record_event` for each change below, in the same transaction as the change, with the requesting user as actor:
