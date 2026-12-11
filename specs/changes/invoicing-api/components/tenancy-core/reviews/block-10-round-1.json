@@ -1,0 +1,134 @@
+{
+  "generated_at": "2026-12-11T13:23:30.860655+00:00",
+  "kind": "review",
+  "block": {
+    "number": 10,
+    "name": "Operators create organizations and manage memberships in Django admin"
+  },
+  "round": 1,
+  "head_sha": "991a19d478a56d3494daaad7ad584b55d1e23b5b",
+  "reviewed_sha": "991a19d478a56d3494daaad7ad584b55d1e23b5b",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Admin hooks only route work to the shared recorders (tenancy/admin.py:55-66, 79-97). The role-change check lives once, in `_initial_role_if_changed`. Class names, `fields`, `inlines`, `extra` and `form` match the spec's Produces interfaces. No `__all__` is used. Imports stay inside the `tenancy` layer. There is no dead code.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Every acceptance criterion has a test with outcome assertions. The audit tuples are exact, the deleted row's `data` is compared with the serializer output, and the rollback test checks both the rows and the AuditLog count. There are extra tests for an inline role change plus a new row, an unchanged inline save, and an inline delete of the only owner. Small gaps: nothing exercises an inline delete and re-add of the same user in one save, which `save_formset`'s ordering comment refers to, and nothing posts a duplicate (user, organization) on the Membership add page.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Each Build bullet has matching code. `MembershipInlineForm` has `Meta.fields` and disables `user` when `pk` is set. The inline has `extra = 1`. `OrganizationAdmin` has the required fields, inlines and list_display, and its `save_formset` covers new rows, changed roles and `deleted_objects`. `MembershipAdmin` makes `organization` and `user` read-only on change, its `save_model` audits adds and changed roles only, `delete_model` uses the recorder, and `delete_queryset` is atomic. The last-owner rule is not applied, and the only-owner demote and delete tests confirm this. All acceptance scenarios have tests: the org add defaults to 30, the first owner can use the API, both changelists return 200, a non-staff user is refused, the audit sequence is right, bulk delete and its rollback work, read-only fields hold, and the protected org delete is refused.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Admin and API write their audit rows through the same `audit_membership_*` functions (tenancy/services.py:51-89, also called at :115, :160 and :177). `record_event` is looked up as a module attribute (`audit_services.record_event`), so the fault-injection patch applies to admin paths too. PROTECT FKs on Membership and Customer to Organization make admin refuse the org delete, as test_admin_delete_of_a_referenced_organization_is_refused checks.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Admin writes and their audit rows share one transaction. `save_model`, `save_formset` and `delete_model` run inside the `atomic()` that admin opens for changeform and delete views. `delete_queryset` opens its own block, and the test shows it rolls back fully. The delete row captures the pk and data before the delete, in the recorder. The spec does not ask admin to use lock_row, because admin is exempt from the guarded-write rules. On SQLite, writers are serialised, and the API's last-owner count runs after the API takes its lock, so a concurrent admin edit cannot leave the API reading stale data.",
+      "confidence": 0.75
+    }
+  ],
+  "weighted_average": 4.6725,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [
+    "tenancy/admin.py:71-72: `MembershipAdmin.list_display = (\"organization\", \"user\", \"role\")` and `list_select_related = (\"organization\", \"user\")` are not in the spec. They are harmless, and the implementer reported them in implementation-notes.md."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The reason given for running deletes first in `save_formset` (a user removed and re-added in one save cannot clash on the unique (user, organization) constraint) is not tested, and probably never applies. ModelForm validation (`full_clean`, which validates constraints) would likely reject the new inline row against the DB row that still exists, before `save_formset` runs.",
+      "severity": "Note",
+      "confidence": 0.45,
+      "evidence": "tenancy/admin.py:53-55: `# Deletes first, as Django's own formset.save() does, so a re-added user cannot clash.` followed by `for membership in formset.deleted_objects: audit_membership_deleted(membership, actor)`. tenancy/models.py:35-37 defines `UniqueConstraint(fields=[\"user\", \"organization\"], name=\"membership_unique_user_org\")`. No test in tests/test_admin_tenancy.py deletes and re-adds the same user in one inline save.",
+      "dimension": "Test Quality",
+      "file_path": "tenancy/admin.py",
+      "line": 53,
+      "reviewers": [],
+      "finding_id": "B10-R1-F1",
+      "defect_class": "unverified rationale comment",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`MembershipAdmin` has `list_display` and `list_select_related`, which the spec does not ask for. The implementer reported this, and it is harmless.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "tenancy/admin.py:71-72: `list_display = (\"organization\", \"user\", \"role\")` / `list_select_related = (\"organization\", \"user\")`. The spec's MembershipAdmin bullet lists only `fields`, `get_readonly_fields`, `save_model`, `delete_model` and `delete_queryset`.\nREJECTED: This is an addition the spec does not forbid, not a deviation. The implementer reported it in implementation-notes.md. `list_display` and `list_select_related` only change how the Membership changelist renders and queries. They do not touch auditing, read-only fields or transactions, and the changelist test still passes. Changing it would not improve the block.",
+      "dimension": "Spec Compliance",
+      "file_path": "tenancy/admin.py",
+      "line": 71,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unspecified extra configuration",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is an addition the spec does not forbid, not a deviation. The implementer reported it in implementation-notes.md. `list_display` and `list_select_related` only change how the Membership changelist renders and queries. They do not touch auditing, read-only fields or transactions, and the changelist test still passes. Changing it would not improve the block."
+    },
+    {
+      "claim": "The org-add test checks `payment_terms_days == 30`, but its POST already includes the value 30, which `_page` copies from the rendered form's initial value. So the test proves the form shows 30 as its default, not that the server fills in 30 when the field is left out.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": "tests/test_admin_tenancy.py:94-96: `_, data = _page(admin_client, ORG_ADD)` then `data.update({\"name\": \"Acme\", \"slug\": \"acme\"})`. `_page` adds every bound field's value, including `payment_terms_days`. The test_writer's note in implementation-notes.md reports this difference from the spec's wording ('posted with only name and slug').\nREJECTED: This follows a recorded decision. The model field has a default and no `blank=True`, so `payment_terms_days` is a required admin form field. A POST with only name and slug would be refused, so the spec's wording cannot be met as written. The test_writer recorded this in implementation-notes.md and posts the form's shown default, as a browser does. The test still checks that the add form offers 30 and that the saved organization has 30.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_admin_tenancy.py",
+      "line": 94,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "assertion partly tautological",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This follows a recorded decision. The model field has a default and no `blank=True`, so `payment_terms_days` is a required admin form field. A POST with only name and slug would be refused, so the spec's wording cannot be met as written. The test_writer recorded this in implementation-notes.md and posts the form's shown default, as a browser does. The test still checks that the add form offers 30 and that the saved organization has 30."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The reason given for running deletes first in `save_formset` (a user removed and re-added in one save cannot clash on the unique (user, organization) constraint) is not tested, and probably never applies. ModelForm validation (`full_clean`, which validates constraints) would likely reject the new inline row against the DB row that still exists, before `save_formset` runs.",
+      "severity": "Note",
+      "confidence": 0.45,
+      "evidence": "tenancy/admin.py:53-55: `# Deletes first, as Django's own formset.save() does, so a re-added user cannot clash.` followed by `for membership in formset.deleted_objects: audit_membership_deleted(membership, actor)`. tenancy/models.py:35-37 defines `UniqueConstraint(fields=[\"user\", \"organization\"], name=\"membership_unique_user_org\")`. No test in tests/test_admin_tenancy.py deletes and re-adds the same user in one inline save.",
+      "dimension": "Test Quality",
+      "file_path": "tenancy/admin.py",
+      "line": 53,
+      "reviewers": [],
+      "finding_id": "B10-R1-F1",
+      "defect_class": "unverified rationale comment",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
