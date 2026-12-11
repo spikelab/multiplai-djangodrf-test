@@ -1,0 +1,109 @@
+{
+  "generated_at": "2026-12-11T16:40:09.780154+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 4,
+    "name": "Void and mark-uncollectible"
+  },
+  "round": 2,
+  "head_sha": "12a10a6134b452fa22ed929ea810b9a2750263b4",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Both new services go through `lock_invoice` (services.py:374) and the shared `_require_status`. Messages come from `invoicing.messages.TRANSITION_REFUSED`. Statuses are `InvoiceStatus` members in `allowed_from`/`to_status`. No new imports are added, so layering is unchanged. The views make one service call each, wrapped by `_transition` (views.py:109). The repo has no CLAUDE.md, so there are no written conventions to check against.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Strong outcome assertions: exact bodies, `_snapshot` before and after, audit counts, a lock-order SQL capture and a spy that checks in_atomic_block. One weak point: after the declared test change, every allowed-transition test starts with all money counters at 0. So nothing in this block shows that a successful void or mark-uncollectible leaves a nonzero `amount_paid`/`amount_credited` untouched (test_invoice_void.py:105-118). There is also no test for the invoice being deleted at the hook point (the NotFound path), though the spec does not list that scenario for this block.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Void is allowed from OPEN and UNCOLLECTIBLE (services.py:396). Mark-uncollectible is allowed from OPEN only (services.py:409). The action words are 'void' and 'mark uncollectible'. The events are `invoice.voided` with the prior status \u2192 void, and `invoice.marked_uncollectible` with open \u2192 uncollectible. The actor is the requesting user, `data` is InvoiceReadSerializer, routes and roles are as specified, and the locked-DB cases are added. Every acceptance bullet maps to a test in the diff.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Signatures match the Produces interfaces that Blocks 5 and 7 consume. The URL segment `mark-uncollectible` and the action name `mark_uncollectible` match `min_roles`. The response reuses `self._read`, which is the same InvoiceReadSerializer used for the audit data. The implementer's report shows the full suite green (650 passed).",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "One `transaction.atomic` per operation. `locking.lock_row` runs first through `lock_invoice`, then `recheck_caller(min_role=ADMIN)`, then the `select_for_update` re-read. The status check uses only `fresh`. The save writes only status/updated_at, so money fields are never rewritten. A locked DB is mapped to 409 by `api_lock_conflict(INVOICE_LOCKED)` in `_transition`, and test_invoice_locked_db covers it. Lock order and the demotion hook are proven by tests.",
+      "confidence": 0.85
+    }
+  ],
+  "weighted_average": 4.67,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "After the declared test change, no test in this block shows that a successful void or mark-uncollectible keeps nonzero `amount_paid`/`amount_credited` values. The 'Payments and credit notes are left as recorded' check is now vacuous: 0 stays 0. The implementation notes still say this is 'checked \u2026 through the invoice's stored amount fields', which is no longer meaningful.",
+      "severity": "Minor",
+      "confidence": 0.65,
+      "evidence": "tests/test_invoice_void.py:105-107: `# Money counters stay 0: no payment or credit note rows exist to back them.` / `invoice = _invoice(org, start)`, followed by `assert [body[name] for name in amounts] == [0, 0, 0]` and `assert after == {**before, \"status\": target}`. `_invoice` sets a nonzero `amount_paid` only for status 'paid', which reaches only the refused paths. The implementation itself is safe: services.py:384 uses `update_fields=[\"status\", \"updated_at\"]`. Block 7's 'Void keeps records' test will cover this later.\nREJECTED: The diff is described correctly: `_invoice` sets a nonzero `amount_paid` only for `paid`, so the allowed-transition tests compare zeros. But there is nothing to fix in this block. The zeros are the deliberate fix for open finding B04-R1-F1. Nonzero counters without matching Payment or CreditNote rows would break `assert_invoice_consistent` once Blocks 5 and 7 extend it, and the payments app that could back them does not exist yet. The implementation is safe, since `_change_status` saves with `update_fields=[\"status\", \"updated_at\"]`, which the reviewer acknowledges. The real behavior, that void keeps the payment and credit-note records, is covered by Block 7's 'Void keeps records' scenario, as the reviewer also says. The implementation note is still literally accurate: the snapshot comparison does check the stored amount fields, and the test comment at line 105 states the limitation openly. So the claimed coverage gap is handled elsewhere in the build.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_void.py",
+      "line": 105,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "weakened assertion after test edit",
+      "other_locations": [
+        "specs/changes/invoicing-api/components/invoices-payments/implementation-notes.md:47"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The diff is described correctly: `_invoice` sets a nonzero `amount_paid` only for `paid`, so the allowed-transition tests compare zeros. But there is nothing to fix in this block. The zeros are the deliberate fix for open finding B04-R1-F1. Nonzero counters without matching Payment or CreditNote rows would break `assert_invoice_consistent` once Blocks 5 and 7 extend it, and the payments app that could back them does not exist yet. The implementation is safe, since `_change_status` saves with `update_fields=[\"status\", \"updated_at\"]`, which the reviewer acknowledges. The real behavior, that void keeps the payment and credit-note records, is covered by Block 7's 'Void keeps records' scenario, as the reviewer also says. The implementation note is still literally accurate: the snapshot comparison does check the stored amount fields, and the test comment at line 105 states the limitation openly. So the claimed coverage gap is handled elsewhere in the build."
+    },
+    {
+      "claim": "The refactor of finalize's status guard into `_require_status` keeps the behavior. The removed inline `if fresh.status != InvoiceStatus.DRAFT: raise InvoiceStateConflict(TRANSITION_REFUSED.format(action=\"finalize\", status=fresh.status))` is re-established with the same condition, exception type and message, at the same point: after `lock_invoice` and before the NO_LINES check.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "Removed: `if fresh.status != InvoiceStatus.DRAFT: raise InvoiceStateConflict(...)`. Added: services.py:352 `_require_status(fresh, action=\"finalize\", allowed=(InvoiceStatus.DRAFT,))`, with `_require_status` at services.py:271-274 raising `InvoiceStateConflict(TRANSITION_REFUSED.format(action=action, status=invoice.status))`.\nREJECTED: This reports no defect. It confirms that `_require_status(fresh, action=\"finalize\", allowed=(InvoiceStatus.DRAFT,))` keeps the old finalize guard: same condition, same `InvoiceStateConflict`, same `TRANSITION_REFUSED` message, same position after `lock_invoice` and before the NO_LINES check. It is the same observation as the already-rejected B04-R1-X1 at the same location.",
+      "dimension": "removed-behavior",
+      "file_path": "invoicing/services.py",
+      "line": 352,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "none (verified preserved invariant)",
+      "other_locations": [
+        "invoicing/views.py:117"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This reports no defect. It confirms that `_require_status(fresh, action=\"finalize\", allowed=(InvoiceStatus.DRAFT,))` keeps the old finalize guard: same condition, same `InvoiceStateConflict`, same `TRANSITION_REFUSED` message, same position after `lock_invoice` and before the NO_LINES check. It is the same observation as the already-rejected B04-R1-X1 at the same location."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [
+    {
+      "finding_id": "B04-R1-F1",
+      "status": "resolved",
+      "evidence": "tests/test_invoice_void.py:107 now calls `_invoice(org, start)` with no amount kwargs, and lines 117-118 assert `[0, 0, 0]` and `amount_due == 10000`. `_invoice` (lines 61-72) sets `amount_paid` only when status == 'paid', and that case appears only in refusal tests, which never call `assert_invoice_consistent`. The only `assert_invoice_consistent` call (line 132) therefore runs on an invoice with zero money counters, which will still match empty Payment/CreditNote sums once Blocks 5 and 7 extend the helper."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

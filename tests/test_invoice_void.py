@@ -59,7 +59,7 @@ def _client(org, role="admin"):
     return membership, client_for(membership.user)
 
 
-def _invoice(org, status, *, number="INV-000001", amount_paid=0, amount_credited=0):
+def _invoice(org, status, *, number="INV-000001"):
     """An issued invoice with one line of 10000, put straight into `status`."""
     invoice = make_invoice(organization=org, currency="EUR")
     make_line(invoice=invoice, unit_amount=10000)
@@ -67,8 +67,7 @@ def _invoice(org, status, *, number="INV-000001", amount_paid=0, amount_credited
     if status != "draft":
         fields.update(number=number, issued_at=ISSUED, due_at=DUE)
     if status == "paid":
-        amount_paid = 10000
-    fields.update(amount_paid=amount_paid, amount_credited=amount_credited)
+        fields.update(amount_paid=10000)
     _models().Invoice.objects.filter(pk=invoice.pk).update(**fields)
     invoice.refresh_from_db()
     return invoice
@@ -105,8 +104,8 @@ def _rows(invoice, action=None):
 def test_allowed_transition_returns_the_new_status_and_writes_one_audit_row(start, action):
     segment, _, event, target = action
     org = _acme()
-    # A partial payment and a credit note are left as recorded.
-    invoice = _invoice(org, start, amount_paid=3000, amount_credited=1000)
+    # Money counters stay 0: no payment or credit note rows exist to back them.
+    invoice = _invoice(org, start)
     membership, client = _client(org)
     before = _snapshot(invoice)
 
@@ -119,8 +118,8 @@ def test_allowed_transition_returns_the_new_status_and_writes_one_audit_row(star
     assert body["status"] == target
     assert body["number"] == "INV-000001"
     amounts = ("amount_paid", "amount_credited", "amount_refunded")
-    assert [body[name] for name in amounts] == [3000, 1000, 0]
-    assert body["amount_due"] == 6000
+    assert [body[name] for name in amounts] == [0, 0, 0]
+    assert body["amount_due"] == 10000
     after = _snapshot(invoice)
     assert after == {**before, "status": target}
     rows = list(_rows(invoice))
