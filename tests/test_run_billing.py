@@ -566,12 +566,19 @@ def test_client_sent_subscription_link_does_not_block_the_run(root_client, acme,
                   "period_end_0": "2027-03-15", "period_end_1": "00:00:00"}  # fmt: skip
     other_draft = make_invoice(organization=acme, customer=customer)
     form = {k: v for k, v in model_to_dict(other_draft).items() if v is not None}
-    root_client.post(f"/admin/invoicing/invoice/{other_draft.pk}/change/", {**form, **admin_sent})
-    root_client.post(
+    count = _invoice_model().objects.count()
+    # Invoice admin is view-only: both posts must be refused, not re-rendered as a 200 form.
+    changed = root_client.post(
+        f"/admin/invoicing/invoice/{other_draft.pk}/change/", {**form, **admin_sent}
+    )
+    assert changed.status_code == 403, changed.content
+    added = root_client.post(
         "/admin/invoicing/invoice/add/",
         {"organization": acme.pk, "customer": customer.pk, "currency": "USD",
          "status": "draft", "discount_percent": "0", **admin_sent},
     )  # fmt: skip
+    assert added.status_code == 403, added.content
+    assert _invoice_model().objects.count() == count
     assert _invoices(sub) == []
 
     out, _ = _run("2027-02-20T00:00:00Z")
