@@ -106,10 +106,13 @@ TENANT_FOUNDATION_APPS = [
 ]
 
 
-def test_installed_apps_include_the_tenant_foundation_in_order():
-    # Later components append their own apps (plan R1), so this checks only
-    # that every tenant-foundation app is installed, in this order.
+LATER_COMPONENT_APPS = ["invoicing", "payments", "subscriptions", "webhooks"]
+
+
+def test_installed_apps_are_the_tenant_foundation_then_later_apps_in_order():
+    # Later components append their own apps (plan R1), so the list is the
+    # exact foundation followed by a leading slice of the later apps' order.
     apps = list(settings.INSTALLED_APPS)
-    missing = [app for app in TENANT_FOUNDATION_APPS if app not in apps]
-    assert missing == []
-    assert [app for app in apps if app in TENANT_FOUNDATION_APPS] == TENANT_FOUNDATION_APPS
+    foundation, appended = apps[: len(TENANT_FOUNDATION_APPS)], apps[len(TENANT_FOUNDATION_APPS) :]
+    assert foundation == TENANT_FOUNDATION_APPS
+    assert appended == LATER_COMPONENT_APPS[: len(appended)]
