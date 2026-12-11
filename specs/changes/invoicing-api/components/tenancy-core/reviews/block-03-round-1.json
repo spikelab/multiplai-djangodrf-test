@@ -1,0 +1,136 @@
+{
+  "generated_at": "2026-12-11T12:31:51.635430+00:00",
+  "kind": "review",
+  "block": {
+    "number": 3,
+    "name": "Admins add members by username"
+  },
+  "round": 1,
+  "head_sha": "1076eb747edc3d19792939e0fd1787c984295b93",
+  "reviewed_sha": "1076eb747edc3d19792939e0fd1787c984295b93",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The guarded write lives in tenancy/services.py and follows the hook \u2192 atomic \u2192 lock_row \u2192 recheck_caller \u2192 re-read \u2192 validate \u2192 save \u2192 audit sequence. The view only parses input, wraps the service call in api_lock_conflict and serializes. The scope rule exists once, in roles.may_manage_membership, and the membership.created row has one writer. tenancy imports only `audit.services` (services.py:7), which matches tasks.md:809. Leaving out the `-> AuditLog` annotation to respect that layering is a justified choice and is documented in implementation-notes.md.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "28 tests cover every acceptance criterion with exact status codes, exact JSON bodies and DB state. Patches are used only to inject faults (lock_row raising OperationalError('database is locked'); record_event raising for one action) and always come with outcome and state assertions. Fresh-read rechecks use the real hook seam. Two refusal tests (invalid role, non-member) do not check the AuditLog count, which is a small gap. This block's spec lists no concurrency race.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 3 scenario is implemented and tested: listing with pagination keys, admin adds a member who can then read the org, owner adds an admin, unknown user 400 for both roles, already-a-member 400, invalid choice 400, member/viewer 403, admin-scope 403 cases, owner already-a-member 400, hook-deleted user 400, caller demote/remove 403/404, lock 409, audit rollback, one audit row with the exact fields, non-member 404, unknown-id 404, and the scope-helper cases. There are two documented deviations. The `-> AuditLog` annotation is left out because of the layering. The `role: boss` test adds a username so the body has only the role error. Both are recorded as SPEC_IMPACT clarify.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The router is registered on the shared tenant_router, and route resolution with org_slug is tested. The lock-conflict message names the organization, which is the row actually locked (services.py:67, views.py:56). audit_membership_created is the shared recorder Block 10 will consume. Tenant resolution, 404 and role checks come from the unchanged TenantRolePermission/TenantViewSetMixin, and min_roles uses Role.ADMIN.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "lock_row(Organization) is the first statement inside atomic(), before recheck_caller, the user re-read and the membership re-read. The CaptureQueriesContext test checks this. Every check (caller, user existence, existing membership) runs on post-lock data. The audit row is written in the same atomic block, and the rollback test confirms it. tenancy/models.py:35-37 has `membership_unique_user_org`, which backs up the already-a-member check at the database level.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 5.0,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 5.0"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "`audit_membership_created` has no `-> AuditLog` return annotation, although the spec's Produces interface gives one. The deviation is deliberate: tasks.md:809 says `tenancy` may import only `audit.services`. It is recorded as SPEC_IMPACT clarify in implementation-notes.md, and the function does return the AuditLog row (the test reads `row.action`, `row.data`).",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "tenancy/services.py:45 `def audit_membership_created(membership: Membership, actor):` with docstring 'Write and return the `membership.created` AuditLog row'; spec: 'audit_membership_created(membership, actor) -> AuditLog'\nREJECTED: This contradicts a recorded decision. The layering rule allows `tenancy` to import only `audit.services`, so importing `AuditLog` from `audit.models` for the annotation would break it. Both the implementer and the refactorer logged this as SPEC_IMPACT clarify. The function still returns the AuditLog row, as its docstring says and as the test confirms by reading `row.action` and `row.data`. Nothing in the block needs fixing.",
+      "dimension": "Spec Compliance",
+      "file_path": "tenancy/services.py",
+      "line": 45,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "documented interface annotation deviation",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This contradicts a recorded decision. The layering rule allows `tenancy` to import only `audit.services`, so importing `AuditLog` from `audit.models` for the annotation would break it. Both the implementer and the refactorer logged this as SPEC_IMPACT clarify. The function still returns the AuditLog row, as its docstring says and as the test confirms by reading `row.action` and `row.data`. Nothing in the block needs fixing."
+    },
+    {
+      "claim": "Two refusal tests do not check that the AuditLog count is unchanged, though the other refusal tests do. test_invalid_role_choice checks only the membership count. test_non_member_gets_404_on_list_and_create checks the membership count and the target, but not the audit rows.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_memberships_create.py test_invalid_role_choice asserts `response.json() == {\"role\": [...]}` and `_membership_model().objects.count() == before` with no `_audit_count()` check; test_non_member_gets_404_on_list_and_create has no `_audit_count()`\nREJECTED: The membership-count checks already cover the gap. The only writer of `membership.created` is `audit_membership_created`. It runs after `Membership.objects.create` in the same transaction. Both tests already assert that the membership count is unchanged (and the non-member test also checks for no membership for the target), so an audit row could not appear without that check failing. `{\"role\": \"boss\"}` is rejected by `MembershipCreateSerializer.is_valid` before the service runs. The non-member POST is rejected by the permission layer. The spec asks for audit-count checks only on specific refusals, and both tests meet those criteria. Adding the checks would be a consistency preference, not a fix.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_memberships_create.py",
+      "line": 300,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "refusal test missing audit-state assertion",
+      "other_locations": [
+        "tests/test_memberships_create.py:135"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The membership-count checks already cover the gap. The only writer of `membership.created` is `audit_membership_created`. It runs after `Membership.objects.create` in the same transaction. Both tests already assert that the membership count is unchanged (and the non-member test also checks for no membership for the target), so an audit row could not appear without that check failing. `{\"role\": \"boss\"}` is rejected by `MembershipCreateSerializer.is_valid` before the service runs. The non-member POST is rejected by the permission layer. The spec asks for audit-count checks only on specific refusals, and both tests meet those criteria. Adding the checks would be a consistency preference, not a fix."
+    },
+    {
+      "claim": "The `{\"role\": \"boss\"}` acceptance test sends an existing username along with the invalid role, so the body has only the `role` key. This differs from the spec's wording, which omits the username. The test-writer recorded it as SPEC_IMPACT clarify. The implementation (MembershipCreateSerializer with a required username) would return both errors if the username were omitted, which matches DRF's behaviour and the spec scenario.",
+      "severity": "Note",
+      "confidence": 0.7,
+      "evidence": "tests/test_memberships_create.py test_invalid_role_choice posts `{\"username\": \"newbie\", \"role\": \"boss\"}`; tenancy/serializers.py:25-28 `username = serializers.CharField()` (required)\nREJECTED: This restates a deliberate decision that the test-writer recorded as SPEC_IMPACT clarify. The test follows the spec scenario by sending an existing username with role `boss`, so the body has only the `role` key. The implementation behaves correctly in both cases: `username` is a required `CharField`. The diff has no defect to fix.",
+      "dimension": "Spec Compliance",
+      "file_path": "tests/test_memberships_create.py",
+      "line": 300,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "acceptance-criterion wording ambiguity (documented)",
+      "other_locations": [
+        "tenancy/serializers.py:27"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates a deliberate decision that the test-writer recorded as SPEC_IMPACT clarify. The test follows the spec scenario by sending an existing username with role `boss`, so the body has only the `role` key. The implementation behaves correctly in both cases: `username` is a required `CharField`. The diff has no defect to fix."
+    },
+    {
+      "claim": "`Membership.objects.create` in create_membership has no IntegrityError mapping. API creates are serialized by the Organization row lock, so two API calls cannot race. A membership written outside the API without that lock, such as the Block 10 admin inline, could in theory trip `membership_unique_user_org` and produce a 500 instead of the already-a-member 400. This is speculative: SQLite takes one database-wide write lock, so the window is very small.",
+      "severity": "Note",
+      "confidence": 0.25,
+      "evidence": "tenancy/services.py:83 `membership = Membership.objects.create(organization=organization, user=user, role=role)` with no try/except IntegrityError; tenancy/models.py:35-37 unique constraint\nREJECTED: The race cannot happen on this SQLite build. Inside `atomic()`, the first statement is `lock_row`'s UPDATE, which takes SQLite's database-wide write lock. The existing-membership read and the insert both run after that point. Any other writer, including a Block 10 admin inline, either committed earlier (so the read sees its row and the service returns the already-a-member 400) or blocks until this transaction ends. The reviewer calls the window speculative, and the diff shows no reachable path to the IntegrityError.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "tenancy/services.py",
+      "line": 83,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unmapped constraint violation (theoretical)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The race cannot happen on this SQLite build. Inside `atomic()`, the first statement is `lock_row`'s UPDATE, which takes SQLite's database-wide write lock. The existing-membership read and the insert both run after that point. Any other writer, including a Block 10 admin inline, either committed earlier (so the read sees its row and the service returns the already-a-member 400) or blocks until this transaction ends. The reviewer calls the window speculative, and the diff shows no reachable path to the IntegrityError."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
