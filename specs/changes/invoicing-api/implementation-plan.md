@@ -429,11 +429,13 @@ Each service follows D2. The row that takes the write lock, and the 409 body on 
 
 The three two-owner race scenarios follow from steps 1 → 4 → 7 on the fresh read: the first committed change decides whether the loser is a non-member (404), now an admin (403) or still an owner (400).
 
-**Price PATCH.** `update_price` compares each raw field except `active`:
+**Price PATCH.** `update_price` compares each raw field except `active`, `id` and `organization` with the fresh row, after parsing it with the field objects create uses (`PriceSerializer().fields`); a parse failure counts as a change. Never Python `int()`, which accepts `1999.5` and `true`:
 
-- `currency` is compared after `normalize_currency`. A value that fails normalization counts as a change.
-- `unit_amount` is compared after `int()`. A value that fails `int()` counts as a change.
-- `product` is compared as `int` with `price.product_id`, with no lookup.
+- `currency` with `fields["currency"].to_internal_value`.
+- `unit_amount` and `interval_count` with their DRF `IntegerField.to_internal_value` (`1999.5` and `true` fail, `"1999.0"` parses to 1999); `None` equals null for `interval_count`.
+- `type` and `interval` with the serializer's `ChoiceField.to_internal_value`; `None` equals null.
+- `product` with `serializers.IntegerField().to_internal_value`, compared with `price.product_id`, with no lookup.
+- `active` is parsed with the serializer's `BooleanField`; a failure is a 400 on `active`. `active` true on an inactive price is a change.
 - Any difference → `BadRequest("A price cannot be changed after creation; only active can be set to false.")`.
 
 **Customer email clash.** `create_customer` and `update_customer` check `Customer.objects.filter(organization_id=..., email__iexact=email).exclude(pk=...)`. They then save inside a nested `atomic()` and map `IntegrityError` to the same 400.
@@ -446,7 +448,7 @@ The three two-owner race scenarios follow from steps 1 → 4 → 7 on the fresh 
   - `email` → `CharFilter(lookup_expr="iexact")`;
   - `archived` → `BooleanFilter(method=...)`; when given, it alone decides the result;
   - `include_archived=true` is handled in `get_queryset`.
-- **Audit log:** `object_type` → `CharFilter`, `object_id` → `NumberFilter`, both exact on stored columns. `select_related("actor")`.
+- **Audit log:** `object_type` → `CharFilter`, exact on the stored column. `object_id` → `CharFilter(method="filter_object_id")`, not `NumberFilter`: `NumberFilter` makes `DjangoFilterBackend` answer 400 for a non-numeric value, which the spec forbids. The method returns `queryset.none()` unless the value is all digits and at most `2**63 - 1`, else filters `object_id=int(value)`. `select_related("actor")`.
 
 ### Migrations (spec `migrations-and-checks`)
 
