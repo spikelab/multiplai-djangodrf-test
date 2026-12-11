@@ -45,3 +45,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec puts `CancelSerializer` in `subscriptions/views.py`, but the implementation has it in `subscriptions/serializers.py` next to the other subscription serializers, and the view imports it from there. I left it there because that matches the project's layout and works the same way.
+
+## Block 6 — `run_billing`: renew due subscriptions one guarded period at a time (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  (1) `reference_snapshot` returns the invoice snapshot together with the subscription snapshot (also available as `tests.billing_support.snapshot`), because S3 says "the invoice snapshot plus subscription_snapshot equal the reference". (2) `invoice_snapshot` accepts any `line_<column>` field, not only `line_price` and `line_unit_amount`. (3) The `REASON_PERIOD_MISMATCH` test fills `{end}` with the stored `current_period_end` (ISO), which the spec table leaves open. (4) The hook that cancels a subscription after the run listed it expects an all-zero summary line, since the run counts nothing for it. (5) `finalize_invoice` calls its own `before_transaction` hook, so every hook in these tests filters on `subscriptions.billing_period`.
