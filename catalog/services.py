@@ -40,14 +40,7 @@ def update_product(*, product: Product, actor, data: dict) -> Product:
     with transaction.atomic():
         locking.lock_row(Product, product.pk)
         recheck_caller(organization_id=organization_id, user=actor, min_role=Role.ADMIN)
-        fresh = (
-            Product.objects.select_related("organization")
-            .select_for_update()
-            .filter(pk=product.pk, organization_id=organization_id)
-            .first()
-        )
-        if fresh is None:
-            raise NotFound()
+        fresh = _reread(pk=product.pk, organization_id=organization_id)
         was_active = fresh.active
         changed = [f for f in PRODUCT_FIELDS if f in data and data[f] != getattr(fresh, f)]
         for field in changed:
@@ -55,14 +48,31 @@ def update_product(*, product: Product, actor, data: dict) -> Product:
         if changed:
             fresh.save(update_fields=changed)
         if fresh.active != was_active:
-            action, from_state, to_state = ACTIVE_CHANGE_EVENTS[fresh.active]
-            audit_services.record_event(
-                fresh.organization,
-                actor,
-                action,
-                fresh,
-                from_state,
-                to_state,
-                ProductSerializer(fresh).data,
-            )
+            _record_active_change(fresh, actor)
     return fresh
+
+
+def _reread(*, pk: int, organization_id: int) -> Product:
+    """The product's fresh read under the write lock, or `NotFound` if it no longer exists."""
+    fresh = (
+        Product.objects.select_related("organization")
+        .select_for_update()
+        .filter(pk=pk, organization_id=organization_id)
+        .first()
+    )
+    if fresh is None:
+        raise NotFound()
+    return fresh
+
+
+def _record_active_change(product: Product, actor) -> None:
+    action, from_state, to_state = ACTIVE_CHANGE_EVENTS[product.active]
+    audit_services.record_event(
+        product.organization,
+        actor,
+        action,
+        product,
+        from_state,
+        to_state,
+        ProductSerializer(product).data,
+    )
