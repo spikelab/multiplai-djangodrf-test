@@ -507,6 +507,8 @@ Creating, updating and deleting a membership SHALL each write exactly one audit 
 
 ### Requirement: Customer CRUD for members and above
 `/api/orgs/<slug>/customers/` SHALL let a member, admin or owner create (POST) and edit (PATCH) customers with `name` and `email`. Every member can list and retrieve. Each customer shows `id`, `name`, `email` and `archived_at`. DELETE SHALL not be offered: under the tenant-access rule for methods not offered (write minimum `member`), a member, admin or owner gets 405 with body `{"detail": "Method \"DELETE\" not allowed."}`, and a viewer gets 403.
+- `name` and `email` SHALL both be required on create. Neither SHALL be null or blank, on create or on PATCH; the `Customer` model SHALL store both as non-null fields that do not allow blank values.
+- A missing field SHALL get 400 with `["This field is required."]` under that field's key, and an empty string SHALL get 400 with `["This field may not be blank."]` under that field's key. No customer is created or changed.
 
 #### Scenario: Member creates a customer
 - **WHEN** a member posts `{"name": "Acme Buyer", "email": "buyer@example.com"}`
@@ -520,6 +522,18 @@ Creating, updating and deleting a membership SHALL each write exactly one audit 
 - **WHEN** a member posts `{"name": "X", "email": "not-an-email"}`
 - **THEN** the response is 400 with body `{"email": ["Enter a valid email address."]}`
 
+#### Scenario: Name and email are required
+- **WHEN** a member posts `{}`
+- **THEN** the response is 400 with body `{"name": ["This field is required."], "email": ["This field is required."]}` and no customer is created
+
+#### Scenario: Blank email or name is refused
+- **WHEN** a member posts `{"name": "X", "email": ""}`, and then `{"name": "", "email": "x@example.com"}`
+- **THEN** the first response is 400 with body `{"email": ["This field may not be blank."]}`, the second is 400 with body `{"name": ["This field may not be blank."]}`, and no customer is created
+
+#### Scenario: Email cannot be cleared by PATCH
+- **WHEN** a member sends `PATCH /customers/<id>/` with `{"email": ""}`
+- **THEN** the response is 400 with body `{"email": ["This field may not be blank."]}` and the customer's email is unchanged
+
 #### Scenario: Delete is refused
 - **WHEN** an owner sends `DELETE /customers/<id>/`
 - **THEN** the response is 405 with body `{"detail": "Method \"DELETE\" not allowed."}` and the customer still exists
@@ -529,7 +543,7 @@ Creating, updating and deleting a membership SHALL each write exactly one audit 
 - **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and the customer still exists
 
 ### Requirement: Customer email is unique per organization, ignoring case
-Two customers of one organization SHALL NOT share an email when compared case-insensitively. A clash SHALL get 400 with body `{"email": ["A customer with this email already exists in this organization."]}`. The same email in another organization SHALL be allowed.
+Two customers of one organization SHALL NOT share an email when compared case-insensitively. A clash SHALL get 400 with body `{"email": ["A customer with this email already exists in this organization."]}`. The same email in another organization SHALL be allowed. Because every customer has a non-blank email (see Customer CRUD for members and above), the rule covers every customer of the organization, archived or not, and there are no empty emails to exempt.
 
 #### Scenario: Same email in different case
 - **WHEN** a customer `buyer@example.com` exists and a member posts a customer with `Buyer@Example.COM`
