@@ -22,19 +22,23 @@ from payments.serializers import PaymentReadSerializer
 from tenancy import hooks
 from tenancy.roles import Role
 
+_PAYABLE_STATUSES = (InvoiceStatus.OPEN, InvoiceStatus.UNCOLLECTIBLE)
+
 
 def _check_payable(invoice: Invoice, *, amount: int, currency: str) -> None:
-    """Refuse the payment on the invoice's fresh read: status, then currency, then amount."""
-    if invoice.status not in (InvoiceStatus.OPEN, InvoiceStatus.UNCOLLECTIBLE):
+    """Refuse the payment on the invoice's fresh read: status, then currency, then amount.
+
+    `currency` is the payment's upper-case currency.
+    """
+    if invoice.status not in _PAYABLE_STATUSES:
         raise ValidationError({"invoice": [PAYMENT_STATUS]})
-    if currency.upper() != invoice.currency.upper():
+    if currency != invoice.currency.upper():
         raise ValidationError(
             {"currency": [PAYMENT_CURRENCY_MISMATCH.format(currency=invoice.currency)]}
         )
-    if amount > invoice.amount_due:
-        raise ValidationError(
-            {"amount": [AMOUNT_EXCEEDS_DUE.format(amount_due=invoice.amount_due)]}
-        )
+    amount_due = invoice.amount_due
+    if amount > amount_due:
+        raise ValidationError({"amount": [AMOUNT_EXCEEDS_DUE.format(amount_due=amount_due)]})
 
 
 def record_payment(

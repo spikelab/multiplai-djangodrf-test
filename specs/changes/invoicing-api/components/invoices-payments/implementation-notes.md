@@ -55,3 +55,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   `invoicing.views.ReadFormMixin` defined `partial_update`, so any viewset using it got a PATCH route. On payments that route crashed instead of giving 405. I split it into `ReadFormMixin` (create only) and `ReadFormPatchMixin` (adds PATCH), used by the invoice and line viewsets. `invoicing` has no admin module yet, so I registered no Payment admin.
+
+## Block 5 — Payments with clearing settlement (refactorer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  `Payment.organization` has `related_name="payments"`, which the spec's field list doesn't mention. I left it alone because removing it would mean a new migration.
