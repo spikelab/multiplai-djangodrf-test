@@ -7,6 +7,7 @@ from tenancy.roles import Role
 from tenancy.serializers import (
     MembershipCreateSerializer,
     MembershipSerializer,
+    MembershipUpdateSerializer,
     OrganizationSerializer,
 )
 from tenancy.viewsets import PatchUpdateMixin, TenantGenericViewSet
@@ -33,15 +34,18 @@ class OrganizationViewSet(PatchUpdateMixin, mixins.RetrieveModelMixin, TenantGen
 
 
 class MembershipViewSet(
+    PatchUpdateMixin,
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
     mixins.CreateModelMixin,
+    mixins.DestroyModelMixin,
     TenantGenericViewSet,
 ):
-    """Memberships of the organization: every member reads, admins and owners add."""
+    """Memberships of the organization: every member reads, admins and owners add and change
+    roles, and anyone may leave."""
 
     serializer_class = MembershipSerializer
-    min_roles = {"create": Role.ADMIN}
+    min_roles = {"create": Role.ADMIN, "partial_update": Role.ADMIN, "destroy": Role.VIEWER}
 
     def get_queryset(self):
         return (
@@ -61,3 +65,17 @@ class MembershipViewSet(
                 role=payload.validated_data["role"],
             )
         return Response(MembershipSerializer(membership).data, status=status.HTTP_201_CREATED)
+
+    def partial_update(self, request, *args, **kwargs):
+        membership = self.get_object()
+        payload = MembershipUpdateSerializer(data=request.data, partial=True)
+        payload.is_valid(raise_exception=True)
+        with locking.api_lock_conflict(ORGANIZATION_LOCKED):
+            membership = services.update_membership(
+                membership=membership, actor=request.user, data=payload.validated_data
+            )
+        return Response(MembershipSerializer(membership).data)
+
+    def perform_destroy(self, instance) -> None:
+        with locking.api_lock_conflict(ORGANIZATION_LOCKED):
+            services.delete_membership(membership=instance, actor=self.request.user)

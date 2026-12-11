@@ -26,3 +26,9 @@ class MembershipCreateSerializer(serializers.Serializer):
 
     username = serializers.CharField()
     role = serializers.ChoiceField(choices=Role.choices)
+
+
+class MembershipUpdateSerializer(serializers.Serializer):
+    """Shape of a membership PATCH: only `role`, so a `username` sent with it is ignored."""
+
+    role = serializers.ChoiceField(choices=Role.choices, required=False)

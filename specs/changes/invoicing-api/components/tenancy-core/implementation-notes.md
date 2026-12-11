@@ -45,3 +45,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The three passing tests (member deleting a viewer, member or viewer changing their own role) already get 403 under the current create-only minimum, so they pin behaviour that already holds. Running ruff format on the scenarios file rewrapped two existing lines; I restored them so the diff only adds lines.
+
+## Block 4 — Membership role changes and removals keep at least one owner (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The shared race helper turned an empty 204 into a 500, because `response.json()` raises TypeError when the response has no Content-Type and `_body` caught only ValueError. I fixed this by adding lines only. Separately, `PatchUpdateMixin`'s generic `partial_update` cannot return `id` and `username` when the update serializer has only `role`, so `MembershipViewSet` overrides `partial_update`.

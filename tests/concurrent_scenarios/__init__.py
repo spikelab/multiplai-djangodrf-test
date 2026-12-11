@@ -8,6 +8,9 @@ JOIN_TIMEOUT_SECONDS = 120
 
 
 def _body(response):
+    # DRF sends an empty 204 without Content-Type, and response.json() then raises TypeError.
+    if not response.content:
+        return None
     try:
         return response.json()
     except ValueError:

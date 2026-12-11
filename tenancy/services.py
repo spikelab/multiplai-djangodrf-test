@@ -2,16 +2,18 @@
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from audit import services as audit_services
 from tenancy import hooks, locking
+from tenancy.exceptions import BadRequest
 from tenancy.guard import recheck_caller
 from tenancy.models import Membership, Organization
 from tenancy.roles import Role, may_manage_membership
 from tenancy.serializers import MembershipSerializer, OrganizationSerializer
 
 SETTINGS_FIELDS = ("name", "payment_terms_days")
+LAST_OWNER = "The organization must keep at least one owner."
 
 
 def update_settings(*, organization: Organization, actor, data: dict) -> Organization:
@@ -83,3 +85,90 @@ def create_membership(*, organization: Organization, actor, username: str, role:
         membership = Membership.objects.create(organization=organization, user=user, role=role)
         audit_membership_created(membership, actor)
     return membership
+
+
+def audit_membership_updated(membership: Membership, actor, *, old_role: str):
+    """Write and return the `membership.updated` row in the caller's transaction."""
+    return audit_services.record_event(
+        membership.organization,
+        actor,
+        "membership.updated",
+        membership,
+        old_role,
+        membership.role,
+        MembershipSerializer(membership).data,
+    )
+
+
+def audit_membership_deleted(membership: Membership, actor):
+    """Delete the membership and write its `membership.deleted` row in the caller's transaction.
+
+    The id and read output are captured first: Django clears the pk on delete.
+    """
+    organization = membership.organization
+    data = MembershipSerializer(membership).data
+    pk = membership.pk
+    role = membership.role
+    membership.delete()
+    return audit_services.record_event(
+        organization, actor, "membership.deleted", membership, role, None, data, object_id=pk
+    )
+
+
+def _fresh_target(membership: Membership) -> Membership:
+    target = (
+        Membership.objects.select_for_update()
+        .select_related("organization", "user")
+        .filter(pk=membership.pk, organization_id=membership.organization_id)
+        .first()
+    )
+    if target is None:
+        raise NotFound()
+    return target
+
+
+def _refuse_removing_last_owner(target: Membership) -> None:
+    owners = Membership.objects.filter(organization_id=target.organization_id, role=Role.OWNER)
+    if owners.count() == 1:
+        raise BadRequest(LAST_OWNER)
+
+
+def update_membership(*, membership: Membership, actor, data: dict) -> Membership:
+    """Change the role of a membership, checked on the fresh read; a no-op writes nothing."""
+    organization_id = membership.organization_id
+    hooks.before_transaction(
+        "tenancy.update_membership", organization_id=organization_id, membership_id=membership.pk
+    )
+    with transaction.atomic():
+        locking.lock_row(Organization, organization_id)
+        caller = recheck_caller(organization_id=organization_id, user=actor, min_role=Role.ADMIN)
+        target = _fresh_target(membership)
+        requested = data.get("role", target.role)
+        if not may_manage_membership(caller.role, target.role, requested):
+            raise PermissionDenied()
+        if requested == target.role:
+            return target
+        if target.role == Role.OWNER:
+            _refuse_removing_last_owner(target)
+        old_role = target.role
+        target.role = requested
+        target.save(update_fields=["role"])
+        audit_membership_updated(target, actor, old_role=old_role)
+    return target
+
+
+def delete_membership(*, membership: Membership, actor) -> None:
+    """Remove a membership: any member may leave; others need the scope to manage the target."""
+    organization_id = membership.organization_id
+    hooks.before_transaction(
+        "tenancy.delete_membership", organization_id=organization_id, membership_id=membership.pk
+    )
+    with transaction.atomic():
+        locking.lock_row(Organization, organization_id)
+        caller = recheck_caller(organization_id=organization_id, user=actor, min_role=Role.VIEWER)
+        target = _fresh_target(membership)
+        if target.pk != caller.pk and not may_manage_membership(caller.role, target.role):
+            raise PermissionDenied()
+        if target.role == Role.OWNER:
+            _refuse_removing_last_owner(target)
+        audit_membership_deleted(target, actor)
