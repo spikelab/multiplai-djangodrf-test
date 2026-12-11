@@ -489,7 +489,12 @@ Every membership create, PATCH and DELETE SHALL follow the shared rule for guard
 4. The target's current role, or the role requested, puts the change outside what the caller's current role may do under "Admins manage only members and viewers" and "Anyone may leave the organization": 403 with the body in item 2. For create, a user who is now already a member gets the 400 "already a member" body.
 5. The change would leave zero owners: 400 with the last-owner body above.
 
-A concurrent membership change therefore waits until the first one commits and then is checked against the committed state. In particular, when two owners reduce the owner count at once, the losing request gets 400 with the last-owner body if the caller is still a member, and 404 with body `{"detail": "Not found."}` if the first change removed the caller's own membership. A refused request SHALL NOT get a 500 or a database-locked error, and it SHALL write no change and no audit row. After both requests the organization SHALL still have at least one owner.
+A concurrent membership change therefore waits until the first one commits and then is checked against the committed state. When two owners reduce the owner count at once, the losing request gets the response of the first check above that fails on the fresh read, and only that response:
+- When two owners each demote themselves, or each delete their own membership, the loser is still a member and still an owner, so the loser gets 400 with the last-owner body.
+- When two owners remove each other, the first change has deleted the loser's own membership. The loser is then a non-member of the organization and gets 404 with body `{"detail": "Not found."}` under item 1, not 400 with the last-owner body. This follows the rule that a request for an organization the caller does not belong to gets 404 (see tenant-access), which comes before any role or owner-count check.
+- When two owners demote each other, the first change has made the loser an `admin`, and an admin may not change an owner's membership, so the loser gets 403 with the body in item 2 under item 4.
+
+A refused request SHALL NOT get a 500 or a database-locked error, and it SHALL write no change and no audit row. After both requests the organization SHALL still have at least one owner.
 
 This rule binds API requests. Django admin is an unscoped operator tool (Q11) and is not held to it. An organization created in admin has no owner until the operator adds an owner membership there (see operator-admin). Only Django admin can give an owner to an organization that has none. An organization with no membership is reachable by no API user.
 
@@ -512,8 +517,13 @@ This rule binds API requests. Django admin is an unscoped operator tool (Q11) an
 
 #### Scenario: Two owners remove each other at the same time
 - **WHEN** an organization on a file-based SQLite database has exactly two owners, and a transactional test releases two threads together, each sending `DELETE` for the other owner's membership
-- **THEN** one response is 204 and the other is 404 with body `{"detail": "Not found."}`, and neither is 500
+- **THEN** one response is 204 and the other is 404 with body `{"detail": "Not found."}`, and neither is 400 or 500
 - **AND** the list shows exactly one owner, and exactly one new `membership.deleted` AuditLog row exists
+
+#### Scenario: Two owners demote each other at the same time
+- **WHEN** an organization on a file-based SQLite database has exactly two owners, and a transactional test releases two threads together, each sending `PATCH` with `{"role": "admin"}` for the other owner's membership
+- **THEN** one response is 200 and the other is 403 with body `{"detail": "You do not have permission to perform this action."}`, and neither is 500
+- **AND** the list shows exactly one owner, and exactly one new `membership.updated` AuditLog row exists
 
 #### Scenario: Caller's role is re-checked on the fresh read
 - **WHEN** an owner sends `PATCH` with `{"role": "admin"}` for a member, and a hook the test installs in the membership service changes that owner's membership to `viewer` after the request's first role check and before its transaction starts
