@@ -1,0 +1,35 @@
+"""Plain-function factories. Each call saves and returns one row, building missing parents."""
+
+import itertools
+
+from django.contrib.auth import get_user_model
+
+from tests.support import require
+
+_counter = itertools.count(1)
+
+
+def _tenancy_models():
+    return require("tenancy.models")
+
+
+def make_user(username=None, password="pw", **kw):
+    n = next(_counter)
+    return get_user_model().objects.create_user(
+        username=username or f"user{n}", password=password, **kw
+    )
+
+
+def make_org(name=None, slug=None, **kw):
+    n = next(_counter)
+    return _tenancy_models().Organization.objects.create(
+        name=name or f"Org {n}", slug=slug or f"org-{n}", **kw
+    )
+
+
+def make_membership(user=None, organization=None, role="member"):
+    return _tenancy_models().Membership.objects.create(
+        user=user or make_user(),
+        organization=organization or make_org(),
+        role=role,
+    )
