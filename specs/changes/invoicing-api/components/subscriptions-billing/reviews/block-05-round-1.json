@@ -1,0 +1,127 @@
+{
+  "generated_at": "2026-12-11T21:40:51.608232+00:00",
+  "kind": "review",
+  "block": {
+    "number": 5,
+    "name": "Cancel a subscription immediately or at period end"
+  },
+  "round": 1,
+  "head_sha": "99ab25b2261ec680f5bbd32e4400d6691349343b",
+  "reviewed_sha": "99ab25b2261ec680f5bbd32e4400d6691349343b",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 5 scenario is implemented and has a named test. Default true is covered by test_empty_body_schedules_the_cancel_at_period_end_and_is_audited. Immediate cancel with the invoice unchanged is covered by test_immediate_cancel_leaves_the_current_invoice_alone_and_is_audited. Already canceled \u2192 409 in both modes is covered by test_cancel_of_a_canceled_subscription_gets_409_either_way. Repeated scheduled \u2192 409 ALREADY_SCHEDULED with exactly one row is covered by test_repeated_scheduled_cancel_gets_409. Immediate cancel of a scheduled subscription is allowed (test_immediate_cancel_of_a_scheduled_subscription_is_allowed). 'soon' \u2192 400 (test_invalid_at_period_end_gets_400). Member and viewer get 403 and admin gets 200 in the same test. Locked DB \u2192 409 for both modes. Demote \u2192 403, remove \u2192 404. The concurrent pair gives exactly one 200 and one 409 with canceled_rows==1. A stale instance keeps an advanced period with actor None. The audit scenarios (owner actor, active\u2192active with data.cancel_at_period_end true; active\u2192canceled) are asserted. The only deviation is that CancelSerializer sits in serializers.py instead of views.py. It is documented in implementation-notes and changes no behavior.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Rules live in services.py and the view only calls the service (views.py:65-77). Messages come from messages.py. `save_fields` remains the single write seam (services.py:223,227). The shared lock and recheck preamble is factored into `_lock_subscription` instead of copied (services.py:156-163, used at 176 and 214). Statuses use `SubscriptionStatus`, not raw strings. Hooks go through `from tenancy import hooks` and locks through `from tenancy import locking`, per the global constraints. There are no parameters beyond the specified `require_role` seam.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The route is the `cancel` action segment on the existing tenant-scoped SubscriptionViewSet, so the tenant guard (404 for non-members) and `min_roles` gating apply unchanged. The write lock `UPDATE \"subscriptions_subscription\"` comes before the membership and subscription SELECTs, as asserted in test_cancel_takes_the_subscription_write_lock_before_its_re_reads. Locked-DB errors become 409 SUBSCRIPTION_LOCKED through `api_lock_conflict`, never 500. The service signature matches the interface Block 6 and Block 7 consume (`require_role: str | None = Role.ADMIN`, `actor=None` allowed), and the null-actor path is already exercised by test_cancel_with_a_stale_instance_keeps_an_advanced_period. Audit vocabulary matches the table that run_billing will reuse.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Tests assert DB state, full bodies and audit fields, not mocks. The clock is frozen with tests.clock.freeze, then moved to LATER so any stray write would show in `updated_at`. Fault injection at the real `save_fields` seam uses the realistic error and asserts state and audit counts are unchanged. The race uses the barrier-based `race()`, and the hooks use `before_transaction`. Lock order is checked with block_statements. Fixtures and factories keep setup lighter than the assertions.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 5.0,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 5.0"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The stale-instance service test covers only `at_period_end=False`. No test shows that a stale instance on the scheduled path (`at_period_end=True`) also leaves the advanced period fields alone. The code writes only `[\"cancel_at_period_end\"]` there, so the risk is low.",
+      "severity": "Minor",
+      "confidence": 0.3,
+      "evidence": "tests/test_subscription_cancel.py: `services.cancel_subscription(subscription=stale, at_period_end=False, actor=None, require_role=None)` is the only stale-instance call; subscriptions/services.py:223 `save_fields(fresh, [\"cancel_at_period_end\"])`.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_cancel.py",
+      "line": 438,
+      "reviewers": [],
+      "finding_id": "B05-R1-F1",
+      "defect_class": "uncovered branch of stale-instance safety",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The spec lists `CancelSerializer` under `subscriptions/views.py`, but the diff defines it in `subscriptions/serializers.py`, and views.py imports it from there.",
+      "severity": "Note",
+      "confidence": 0.45,
+      "evidence": "subscriptions/serializers.py:+class CancelSerializer(serializers.Serializer): ... at_period_end = serializers.BooleanField(required=False, default=True); subscriptions/views.py:+    CancelSerializer, (in the `from subscriptions.serializers import (...)` block). Recorded by the implementer and the refactorer in implementation-notes.md.\nREJECTED: The deviation is real, but it was deliberate and recorded. Both the implementer and the refactorer noted it in implementation-notes.md under SPEC_IMPACT: clarify. Putting `CancelSerializer` in `subscriptions/serializers.py` follows the project's layout, next to `SubscriptionCreateSerializer` and `SubscriptionUpdateSerializer`. The view reaches it through `write_serializer_classes`, and behaviour is identical. `CancelSerializer` is not a produced interface. Moving it into views.py would break the project's convention and change no behaviour.",
+      "dimension": "Spec Compliance",
+      "file_path": "subscriptions/serializers.py",
+      "line": 35,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "file placement differs from spec text",
+      "other_locations": [
+        "subscriptions/views.py:10"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The deviation is real, but it was deliberate and recorded. Both the implementer and the refactorer noted it in implementation-notes.md under SPEC_IMPACT: clarify. Putting `CancelSerializer` in `subscriptions/serializers.py` follows the project's layout, next to `SubscriptionCreateSerializer` and `SubscriptionUpdateSerializer`. The view reaches it through `write_serializer_classes`, and behaviour is identical. `CancelSerializer` is not a produced interface. Moving it into views.py would break the project's convention and change no behaviour."
+    },
+    {
+      "claim": "The cancel action validates the body before `get_object()`. A request with an invalid `at_period_end` for a subscription id that does not exist in the org therefore gets 400 instead of 404. The spec prescribes this order, and no scenario covers that combination.",
+      "severity": "Note",
+      "confidence": 0.25,
+      "evidence": "subscriptions/views.py:67-69: `serializer = self.get_serializer(data=request.data)` / `serializer.is_valid(raise_exception=True)` / `subscription = self.get_object()`. Spec: \"`def cancel` validates the body, calls `get_object()`, then calls the service\".\nREJECTED: This restates the spec. The reviewer admits the spec prescribes this order ('validates the body, calls `get_object()`, then calls the service'), and views.py:67-69 follows it exactly. 400 before 404 for a nonexistent id with an invalid body is what the spec asks for, so there is nothing to fix.",
+      "dimension": "Integration Coherence",
+      "file_path": "subscriptions/views.py",
+      "line": 68,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "validation-before-lookup ordering (per spec)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates the spec. The reviewer admits the spec prescribes this order ('validates the body, calls `get_object()`, then calls the service'), and views.py:67-69 follows it exactly. 400 before 404 for a nonexistent id with an invalid body is what the spec asks for, so there is nothing to fix."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The stale-instance service test covers only `at_period_end=False`. No test shows that a stale instance on the scheduled path (`at_period_end=True`) also leaves the advanced period fields alone. The code writes only `[\"cancel_at_period_end\"]` there, so the risk is low.",
+      "severity": "Minor",
+      "confidence": 0.3,
+      "evidence": "tests/test_subscription_cancel.py: `services.cancel_subscription(subscription=stale, at_period_end=False, actor=None, require_role=None)` is the only stale-instance call; subscriptions/services.py:223 `save_fields(fresh, [\"cancel_at_period_end\"])`.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_cancel.py",
+      "line": 438,
+      "reviewers": [],
+      "finding_id": "B05-R1-F1",
+      "defect_class": "uncovered branch of stale-instance safety",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
