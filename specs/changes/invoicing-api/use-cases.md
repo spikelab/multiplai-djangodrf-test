@@ -115,7 +115,7 @@
 - Benchmark maintainer wants each data migration (slug backfill, `InvoiceSequence` seeding) to have forward and backward tests so that those tests pass on a database migrated to the step before.
 - Benchmark maintainer wants the stop-and-resume tests to be named S1 to S6 so that each row's test can be found by its id and shows a pass that compares the result with a run that never stopped.
 - Benchmark maintainer wants tests for every role row, every allowed and refused invoice transition, each half-up rounding rule, and the cross-organization 404 on every tenant viewset so that the test report lists each one as passing.
-- Benchmark maintainer wants a failed webhook attempt to back off so that the delivery shows `next_attempt_at` 1, 2, 4, 8 and then 16 minutes later, and reads `failed` after the fifth failure.
+- Benchmark maintainer wants a failed webhook attempt to back off so that the delivery shows `next_attempt_at` 1, 2, 4, 8 and then 16 minutes later, and reads `failed` after the fifth failure, with `next_attempt_at` set to 16 minutes after that fifth failure.
 - Benchmark maintainer wants recording an attempt on a delivery that has already succeeded or failed to be refused (S6) so that the delivery's status and attempts read the same before and after.
 - Benchmark maintainer wants each split PR (A–D) to leave `main` green when it merges so that CI passes on every merge commit.
 - Benchmark maintainer wants the finished build to be measured honestly so that `cloc` reports at least 3,000 lines of Python app code, or the shortfall is reported with the count and no scope or padding is added.
