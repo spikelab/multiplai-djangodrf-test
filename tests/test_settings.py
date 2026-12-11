@@ -87,3 +87,21 @@ def test_database_path_follows_django_db_path(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == db_path
+
+
+def test_installed_apps_are_complete_for_the_tenant_foundation():
+    assert list(settings.INSTALLED_APPS) == [
+        "django.contrib.admin",
+        "django.contrib.auth",
+        "django.contrib.contenttypes",
+        "django.contrib.sessions",
+        "django.contrib.messages",
+        "django.contrib.staticfiles",
+        "rest_framework",
+        "django_filters",
+        "rest_framework.authtoken",
+        "tenancy",
+        "customers",
+        "catalog",
+        "audit",
+    ]

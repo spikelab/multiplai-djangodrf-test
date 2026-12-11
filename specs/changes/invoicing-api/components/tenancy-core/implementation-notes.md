@@ -65,3 +65,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The hook test expects the context to be exactly `{"customer_id": <pk>}`, as build step 1 states. The lock-conflict test expects `lock_row` to be called exactly once, with `(Customer, pk)`. The 200 response is expected to render `archived_at` as `"2026-03-01T12:30:00Z"`, which is DRF's UTC format.
+
+## Block 7 — Admins manage products (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec doesn't say what a create with `active: false` does; I assumed it is honored and writes no audit row. The layering rules don't mention the later app names; I treated them as forbidden, so webhooks-store's planned `audit` → `webhooks` import will need this test updated.

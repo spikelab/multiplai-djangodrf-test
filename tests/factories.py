@@ -42,3 +42,11 @@ def make_customer(organization=None, **kw):
     return require("customers.models").Customer.objects.create(
         organization=organization or make_org(), **kw
     )
+
+
+def make_product(organization=None, **kw):
+    n = next(_counter)
+    kw.setdefault("name", f"Product {n}")
+    return require("catalog.models").Product.objects.create(
+        organization=organization or make_org(), **kw
+    )
