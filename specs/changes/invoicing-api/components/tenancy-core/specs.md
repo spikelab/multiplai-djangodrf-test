@@ -265,7 +265,7 @@ A request from an authenticated user who has no membership in the organization, 
 ### Requirement: Tenant querysets are filtered by the organization
 Every tenant queryset SHALL be filtered by the resolved organization. An object id that belongs to another organization SHALL be treated as not found. A related-object id sent in a request body that belongs to another organization SHALL be refused exactly like an id that does not exist: 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}`. This applies to every related field of every tenant serializer in this and later components, whenever the request sets that field. A related field that a component makes write-once, so that a value sent for it on update is not applied, whether the value is ignored or the request is refused, is not set by an update request and its value is not looked up; that component states what an id sent there on update receives. The price `product` field is such a field (see "A price can only be deactivated after creation").
 
-The `Invalid pk` rule applies to request bodies only, not to query parameters. A list filter whose query parameter names a record by id, such as the `customer` and `invoice` list filters of later components and the audit log's `object_id` filter, SHALL be applied to the resolved organization's rows only, in this and later components. An id of another organization's record, or an id that no record has, SHALL match nothing: the response is 200 with `count` 0, null `next` and `previous` and an empty `results`, never 400 and never 404.
+The `Invalid pk` rule applies to request bodies only, not to query parameters. A list filter whose query parameter names a record by id, such as the `customer` and `invoice` list filters of later components, SHALL be applied to the resolved organization's rows only, in this and later components. An id of another organization's record, or an id that no record has, SHALL match nothing: the response is 200 with `count` 0, null `next` and `previous` and an empty `results`, never 400 and never 404. The audit log's `object_type` and `object_id` filters are not such filters: they do not look up the record they name, and their rule is stated in "Audit log filters by object type and id".
 
 Every 404 from a tenant endpoint of this and later components that comes from a failed lookup SHALL have the body `{"detail": "Not found."}`. A failed lookup is an unknown or foreign slug, a caller who is not a member, an object id of another organization, or an id in the caller's own organization that does not exist. This replaces the framework's default lookup message, such as `No Customer matches the given query.`, which the tenant base viewset SHALL NOT pass on. The one exception is a page number past the end of a list: that 404 keeps the pagination body `{"detail": "Invalid page."}` (see "Page-number pagination at 50 per page"), and the tenant base viewset SHALL NOT rewrite it.
 
@@ -289,8 +289,8 @@ Every 404 from a tenant endpoint of this and later components that comes from a 
 - **WHEN** a user who is an admin of both `acme` and `beta` posts a price to `/api/orgs/acme/prices/` whose `product` is a `beta` product id
 - **THEN** the response is 400 with body `{"product": ["Invalid pk \"<id>\" - object does not exist."]}` and no price is created
 
-#### Scenario: Filter value naming another organization's record or no record
-- **WHEN** an owner of `acme` only lists `/api/orgs/acme/audit-log/?object_type=membership&object_id=<id of a beta membership that has audit rows>`, and then `/api/orgs/acme/audit-log/?object_type=membership&object_id=<an id that no membership has>`
+#### Scenario: Audit log filter value naming another organization's record or no audit row
+- **WHEN** an owner of `acme` only lists `/api/orgs/acme/audit-log/?object_type=membership&object_id=<id of a beta membership that has audit rows>`, and then `/api/orgs/acme/audit-log/?object_type=membership&object_id=<an id that no acme audit row names>`
 - **THEN** each response is 200 with `count` 0, null `next` and `previous` and an empty `results`
 
 ### Requirement: Role ranks and per-action minimum role
@@ -437,7 +437,7 @@ Organizations SHALL be created only in Django admin. The API SHALL offer no crea
 - **THEN** the response is 200 with `count` 3, and each result has `id`, `username` and `role`
 
 ### Requirement: Add a member by existing username
-`POST /api/orgs/<slug>/memberships/` with `{"username", "role"}` SHALL create the membership at once, with no invite step (Q9). The minimum role is admin. The user is named by `username`, not by id, so a username that matches no user gets `{"username": ["No user with this username."]}` and never the shared `Invalid pk` body. The order in which create's checks run, when a request fails more than one, is given in "The organization keeps at least one owner".
+`POST /api/orgs/<slug>/memberships/` with `{"username", "role"}` SHALL create the membership at once, with no invite step (Q9). The minimum role is admin. The user is named by `username`, not by id, so a username that matches no user gets `{"username": ["No user with this username."]}` and never the shared `Invalid pk` body. When the named user already has a membership in the organization, that membership is the create's target: the admin-scope check looks at its current role and the role requested before the already-a-member check runs. An admin who posts the username of an existing `admin` or `owner`, with any role, therefore gets 403, and an admin who posts the username of an existing `member` or `viewer` with role `member` or `viewer` gets 400 with the already-a-member body. The order in which create's checks run, when a request fails more than one, is given in "The organization keeps at least one owner".
 
 #### Scenario: Admin adds a member
 - **WHEN** an admin posts `{"username": "<existing user>", "role": "member"}`
@@ -471,6 +471,16 @@ Organizations SHALL be created only in Django admin. The API SHALL offer no crea
 - **WHEN** an admin posts `{"username": "<username of an existing member>", "role": "admin"}`
 - **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
 - **AND** the existing membership's role is unchanged and the AuditLog row count matches what the test counted before the request
+
+#### Scenario: Existing admin's or owner's username with a role the admin may grant
+- **WHEN** an admin posts `{"username": "<username of another existing admin>", "role": "member"}`, and then `{"username": "<username of an existing owner>", "role": "viewer"}`
+- **THEN** each response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** both existing memberships keep their roles and the AuditLog row count matches what the test counted before the requests
+
+#### Scenario: Owner posts an existing admin's username
+- **WHEN** an owner posts `{"username": "<username of an existing admin>", "role": "member"}`
+- **THEN** the response is 400 with body `{"username": ["This user is already a member of this organization."]}`
+- **AND** the existing membership's role is still `admin` and the AuditLog row count matches what the test counted before the request
 
 #### Scenario: User deleted before the create's transaction
 - **WHEN** an admin posts `{"username": "<existing user>", "role": "member"}`, and a hook the test installs in the membership service deletes that user after the request's first validation and before its transaction starts
@@ -543,11 +553,11 @@ Membership DELETE SHALL have minimum role `viewer`, so any member of any role SH
 ### Requirement: The organization keeps at least one owner
 Through the API, a delete or role change that would lower the organization's owner count from one to zero, by deleting or demoting its only owner, SHALL be refused with 400 and body `{"detail": "The organization must keep at least one owner."}`. A change that does not lower the owner count is never refused by this rule, including in an organization that already has no owner, such as one created in Django admin with only an admin membership.
 
-Every membership create, PATCH and DELETE SHALL follow the shared rule for guarded changes in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged. Only then SHALL it re-read the caller's membership, the target membership, for create the user named by `username`, and the owner count. Every check of this capability SHALL be made against that fresh read, not against a role or membership read earlier in the request. Field validation that reads no stored state, such as a missing field or an invalid `role` choice, runs after the request's first role check and before the transaction. The checks run in this order, and the first that fails decides the response:
+Every membership create, PATCH and DELETE SHALL follow the shared rule for guarded changes in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged. Only then SHALL it re-read the caller's membership, the target membership, for create the user named by `username`, and the owner count. For create, the target membership is the named user's existing membership in the organization, if the user has one; a create for a user with no membership has no target. Every check of this capability SHALL be made against that fresh read, not against a role or membership read earlier in the request. Field validation that reads no stored state, such as a missing field or an invalid `role` choice, runs after the request's first role check and before the transaction. The checks run in this order, and the first that fails decides the response:
 1. The caller no longer has a membership: 404 with body `{"detail": "Not found."}`.
 2. The caller's current role no longer meets the action's minimum role: 403 with body `{"detail": "You do not have permission to perform this action."}`.
 3. For PATCH and DELETE, the target membership no longer exists: 404 with body `{"detail": "Not found."}`. For create, the `username` matches no user on the fresh read, including a user deleted after the request's first validation: 400 with body `{"username": ["No user with this username."]}`, which replaces the shared `Invalid pk` body.
-4. The target's current role, or the role requested, puts the change outside what the caller's current role may do under "Admins manage only members and viewers" and "Anyone may leave the organization": 403 with the body in item 2. For PATCH, the role requested is the role sent, or the target's current role when none is sent.
+4. The target's current role, or the role requested, puts the change outside what the caller's current role may do under "Admins manage only members and viewers" and "Anyone may leave the organization": 403 with the body in item 2. For PATCH, the role requested is the role sent, or the target's current role when none is sent. For create, the role requested is the role sent, and the target's current role is checked only when the named user already has a membership, so an admin's create naming an existing `admin` or `owner` gets 403 whatever role is sent.
 5. For create, the user is already a member: 400 with body `{"username": ["This user is already a member of this organization."]}`.
 6. For PATCH, the role requested equals the target's current role: 200 showing the membership. Nothing is changed, no audit row is written, and the next check does not run.
 7. The change would lower the owner count from one to zero: 400 with the last-owner body above.
@@ -1010,11 +1020,19 @@ No other change of this component is audited. Creating or editing customers, cre
 - **THEN** no result belongs to `beta`
 
 ### Requirement: Audit log filters by object type and id
-The audit log list SHALL filter by `?object_type=` and `?object_id=`.
+The audit log list SHALL filter by `?object_type=` and `?object_id=`. Both filters select only among the resolved organization's audit rows, by comparing the values stored on those rows; they do not look up the record the values name, so whether that record still exists, or which organization it belongs to, does not matter. Filtering by the id of a record that has since been deleted returns the organization's audit rows for it. A value that matches none of the organization's audit rows returns 200 with `count` 0, null `next` and `previous` and an empty `results`, never 400 and never 404. When `object_id` is given without `object_type`, it matches the organization's rows of every object type with that `object_id`.
 
 #### Scenario: Filter to one membership
 - **WHEN** two memberships each have audit rows and an admin lists with `?object_type=membership&object_id=<first id>`
 - **THEN** every result has object_type `membership` and object_id equal to the first id, and `count` equals that membership's row count
+
+#### Scenario: Filter by the id of a deleted record
+- **WHEN** an admin adds a viewer and then deletes that membership, and lists with `?object_type=membership&object_id=<deleted id>`
+- **THEN** the response is 200 with `count` 2, listing the `membership.deleted` row first and the `membership.created` row second
+
+#### Scenario: Filter value that matches no row of the organization
+- **WHEN** an owner of `acme` lists with `?object_type=customer&object_id=<an id that no acme audit row names>`
+- **THEN** the response is 200 with `count` 0, null `next` and `previous` and an empty `results`
 
 ### Requirement: Audit log is read-only through the API
 POST, PUT, PATCH and DELETE on the audit log SHALL not be offered and SHALL change no row. Under the tenant-access rule for methods not offered (write minimum `admin`, the audit log's read minimum), admins and owners get 405, and members and viewers get 403.

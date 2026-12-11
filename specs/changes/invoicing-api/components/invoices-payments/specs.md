@@ -600,6 +600,13 @@ Django admin SHALL be view-only for adding and changing `Invoice`, `LineItem`, `
 
 Issued invoices and money records SHALL not be deleted in Django admin. For an invoice whose status is not `draft`, a line of such an invoice, and every `Payment`, `Refund`, `CreditNote` and `InvoiceSequence` row, Django admin's delete permission SHALL be false, so its delete page returns 403. Django admin SHALL offer no bulk delete action for `Invoice`, `LineItem`, `Payment`, `Refund`, `CreditNote` or `InvoiceSequence`. A draft invoice, with its lines, can still be deleted from its own admin delete page.
 
+The Django admin delete of a draft invoice is a guarded change under the shared rule in "SQLite stays the database" (tenancy-core), because it depends on the invoice's stored status. A posted delete confirmation SHALL run in one transaction. Its first statement SHALL take SQLite's write lock with an update to the invoice's row that leaves its values unchanged. Only then SHALL it re-read the invoice and check its status against that fresh read, never against the status read when the delete page or its permission check was first served. The checks run in this order, and the first that fails decides the response:
+1. The invoice no longer exists on the fresh read: nothing is deleted, and the response is Django admin's usual response for a missing object, a redirect to the admin index.
+2. The invoice's status on the fresh read is not `draft`: the response is 403, and nothing is deleted.
+3. Otherwise the draft and its lines are deleted in that transaction.
+
+The admin delete therefore takes part in the serialization of "Balance and state changes are serialized and checked against a fresh read". An admin delete that waits for a finalize which commits first gets 403 and deletes nothing, so an issued invoice is never deleted in admin. An API operation that waits for an admin delete which commits first gets the step 3 response stated there. If the write lock still cannot be taken when SQLite's busy timeout expires, the admin delete SHALL be rolled back, delete nothing and respond with status 409 and a page showing the message "The invoice is being changed by another request. Try again." It SHALL NOT give a 500 or a raw database-locked error.
+
 A single line SHALL not be deleted on its own in Django admin, whatever its invoice's status. The `LineItem` admin delete page SHALL return 403 on `GET` and `POST` for every line, including a line of a draft, and delete nothing. A draft's lines are deleted in admin only as part of deleting the whole draft from the `Invoice` admin delete page, and the draft's lines do not block that delete. A draft's stored totals therefore always equal the sum of its lines' amounts in admin as well.
 
 An organization's `InvoiceSequence` `last_number` is never lowered, and deleting an invoice never changes it. A number used by an invoice that is later deleted, by any means, is therefore still never issued again while the organization's `InvoiceSequence` row exists.
@@ -632,6 +639,21 @@ An organization's `InvoiceSequence` `last_number` is never lowered, and deleting
 #### Scenario: Draft deleted in Django admin
 - **WHEN** a superuser posts the Django admin delete confirmation for a draft invoice with one line
 - **THEN** the response is a redirect, and the draft and its line no longer exist
+
+#### Scenario: Admin draft delete takes the write lock first
+- **WHEN** a test captures the SQL that a superuser's posted Django admin delete confirmation for a draft invoice with one line runs
+- **THEN** the first statement run inside the delete's transaction is an `UPDATE` of the invoice's row
+- **AND** every `SELECT` of the invoice made for the status check comes after that `UPDATE`
+
+#### Scenario: Admin draft delete loses to a finalize
+- **WHEN** a superuser posts the Django admin delete confirmation for a draft invoice with one line, and a hook the test installs in the invoice admin's delete finalizes that draft as an admin after the delete page's permission check and before the delete's transaction starts
+- **THEN** the response is 403
+- **AND** the invoice and its line still exist, the invoice reads `open` with the number, `issued_at`, `due_at` and `total` its finalize left, and exactly one `invoice.finalized` audit row exists for it
+
+#### Scenario: Admin draft delete write lock not obtained in time
+- **WHEN** a test patches the invoice-row update inside the Django admin draft delete to raise `django.db.OperationalError("database is locked")`, and a superuser posts the delete confirmation for a draft invoice with one line
+- **THEN** the response status is 409 and the page shows "The invoice is being changed by another request. Try again."
+- **AND** the draft and its line still exist, with the fields the test read before the request
 
 #### Scenario: Single draft line cannot be deleted in Django admin
 - **WHEN** a superuser sends `GET` and then `POST` to the Django admin `LineItem` delete page of one of two lines on a draft
@@ -674,10 +696,17 @@ The payment SHALL raise the invoice's `amount_paid` and lower its `amount_due` b
 
 The checks against the invoice SHALL run on the fresh read of the invoice in this order: status, then currency, then amount. Only the first failing check's error is returned.
 
+Every payment read SHALL show exactly these keys: `id`, `organization`, `invoice`, `amount`, `currency`, `method`, `received_at` and `created_at`. `organization` and `invoice` SHALL be shown as ids. `id`, `organization` and `created_at` are server-set and read-only: values a client sends for them are ignored, without an error. `currency` and `received_at` show the stored values, including the defaults applied when the client omitted them. The create response, the list and detail reads, and the `data` of the `payment.created` audit row all use this read form.
+
 #### Scenario: Partial payment
 - **WHEN** a member records a payment of 4000 on an open invoice with `total` 10000 and no prior movements
 - **THEN** the response is 201
 - **AND** the invoice shows `amount_paid` 4000, `amount_due` 6000 and status `open`
+
+#### Scenario: Payment read keys
+- **WHEN** with the clock frozen at 2026-03-01T10:00:00Z a member of `acme` records a payment of 100 with `method` "card" on an open `EUR` invoice, sending no `currency` or `received_at` but also sending `organization` set to the `beta` id and `created_at` `"2020-01-01T00:00:00Z"`, and a viewer then sends `GET` for the payment's detail and lists `…/payments/`
+- **THEN** the create response, the detail response and the payment's item in the list each have exactly the keys `id`, `organization`, `invoice`, `amount`, `currency`, `method`, `received_at` and `created_at`
+- **AND** `organization` equals `acme`'s id, `invoice` equals the invoice's id, `currency` is `EUR`, and `received_at` and `created_at` are 2026-03-01T10:00:00Z
 
 #### Scenario: Non-positive amount
 - **WHEN** a member records a payment with `amount` 0
@@ -758,10 +787,17 @@ The `invoice` filter is matched only among the organization's own invoices. An `
 ### Requirement: Recording a refund
 `POST …/refunds/` SHALL record a refund with `payment`, `amount` (an integer of at least 1, in minor units) and `reason`. The refund SHALL raise the invoice's `amount_refunded` by `amount`.
 
+Every refund read SHALL show exactly these keys: `id`, `organization`, `payment`, `amount`, `reason` and `created_at`. `organization` and `payment` SHALL be shown as ids. `id`, `organization` and `created_at` are server-set and read-only: values a client sends for them are ignored, without an error. The create response, the list and detail reads, and the `data` of the `refund.created` audit row all use this read form.
+
 #### Scenario: Refund recorded
 - **WHEN** an admin refunds 500 of a 3000 payment on a paid invoice
 - **THEN** the response is 201
 - **AND** the invoice shows `amount_refunded` 500
+
+#### Scenario: Refund read keys
+- **WHEN** with the clock frozen at 2026-03-01T10:00:00Z an admin of `acme` refunds 500 of a 3000 payment with `reason` "Duplicate charge", also sending `organization` set to the `beta` id and `created_at` `"2020-01-01T00:00:00Z"`, and a viewer then sends `GET` for the refund's detail and lists `…/refunds/`
+- **THEN** the create response, the detail response and the refund's item in the list each have exactly the keys `id`, `organization`, `payment`, `amount`, `reason` and `created_at`
+- **AND** `organization` equals `acme`'s id, `payment` equals the payment's id, `amount` is 500, `reason` is "Duplicate charge" and `created_at` is 2026-03-01T10:00:00Z
 
 #### Scenario: Non-positive refund
 - **WHEN** an admin posts a refund with `amount` 0
@@ -803,10 +839,17 @@ A refund SHALL be accepted whatever the invoice's status (Q5). It SHALL not chan
 ### Requirement: Issuing a credit note
 `POST …/credit-notes/` SHALL record a credit note with `invoice`, `amount` (an integer of at least 1, in minor units) and `reason`. The credit note SHALL raise `amount_credited` and lower `amount_due` by `amount`.
 
+Every credit note read SHALL show exactly these keys: `id`, `organization`, `invoice`, `amount`, `reason` and `created_at`. `organization` and `invoice` SHALL be shown as ids. `id`, `organization` and `created_at` are server-set and read-only: values a client sends for them are ignored, without an error. The create response, the list and detail reads, and the `data` of the `credit_note.created` audit row all use this read form.
+
 #### Scenario: Partial credit note
 - **WHEN** an admin issues a credit note of 2000 on an open invoice with `amount_due` 10000
 - **THEN** the response is 201
 - **AND** the invoice shows `amount_credited` 2000, `amount_due` 8000 and status `open`
+
+#### Scenario: Credit note read keys
+- **WHEN** with the clock frozen at 2026-03-01T10:00:00Z an admin of `acme` issues a credit note of 2000 with `reason` "Goodwill" on an open invoice, also sending `organization` set to the `beta` id and `created_at` `"2020-01-01T00:00:00Z"`, and a viewer then sends `GET` for the credit note's detail and lists `…/credit-notes/`
+- **THEN** the create response, the detail response and the credit note's item in the list each have exactly the keys `id`, `organization`, `invoice`, `amount`, `reason` and `created_at`
+- **AND** `organization` equals `acme`'s id, `invoice` equals the invoice's id, `amount` is 2000, `reason` is "Goodwill" and `created_at` is 2026-03-01T10:00:00Z
 
 ### Requirement: Credit notes only on open invoices
 A credit note on an invoice in any status other than `open` SHALL be refused.
@@ -988,7 +1031,7 @@ Only the API turns that error into a response. For an API request to any of the 
 ## ADDED Requirements
 
 ### Requirement: Audited invoicing events
-Each event below SHALL write exactly one audit row through `record_event`. The row SHALL be written in the same transaction as the change, with the `from_state`, `to_state` and actor given in the table. Its `data` SHALL be the object's read serializer output taken at the moment the row is written, inside that same transaction. Later changes to the object SHALL not change a row's `data`. The finalize service SHALL write `invoice.finalized` on every finalize, including the finalizes that `subscriptions-billing` makes on subscription create and in `run_billing`.
+Each event below SHALL write exactly one audit row through `record_event`. The row SHALL be written in the same transaction as the change, with the `from_state`, `to_state` and actor given in the table. Its `data` SHALL be the object's read serializer output taken at the moment the row is written, inside that same transaction. For an invoice this is the read form given in "Server-set invoice fields are read-only"; for a payment, a refund and a credit note it is the read form given in "Recording a payment", "Recording a refund" and "Issuing a credit note". Later changes to the object SHALL not change a row's `data`. The finalize service SHALL write `invoice.finalized` on every finalize, including the finalizes that `subscriptions-billing` makes on subscription create and in `run_billing`.
 
 | Event | Written when | from_state | to_state | Actor |
 |---|---|---|---|---|
