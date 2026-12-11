@@ -38,3 +38,8 @@ def assert_invoice_consistent(invoice) -> None:
             tax_rate=line.tax_rate,
         )
         assert (line.subtotal, line.discount, line.tax, line.total) == tuple(expected), line.pk
+    # Without the payments app no payment rows can exist, so nothing may have been paid.
+    from django.apps import apps
+
+    paid = fresh.payments.aggregate(s=Sum("amount"))["s"] if apps.is_installed("payments") else 0
+    assert fresh.amount_paid == (paid or 0), (fresh.amount_paid, paid)

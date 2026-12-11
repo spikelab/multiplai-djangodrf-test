@@ -90,6 +90,11 @@ def _mark_uncollectible(org):
     return "post", f"/api/orgs/{org.slug}/invoices/{invoice.pk}/mark-uncollectible/", None
 
 
+def _payment(org):
+    payload = {"invoice": _open_invoice(org).pk, "amount": 100, "method": "card"}
+    return "post", f"/api/orgs/{org.slug}/payments/", payload
+
+
 # (builder, minimum role): builder(org) -> (method, url, payload)
 CASES = [
     pytest.param(_invoice_create, "member", id="invoice-create"),
@@ -101,6 +106,7 @@ CASES = [
     pytest.param(_finalize, "admin", id="finalize"),
     pytest.param(_void, "admin", id="void"),
     pytest.param(_mark_uncollectible, "admin", id="mark-uncollectible"),
+    pytest.param(_payment, "member", id="payment"),
 ]
 
 

@@ -91,3 +91,24 @@ def make_line(invoice=None, **kw):
     invoice.refresh_from_db()
     line.refresh_from_db()
     return line
+
+
+def make_payment(invoice=None, **kw):
+    """A payment on `invoice` (an open invoice by default), raising its `amount_paid` with an
+    `F()` update; the passed invoice is refreshed."""
+    from django.db.models import F
+    from django.utils import timezone
+
+    payment_model = getattr(require("payments.models"), "Payment", None)
+    assert payment_model is not None, "Implement payments.models.Payment"
+    invoice = invoice or make_invoice(status="open")
+    kw.setdefault("amount", 100)
+    kw.setdefault("currency", invoice.currency)
+    kw.setdefault("method", "card")
+    kw.setdefault("received_at", timezone.now())
+    payment = payment_model.objects.create(
+        organization=invoice.organization, invoice=invoice, **kw
+    )
+    type(invoice).objects.filter(pk=invoice.pk).update(amount_paid=F("amount_paid") + kw["amount"])
+    invoice.refresh_from_db()
+    return payment

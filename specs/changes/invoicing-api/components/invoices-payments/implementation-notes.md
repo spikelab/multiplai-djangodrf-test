@@ -45,3 +45,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The payments app is not installed yet, so "payments and credit notes are left as recorded" is checked only through the invoice's stored amount fields, not through `Payment` or `CreditNote` rows.
+
+## Block 5 — Payments with clearing settlement (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  Without the `payments` app, `Invoice` has no `payments` reverse relation. So `assert_invoice_consistent` checks the payment sum only when `payments` is installed, and otherwise requires `amount_paid` == 0. The rollback test patches `audit.services.record_event` on the module, so `payments/services.py` must call it through the module attribute (`from audit import services as audit_services`). `ruff format --check` lists 12 files under `tests/` (including `tests/test_payments.py`, `tests/factories.py` and `tests/concurrent_scenarios/invoicing.py`), but CI runs only `ruff check`, which passes.
