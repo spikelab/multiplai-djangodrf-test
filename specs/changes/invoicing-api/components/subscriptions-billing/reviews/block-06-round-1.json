@@ -1,0 +1,185 @@
+{
+  "generated_at": "2026-12-11T21:54:04.962541+00:00",
+  "kind": "review",
+  "block": {
+    "number": 6,
+    "name": "`run_billing`: renew due subscriptions one guarded period at a time"
+  },
+  "round": 1,
+  "head_sha": "3820d67e8c2dc627c8274ec34c6831e61abf0ed6",
+  "reviewed_sha": "3820d67e8c2dc627c8274ec34c6831e61abf0ed6",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "I checked each Block 6 scenario against the code and a named test:\n- Command entry (3): test_command_runs_with_now\u2026, test_naive_now\u2026, test_invalid_now\u2026\n- Renewals (5): three periods behind, catch-up equivalence, not due/canceled, archived customer, deactivated price and product\n- Refusals (3): including the ordered `refusal_reason` table test\n- Cancels (2)\n- Earlier-block tails (2)\n- Audit and time zones (2)\n- Lock order and fresh reads (3)\n- Failures (2), summary, and S1/S2/S3/S5\n\nThe summary-line format, the NOT_BILLED stderr format and the check order all match the spec text exactly. The types match too: `PeriodOutcome` is a frozen dataclass and `Summary` has its default fields. Uniqueness and locked-database errors propagate, which is correct for Block 6 since Block 7 handles them.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Responsibilities are split cleanly:\n- billing.py holds run orchestration and the per-period transactions.\n- The command is a thin parser that calls `billing.run`.\n- Imports (audit, catalog, invoicing, subscriptions, tenancy) are inside the `tests/test_layering.py` allow-list for `subscriptions`.\n- The hook, lock and clock seams are used through their modules.\n\nTwo minor points:\n- Possible Duplicated Code: `_cancel_at_period_end` and `_record` repeat the status-to-canceled + save_fields + record_event(\u2026, SubscriptionSerializer(...).data) pattern from `services.cancel_subscription`.\n- Possible Primitive Obsession: `price.type == \"recurring\"` uses a raw string. catalog has no TextChoices enum for price type, though, and services.py does the same thing.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The run uses the same `period_end`, `build_period_invoice`, `save_fields`, `finalize_invoice` and audit vocabulary as the API services:\n- `subscription.renewed` records ISO starts.\n- `subscription.canceled` goes from `SubscriptionStatus.ACTIVE` to `SubscriptionStatus.CANCELED`.\n- The actor is None.\n\nSo a subscription created over the API (test_S5, test_subscription_and_invoice_datetimes_are_aware_utc) is billed correctly. The write lock comes first in each period (test_period_takes_the_write_lock_before_the_re_read), and the listing SELECT runs outside the period's atomic block. `finalize_invoice` calls its own `before_transaction`, and the tests filter on that point name.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests assert observable state: database rows, audit rows, the stdout summary, stderr lines and period fields. Races use hooks and contain no sleeps. The clock is frozen with `tests.clock.freeze`. The stop/resume tests compare against `reference_snapshot`.\n\nThere are a few thin spots:\n- test_client_sent_subscription_link_does_not_block_the_run ignores the status codes of the two admin POSTs. If those posts fail, the test still passes without exercising the admin path.\n- test_naive_now_is_utc_and_offsets_are_converted tells invoice rows from subscription rows with `row[3] == 1000`, which depends on the shape of the mixed snapshot.\n- The `_line`/`_run`/`_recurring_price` helpers are duplicated across the two test files.",
+      "confidence": 0.75
+    }
+  ],
+  "weighted_average": 4.41875,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.4"
+  },
+  "missing": [],
+  "extra": [
+    "`reference_snapshot` also passes `stderr=StringIO()` to `call_command`, where the spec mentions only `stdout=StringIO()`. This is harmless and keeps refusal lines out of the test output.",
+    "`invoice_snapshot` accepts any `line_<column>` field, not only `line_price` and `line_unit_amount`. This is a generalisation beyond the spec and is listed under SURPRISES in the test_writer notes."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "test_client_sent_subscription_link_does_not_block_the_run does not assert the status codes of the two Django admin POSTs. If those requests fail (for example with a 200 form re-render because of validation errors), the test still passes without having exercised the admin read-only path it is meant to cover. The fix is to assert the expected redirect (302) or check that the added invoice exists.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "`root_client.post(f\"/admin/invoicing/invoice/{other_draft.pk}/change/\", {**form, **admin_sent})` and `root_client.post(\"/admin/invoicing/invoice/add/\", {...})` have no assertions on their responses.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_run_billing.py",
+      "line": 530,
+      "reviewers": [],
+      "finding_id": "B06-R1-F1",
+      "defect_class": "unasserted setup request",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`_cancel_at_period_end` and `_record` in billing.py repeat the cancel write and audit pattern that `services.cancel_subscription` already has (set status CANCELED, `save_fields(fresh, [\"status\"])`, `record_event(..., SubscriptionStatus.ACTIVE, SubscriptionStatus.CANCELED, SubscriptionSerializer(fresh).data)`). This is possible Duplicated Code. Block 7's `resolve_conflict` needs the same step, so it should reuse `_cancel_at_period_end` rather than copy it again.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "billing.py: `fresh.status = SubscriptionStatus.CANCELED; services.save_fields(fresh, [\"status\"]); _record(fresh, \"subscription.canceled\", SubscriptionStatus.ACTIVE, SubscriptionStatus.CANCELED)`. services.py lines 226-237 do the same with `actor` and record_event inline.\nREJECTED: The spec's step 6 prescribes these exact operations inside `bill_next_period`: set status CANCELED, `save_fields(fresh, [\"status\"])`, and record `subscription.canceled` with actor None. `services.cancel_subscription` is not a drop-in replacement because it does its own role check, its already-canceled/already-scheduled refusals and its own locking. The overlap is three lines that follow the spec. How Block 7 reuses the code is outside this block's diff.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/billing.py",
+      "line": 107,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible duplicated code",
+      "other_locations": [
+        "subscriptions/services.py:226"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec's step 6 prescribes these exact operations inside `bill_next_period`: set status CANCELED, `save_fields(fresh, [\"status\"])`, and record `subscription.canceled` with actor None. `services.cancel_subscription` is not a drop-in replacement because it does its own role check, its already-canceled/already-scheduled refusals and its own locking. The overlap is three lines that follow the spec. How Block 7 reuses the code is outside this block's diff."
+    },
+    {
+      "claim": "`_has_valid_interval` compares `price.type == \"recurring\"` with a raw string literal. This is possible Primitive Obsession, but the risk is low: catalog.Price defines TYPE_CHOICES as a plain list with no enum, and services.check_subscribable_price uses the same literal.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "billing.py `price.type == \"recurring\"`; catalog/models.py:16 `TYPE_CHOICES = [(\"one_off\", \"One-off\"), (\"recurring\", \"Recurring\")]`; services.py:42 `if price.type != \"recurring\"`.\nREJECTED: The reviewer's own evidence shows the project has no enum for price type. `catalog.Price.TYPE_CHOICES` is a plain list, and `services.check_subscribable_price` uses the same `\"recurring\"` literal. Following the existing convention is not a defect in this block.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/billing.py",
+      "line": 68,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible primitive obsession",
+      "other_locations": [
+        "subscriptions/services.py:42"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The reviewer's own evidence shows the project has no enum for price type. `catalog.Price.TYPE_CHOICES` is a plain list, and `services.check_subscribable_price` uses the same `\"recurring\"` literal. Following the existing convention is not a defect in this block."
+    },
+    {
+      "claim": "test_naive_now_is_utc_and_offsets_are_converted picks invoice rows out of the mixed `snapshot()` set with `row[3] == 1000`. This depends on the reference mixing invoice tuples and subscription tuples, and on the total being exactly 1000. It is fragile if the field order or fixture amounts change. Filtering on `invoice_snapshot` directly would be clearer.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "`invoiced = {row[:2] for row in reference if row[3] == 1000}`, where `reference_snapshot` returns `invoice_snapshot(...) | subscription_snapshot(...)`.\nREJECTED: With fields `(\"period_start\", \"issued_at\", \"total\")`, `row[3]` is the total for invoice rows and a datetime for subscription rows, so the filter is correct and deterministic. The amount 1000 comes from the test's own fixture helper. Preferring a different filtering style is a readability preference, not a defect.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_run_billing.py",
+      "line": 258,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "fragile test filter",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "With fields `(\"period_start\", \"issued_at\", \"total\")`, `row[3]` is the total for invoice rows and a datetime for subscription rows, so the filter is correct and deterministic. The amount 1000 comes from the test's own fixture helper. Preferring a different filtering style is a readability preference, not a defect."
+    },
+    {
+      "claim": "`run(*, now, stdout, stderr)` takes `stdout` but never uses it, because the command writes the summary line itself. The spec's interface requires this signature and the implementer documents it under SURPRISES, so this is a note only.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "billing.py `def run(*, now: datetime, stdout, stderr) -> Summary:` never references stdout; run_billing.py `self.stdout.write(summary.line())`.\nREJECTED: The interface in the spec requires `run(*, now, stdout, stderr)`, and the spec has the command write `summary.line()` itself. The implementer recorded the unused parameter under SURPRISES. This restates a deliberate spec decision.",
+      "dimension": "Spec Compliance",
+      "file_path": "subscriptions/billing.py",
+      "line": 193,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unused parameter mandated by interface",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The interface in the spec requires `run(*, now, stdout, stderr)`, and the spec has the command write `summary.line()` itself. The implementer recorded the unused parameter under SURPRISES. This restates a deliberate spec decision."
+    },
+    {
+      "claim": "Test helpers `_line`, `_run`, `_recurring_price`, `_invoice_model` and `_audit_model` are defined in both tests/test_run_billing.py and tests/test_billing_stop_and_resume.py, instead of living once in tests/billing_support.py.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "Both files define `def _line(billed=0, created=0, canceled=0, skipped=0)` with the same f-string, plus `_run` and `_recurring_price` variants.\nREJECTED: The spec fixes what `tests/billing_support.py` exports, and these small file-local helpers are not part of that. The `_run` and `_recurring_price` variants also differ between the two files: one returns `(stdout, stderr)` and the other stdout only, and they set defaults differently. Keeping small test helpers local to each file is a style choice the project standards do not forbid.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_billing_stop_and_resume.py",
+      "line": 41,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "duplicated test helpers",
+      "other_locations": [
+        "tests/test_run_billing.py:46"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec fixes what `tests/billing_support.py` exports, and these small file-local helpers are not part of that. The `_run` and `_recurring_price` variants also differ between the two files: one returns `(stdout, stderr)` and the other stdout only, and they set defaults differently. Keeping small test helpers local to each file is a style choice the project standards do not forbid."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "test_client_sent_subscription_link_does_not_block_the_run does not assert the status codes of the two Django admin POSTs. If those requests fail (for example with a 200 form re-render because of validation errors), the test still passes without having exercised the admin read-only path it is meant to cover. The fix is to assert the expected redirect (302) or check that the added invoice exists.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "`root_client.post(f\"/admin/invoicing/invoice/{other_draft.pk}/change/\", {**form, **admin_sent})` and `root_client.post(\"/admin/invoicing/invoice/add/\", {...})` have no assertions on their responses.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_run_billing.py",
+      "line": 530,
+      "reviewers": [],
+      "finding_id": "B06-R1-F1",
+      "defect_class": "unasserted setup request",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
