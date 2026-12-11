@@ -90,3 +90,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The design's component section says `object_id → NumberFilter`, but the block's build list says `CharFilter(method=...)`. I followed the block, because a `NumberFilter` would answer 400 for a non-numeric value, which the spec forbids.
+
+## Block 9 — Admins read the audit log (refactorer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The design document's "Lists and filters" section says `object_id` → `NumberFilter`, but the block's Build section and the spec require a `CharFilter` with a method, so that junk values get an empty 200 instead of a 400. The code follows the block and the spec.
