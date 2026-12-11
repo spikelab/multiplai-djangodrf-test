@@ -55,3 +55,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec scenario "Clash caught only by the database" says to patch "the serializer's email clash check", but the block says it lives in `customers.services.email_taken`. I patched `customers.services.email_taken`, so the service must call it as a module-level name. The null-name test expects DRF's default message "This field may not be null.", which the spec does not state. The hook tests assume the services call `before_transaction` exactly once per request, with the points `customers.create_customer` and `customers.update_customer`.
+
+## Block 5 — Members create, edit and list customers (implementer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  none — the spec's "serializer's email clash check" is `customers.services.email_taken`, as the test-writer noted, and I implemented it there as a module-level function.
