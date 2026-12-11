@@ -60,3 +60,14 @@ def make_price(product=None, **kw):
     kw.setdefault("unit_amount", 1000)
     kw.setdefault("type", "one_off")
     return price_model.objects.create(organization=product.organization, product=product, **kw)
+
+
+def make_invoice(organization=None, customer=None, **kw):
+    if organization is None:
+        organization = customer.organization if customer is not None else make_org()
+    customer = customer or make_customer(organization=organization)
+    kw.setdefault("currency", "USD")
+    kw.setdefault("status", "draft")
+    return require("invoicing.models").Invoice.objects.create(
+        organization=organization, customer=customer, **kw
+    )
