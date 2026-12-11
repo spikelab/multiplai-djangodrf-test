@@ -3,6 +3,7 @@ from django.urls import include, path
 from rest_framework.authtoken.views import obtain_auth_token
 from rest_framework.routers import SimpleRouter
 
+from catalog.views import ProductViewSet
 from config.views import health
 from customers.views import CustomerViewSet
 from tenancy.views import MembershipViewSet, OrganizationViewSet
@@ -10,6 +11,7 @@ from tenancy.views import MembershipViewSet, OrganizationViewSet
 tenant_router = SimpleRouter()
 tenant_router.register("memberships", MembershipViewSet, basename="memberships")
 tenant_router.register("customers", CustomerViewSet, basename="customers")
+tenant_router.register("products", ProductViewSet, basename="products")
 
 organization_settings = OrganizationViewSet.as_view({"get": "retrieve", "patch": "partial_update"})
 

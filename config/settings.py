@@ -33,6 +33,7 @@ INSTALLED_APPS = [
     "rest_framework.authtoken",
     "tenancy",
     "customers",
+    "catalog",
     "audit",
 ]
 
