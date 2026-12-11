@@ -1,3 +1,4 @@
+from django.core.validators import MaxValueValidator
 from rest_framework import serializers
 
 from catalog.fields import CurrencyField
@@ -13,10 +14,18 @@ class ProductSerializer(serializers.ModelSerializer):
         read_only_fields = ("id",)
 
 
-# Upper bounds of the columns (PositiveIntegerField, PositiveSmallIntegerField), so an oversized
-# integer gets a 400 instead of overflowing SQLite's INTEGER on insert.
-MAX_UNIT_AMOUNT = 2_147_483_647
-MAX_INTERVAL_COUNT = 32_767
+def _column_max(field_name: str) -> int:
+    """The bound of the model field's own MaxValueValidator, which the admin ModelForm applies.
+
+    Reusing it keeps the API and admin in agreement, and an oversized integer gets a 400
+    instead of overflowing SQLite's INTEGER on insert.
+    """
+    field = Price._meta.get_field(field_name)
+    return min(v.limit_value for v in field.validators if isinstance(v, MaxValueValidator))
+
+
+MAX_UNIT_AMOUNT = _column_max("unit_amount")
+MAX_INTERVAL_COUNT = _column_max("interval_count")
 
 
 class PriceSerializer(serializers.ModelSerializer):

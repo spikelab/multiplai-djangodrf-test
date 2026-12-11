@@ -264,11 +264,11 @@ def test_owner_creates_a_recurring_price():
         ({"interval": ""}, {"interval": ['"" is not a valid choice.']}),
         (
             {"unit_amount": 2**63},
-            {"unit_amount": ["Ensure this value is less than or equal to 2147483647."]},
+            {"unit_amount": ["Ensure this value is less than or equal to 9223372036854775807."]},
         ),
         (
             {"type": "recurring", "interval": "month", "interval_count": 2**63},
-            {"interval_count": ["Ensure this value is less than or equal to 32767."]},
+            {"interval_count": ["Ensure this value is less than or equal to 9223372036854775807."]},
         ),
     ],
     ids=repr,
@@ -283,6 +283,28 @@ def test_invalid_create_is_refused_with_the_field_error(changes, errors):
     assert response.status_code == 400
     assert response.json() == errors
     assert _price_model().objects.count() == 0
+
+
+def test_create_accepts_the_largest_values_the_columns_hold():
+    org = _acme()
+    product = make_product(organization=org)
+    _, client = _client(org)
+    largest = 2**63 - 1
+
+    response = client.post(
+        URL,
+        _body(
+            product,
+            unit_amount=largest,
+            type="recurring",
+            interval="month",
+            interval_count=largest,
+        ),
+    )
+
+    assert response.status_code == 201
+    price = _price_model().objects.get()
+    assert (price.unit_amount, price.interval_count) == (largest, largest)
 
 
 def test_product_of_another_organization_or_unknown_is_invalid_pk():

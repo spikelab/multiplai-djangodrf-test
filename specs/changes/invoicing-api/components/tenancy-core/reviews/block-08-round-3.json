@@ -1,0 +1,169 @@
+{
+  "generated_at": "2026-12-11T13:11:41.352439+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 8,
+    "name": "Admins create prices that can only be deactivated"
+  },
+  "round": 3,
+  "head_sha": "68c1ab303337eb60170c8c0a6378317eac8ebaa1",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Guarded writes live in catalog/services.py and follow the hook, atomic, lock_row, recheck_caller, re-read, validate, save, audit sequence. The views only call the service inside api_lock_conflict and serialize the result. Price rules are only in catalog/validation.py. Tenant FK scoping is only in tenancy/fields.py. Imports respect tests/test_layering.py: catalog imports tenancy.* and audit.services, and tenancy/fields.py imports only rest_framework. _reread is generalized and shared by update_product and update_price, with no duplication. Role comparisons go through Role.ADMIN.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Exact bodies are asserted: IMMUTABLE, Invalid pk, byte-identical 404 (`foreign.content == unknown.content`), and 405 `Method \"DELETE\" not allowed.`. State and AuditLog are checked unchanged on every refusal. lock_row is patched to raise a real OperationalError(\"database is locked\") and the test asserts HTTP and DB outcomes. The parse cases 1999.5, True and \"1999.0\" are covered, and lock order is checked through block_statements. The concurrency scenario is real. make_price is a plain function. One gap: test_database_refuses_interval_that_does_not_match_the_type does not include recurring with interval_count=None, which the DB constraint does in fact accept.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every acceptance criterion for Create, Tenant scoping, PATCH, Audit rows, Fresh read/lock conflict, Concurrency, and Protection/viewer/factories has matching code and a test. The route is registered as `prices`. Meta.fields matches the spec. The service raises the exact error bodies. The deviations (interval__in, max_value, allow_blank False, ignoring unknown PATCH keys) are additions or disclosed readings and do not conflict with the scenarios.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "config/urls.py registers prices on the single tenant_router. Lock messages match the locked rows (ORGANIZATION_LOCKED on create, PRICE_LOCKED on PATCH). validate_price_fields and normalize_currency are ready for Block 11's PriceAddForm. The API's integer bounds now come from the same model validators the admin ModelForm runs. The migration was regenerated as one catalog 0001_initial and matches the model, including the extended constraint.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Both price writes lock before any re-read, recheck the caller, and decide immutability and the deactivation on the fresh row. The audit is written in the same atomic block. The concurrent deactivation writes exactly one row. PROTECT FKs on organization and product are in place. One gap: the CheckConstraint's recurring branch (catalog/models.py:38-45) still accepts a recurring row with interval_count NULL, so the DB does not fully back up validate_price_fields. The implementer acknowledges this in the notes.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 4.8,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [
+    "catalog/models.py:43 and the migration add `interval__in=[\"month\", \"year\"]` to the recurring branch of the CheckConstraint. The spec does not have it. It is justified and disclosed in implementation-notes.md:82.",
+    "catalog/serializers.py:33-37 adds `max_value` to `unit_amount` and `interval_count`, taken from the model validators. The spec lists `IntegerField(min_value=0)` and `IntegerField(allow_null=True, required=False)` without upper bounds. This is justified because it prevents an SQLite overflow 500.",
+    "catalog/serializers.py:55 `extra_kwargs = {\"interval\": {\"allow_blank\": False}}`, so `\"\"` gets `'\"\" is not a valid choice.'`. The spec does not specify this.",
+    "catalog/services.py:112-119 update_price refuses a non-object body with a DRF-shaped `non_field_errors` 400 before the hook runs. The spec does not specify this, but without it `\"active\" in 5` would raise a 500."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The implementation notes say that \"the serializer and the service refuse such a price\" (recurring with null interval_count). Only the serializer refuses it. create_price applies `data` unchanged and does no field validation.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "catalog/services.py:102-106 `return Price.objects.create(organization=product.organization, product=product, **{field: data[field] for field in PRICE_FIELDS if field in data})`. It never calls validate_price_fields. Only PriceSerializer.validate (catalog/serializers.py:56-58) does.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md",
+      "line": 82,
+      "reviewers": [],
+      "finding_id": "B08-R3-F1",
+      "defect_class": "Inaccurate self-report",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The price CheckConstraint still accepts a recurring row with interval_count NULL. `interval_count__gte=1` evaluates to NULL, the OR evaluates to NULL, and SQLite's CHECK passes on NULL. The implementer already widened the spec's constraint with `interval__in` but did not add `interval_count__isnull=False`, which would close the remaining gap. Any write that bypasses the serializer, such as the ORM, a shell, or a future admin path, can store a recurring price without an interval_count.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "catalog/models.py: `| models.Q(type=\"recurring\", interval__isnull=False, interval__in=[\"month\", \"year\"], interval_count__gte=1)`. The comment above it already explains the same NULL-in-CHECK problem for `interval`. implementation-notes.md:82: \"A recurring row with a null `interval_count` still passes the constraint\". tests/test_prices.py::test_database_refuses_interval_that_does_not_match_the_type has no `{\"type\": \"recurring\", \"interval\": \"month\", \"interval_count\": None}` row.\nREJECTED: This is the same defect at the same place as B08-R2-X1 and B08-R1-X2, both already rejected. The recurring branch of the CHECK lets a NULL interval_count through because `interval_count__gte=1` evaluates to NULL. The gap comes from the spec's own constraint text, which the Build section gives verbatim, and the implementer disclosed it in implementation-notes.md as SPEC_IMPACT: clarify. Widening the constraint is a spec clarification rather than a deviation in this diff. Every write path the spec defines goes through `validate_price_fields`: the API serializer here and Block 11's admin add form.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "catalog/models.py",
+      "line": 44,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "DB constraint does not back service rule (NULL in CHECK)",
+      "other_locations": [
+        "catalog/migrations/0001_initial.py:39",
+        "tests/test_prices.py:118"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is the same defect at the same place as B08-R2-X1 and B08-R1-X2, both already rejected. The recurring branch of the CHECK lets a NULL interval_count through because `interval_count__gte=1` evaluates to NULL. The gap comes from the spec's own constraint text, which the Build section gives verbatim, and the implementer disclosed it in implementation-notes.md as SPEC_IMPACT: clarify. Widening the constraint is a spec clarification rather than a deviation in this diff. Every write path the spec defines goes through `validate_price_fields`: the API serializer here and Block 11's admin add form."
+    },
+    {
+      "claim": "A price PATCH ignores unknown keys, so `{\"foo\": 1, \"active\": false}` deactivates the price. The Build step reads \"Compare each other key of raw_data, except id and organization\", and a stricter reading would count an unrecognised key as a change. The implementer's reading is reasonable because no parser exists for unknown keys, and the deviation is disclosed.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "catalog/services.py:158-164 iterates only over `PRICE_COMPARED_FIELDS` plus `product`, `if key in raw_data`. implementation-notes.md:82: \"unknown keys in a price PATCH are ignored rather than counted as a change\".\nREJECTED: This restates B08-R2-X2 and B08-R1-X3, both already rejected. Step 6 names a parser for each compared field and excludes `id` and `organization`. An unknown key has no parser and no column to compare against, so ignoring it is a reasonable reading. The implementer disclosed the behaviour, and `_changes_other_field` is unchanged.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/services.py",
+      "line": 158,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "Ambiguous spec reading (disclosed)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B08-R2-X2 and B08-R1-X3, both already rejected. Step 6 names a parser for each compared field and excludes `id` and `organization`. An unknown key has no parser and no column to compare against, so ignoring it is a reasonable reading. The implementer disclosed the behaviour, and `_changes_other_field` is unchanged."
+    },
+    {
+      "claim": "The generalized `_reread` lost its return annotation. It was `-> Product` and now has none. No runtime guarantee was lost: select_for_update, the organization_id filter and NotFound on a missing row are all kept, and both call sites were updated. Only the static type information is gone.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "-def _reread(*, pk: int, organization_id: int) -> Product:\n+def _reread(model: type[Product] | type[Price], *, pk: int, organization_id: int):\nREJECTED: This is a style preference. The finding itself says no runtime guarantee was lost: `select_for_update`, the organization_id filter, `NotFound` on a missing row, and both updated call sites are all kept, as B08-R1-X4 already confirmed. The project standards in context only require ruff with py312 and line-length 100, and nothing indicates a rule requiring return annotations. A missing annotation on a private helper is not a defect.",
+      "dimension": "removed-behavior",
+      "file_path": "catalog/services.py",
+      "line": 64,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "Dropped type annotation",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a style preference. The finding itself says no runtime guarantee was lost: `select_for_update`, the organization_id filter, `NotFound` on a missing row, and both updated call sites are all kept, as B08-R1-X4 already confirmed. The project standards in context only require ruff with py312 and line-length 100, and nothing indicates a rule requiring return annotations. A missing annotation on a private helper is not a defect."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The implementation notes say that \"the serializer and the service refuse such a price\" (recurring with null interval_count). Only the serializer refuses it. create_price applies `data` unchanged and does no field validation.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "catalog/services.py:102-106 `return Price.objects.create(organization=product.organization, product=product, **{field: data[field] for field in PRICE_FIELDS if field in data})`. It never calls validate_price_fields. Only PriceSerializer.validate (catalog/serializers.py:56-58) does.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md",
+      "line": 82,
+      "reviewers": [],
+      "finding_id": "B08-R3-F1",
+      "defect_class": "Inaccurate self-report",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B08-R2-F1",
+      "status": "resolved",
+      "evidence": "implementation-notes.md:82 now reads \"I implemented the constraint as written, except that the recurring branch also has `interval__in=[\\\"month\\\", \\\"year\\\"]`, which the spec does not have\". The deviation in catalog/models.py:43 and the migration is now disclosed accurately."
+    },
+    {
+      "finding_id": "B08-R2-F2",
+      "status": "resolved",
+      "evidence": "catalog/serializers.py:17-27 replaces the hard-coded 2_147_483_647 with `_column_max`, which reads `min(v.limit_value for v in field.validators if isinstance(v, MaxValueValidator))`. Django's SQLite integer_field_range returns (0, 9223372036854775807) for PositiveIntegerField and PositiveSmallIntegerField (.venv/lib/python3.12/site-packages/django/db/backends/sqlite3/operations.py:386-391), so the API bound now matches the DB and the admin ModelForm. The tests expect 9223372036854775807, and test_create_accepts_the_largest_values_the_columns_hold covers 2**63-1."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
