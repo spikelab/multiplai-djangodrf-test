@@ -131,3 +131,23 @@ def make_refund(payment=None, **kw):
     )
     invoice.refresh_from_db()
     return refund
+
+
+def make_credit_note(invoice=None, **kw):
+    """A credit note on `invoice` (an open invoice by default), raising its `amount_credited`
+    with an `F()` update; the passed invoice is refreshed."""
+    from django.db.models import F
+
+    credit_note_model = getattr(require("payments.models"), "CreditNote", None)
+    assert credit_note_model is not None, "Implement payments.models.CreditNote"
+    invoice = invoice or make_invoice(status="open")
+    kw.setdefault("amount", 100)
+    kw.setdefault("reason", "Credit")
+    credit_note = credit_note_model.objects.create(
+        organization=invoice.organization, invoice=invoice, **kw
+    )
+    type(invoice).objects.filter(pk=invoice.pk).update(
+        amount_credited=F("amount_credited") + kw["amount"]
+    )
+    invoice.refresh_from_db()
+    return credit_note

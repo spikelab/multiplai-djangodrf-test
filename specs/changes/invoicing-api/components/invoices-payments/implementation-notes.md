@@ -70,3 +70,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   (1) Instead of a separate `0002_refund` migration, I regenerated `payments/0001_initial` to include `Refund`, following the block 3 precedent for `invoicing/0001_initial`. Any existing database that already applied `payments/0001` needs rebuilding. (2) `Refund` is not yet registered in Django admin, as invoicing-wiring requires, because no `admin.py` exists in `invoicing` or `payments`. A later block has to add it.
+
+## Block 7 — Credit notes, and the full money-movement picture (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec does not say whether `reason` may be blank; the tests require it to be present and not blank, as refunds do. The audit row's `object_type` is "creditnote" (from `_meta.model_name`). `tests/factories.py` already failed `ruff format --check` because of `make_payment`'s wrapping; left as is.

@@ -54,3 +54,14 @@ def assert_invoice_consistent(invoice) -> None:
         else 0
     )
     assert fresh.amount_refunded == (refunded or 0), (fresh.amount_refunded, refunded)
+    # Before the CreditNote model exists no credit note rows can exist, so nothing was credited.
+    try:
+        credit_note_model = apps.get_model("payments", "CreditNote")
+    except LookupError:
+        credit_note_model = None
+    credited = (
+        credit_note_model.objects.filter(invoice=fresh).aggregate(s=Sum("amount"))["s"]
+        if credit_note_model is not None
+        else 0
+    )
+    assert fresh.amount_credited == (credited or 0), (fresh.amount_credited, credited)

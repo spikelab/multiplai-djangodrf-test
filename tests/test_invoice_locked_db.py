@@ -103,6 +103,11 @@ def _refund(org):
     return "post", f"/api/orgs/{org.slug}/refunds/", payload
 
 
+def _credit_note(org):
+    payload = {"invoice": _open_invoice(org).pk, "amount": 100, "reason": "Goodwill"}
+    return "post", f"/api/orgs/{org.slug}/credit-notes/", payload
+
+
 # (builder, minimum role): builder(org) -> (method, url, payload)
 CASES = [
     pytest.param(_invoice_create, "member", id="invoice-create"),
@@ -116,6 +121,7 @@ CASES = [
     pytest.param(_mark_uncollectible, "admin", id="mark-uncollectible"),
     pytest.param(_payment, "member", id="payment"),
     pytest.param(_refund, "admin", id="refund"),
+    pytest.param(_credit_note, "admin", id="credit-note"),
 ]
 
 
@@ -159,3 +165,13 @@ def test_locked_database_gives_409(monkeypatch, build, role):
     assert response.status_code == 409, response.content
     assert response.json() == LOCKED
     assert _snapshot() == before
+
+
+def test_cases_cover_the_twelve_operations_and_the_six_invoicing_tables():
+    counts, _, _, _ = _snapshot()
+
+    assert len(CASES) == 12
+    assert set(counts) == {
+        "invoicing.Invoice", "invoicing.LineItem", "invoicing.InvoiceSequence",
+        "payments.Payment", "payments.Refund", "payments.CreditNote",
+    }  # fmt: skip
