@@ -40,3 +40,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec gives `audit_membership_created` the return type `-> AuditLog`, but importing `AuditLog` from `audit.models` into `tenancy` would break the documented layering (`tenancy` may import only `audit.services`). The annotation is left out.
+
+## Block 4 — Membership role changes and removals keep at least one owner (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The three passing tests (member deleting a viewer, member or viewer changing their own role) already get 403 under the current create-only minimum, so they pin behaviour that already holds. Running ruff format on the scenarios file rewrapped two existing lines; I restored them so the diff only adds lines.
