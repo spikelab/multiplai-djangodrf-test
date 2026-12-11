@@ -13,8 +13,8 @@ STANDARD_WRITE_ACTIONS = ("create", "update", "partial_update", "destroy")
 READ_ACTIONS = ("list", "retrieve")
 
 
-def _lowest(roles, default: str) -> str:
-    return min(roles, key=ROLE_RANK.__getitem__, default=default)
+def _lowest(roles) -> str:
+    return min(roles, key=ROLE_RANK.__getitem__)
 
 
 class TenantViewSetMixin:
@@ -55,13 +55,17 @@ class TenantViewSetMixin:
         viewset, over its reads."""
         unsafe = self._unsafe_actions()
         if unsafe:
-            return _lowest((self.min_roles.get(a, Role.OWNER) for a in unsafe), Role.OWNER)
-        reads = [a for a in READ_ACTIONS if hasattr(self, a)]
-        return _lowest((self.min_roles.get(a, Role.VIEWER) for a in reads), Role.VIEWER)
+            return _lowest(self.min_roles.get(a, Role.OWNER) for a in unsafe)
+        reads = self._offered(READ_ACTIONS)
+        return _lowest([self.min_roles.get(a, Role.VIEWER) for a in reads] or [Role.VIEWER])
+
+    @classmethod
+    def _offered(cls, actions) -> list[str]:
+        return [a for a in actions if hasattr(cls, a)]
 
     @classmethod
     def _unsafe_actions(cls) -> list[str]:
-        actions = [a for a in STANDARD_WRITE_ACTIONS if hasattr(cls, a)]
+        actions = cls._offered(STANDARD_WRITE_ACTIONS)
         for extra in cls.get_extra_actions():
             actions += [
                 name for method, name in extra.mapping.items() if method.upper() not in SAFE_METHODS
