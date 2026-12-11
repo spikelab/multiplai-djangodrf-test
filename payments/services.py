@@ -4,7 +4,7 @@
 from datetime import datetime
 
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -14,11 +14,12 @@ from invoicing.messages import (
     INVALID_PK,
     PAYMENT_CURRENCY_MISMATCH,
     PAYMENT_STATUS,
+    REFUND_EXCEEDS_PAYMENT,
 )
 from invoicing.models import Invoice, InvoiceStatus
 from invoicing.services import lock_invoice, settle_if_due
-from payments.models import Payment
-from payments.serializers import PaymentReadSerializer
+from payments.models import Payment, Refund
+from payments.serializers import PaymentReadSerializer, RefundReadSerializer
 from tenancy import hooks
 from tenancy.roles import Role
 
@@ -88,3 +89,48 @@ def record_payment(
         )
         settle_if_due(fresh, actor=actor)
     return payment
+
+
+def _check_refundable(payment: Payment, *, amount: int) -> None:
+    """Refuse a refund that would take the payment's refunds past its amount."""
+    refunded = Refund.objects.filter(payment=payment).aggregate(total=Sum("amount"))["total"] or 0
+    remaining = payment.amount - refunded
+    if amount > remaining:
+        raise ValidationError({"amount": [REFUND_EXCEEDS_PAYMENT.format(remaining=remaining)]})
+
+
+def record_refund(*, payment: Payment, amount: int, reason: str, actor) -> Refund:
+    """Refund part of a payment, raising its invoice's `amount_refunded`.
+
+    Allowed in any invoice status; the invoice's status, `amount_paid` and `amount_due` stay
+    as they are. Only `payment.pk`, `payment.invoice_id` and `payment.organization_id` are
+    trusted; the limit is checked on the fresh read taken after the invoice's write lock.
+    """
+    missing = ValidationError({"payment": [INVALID_PK.format(pk=payment.pk)]})
+    hooks.before_transaction("payments.record_refund", payment_id=payment.pk)
+    with transaction.atomic():
+        invoice = lock_invoice(
+            payment.invoice_id,
+            not_found=missing,
+            actor=actor,
+            organization_id=payment.organization_id,
+            min_role=Role.ADMIN,
+        )
+        fresh = Payment.objects.select_for_update().filter(pk=payment.pk).first()
+        if fresh is None:
+            raise missing
+        _check_refundable(fresh, amount=amount)
+        refund = Refund.objects.create(
+            organization_id=fresh.organization_id, payment=fresh, amount=amount, reason=reason
+        )
+        Invoice.objects.filter(pk=invoice.pk).update(amount_refunded=F("amount_refunded") + amount)
+        audit_services.record_event(
+            invoice.organization,
+            actor,
+            "refund.created",
+            refund,
+            None,
+            None,
+            RefundReadSerializer(refund).data,
+        )
+    return refund

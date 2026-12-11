@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from catalog.fields import CurrencyField
 from invoicing.models import Invoice
-from payments.models import Payment
+from payments.models import Payment, Refund
 from tenancy.fields import TenantPrimaryKeyRelatedField
 
 
@@ -24,3 +24,16 @@ class PaymentCreateSerializer(serializers.Serializer):
     method = serializers.CharField(max_length=Payment._meta.get_field("method").max_length)
     currency = CurrencyField(required=False)
     received_at = serializers.DateTimeField(required=False)
+
+
+class RefundReadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Refund
+        fields = ("id", "organization", "payment", "amount", "reason", "created_at")
+        read_only_fields = fields
+
+
+class RefundCreateSerializer(serializers.Serializer):
+    payment = TenantPrimaryKeyRelatedField(queryset=Payment.objects.all())
+    amount = serializers.IntegerField(min_value=1)
+    reason = serializers.CharField()
