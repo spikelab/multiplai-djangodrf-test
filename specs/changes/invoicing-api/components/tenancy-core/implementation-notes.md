@@ -60,3 +60,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   none — the spec's "serializer's email clash check" is `customers.services.email_taken`, as the test-writer noted, and I implemented it there as a module-level function.
+
+## Block 6 — Members archive customers (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The hook test expects the context to be exactly `{"customer_id": <pk>}`, as build step 1 states. The lock-conflict test expects `lock_row` to be called exactly once, with `(Customer, pk)`. The 200 response is expected to render `archived_at` as `"2026-03-01T12:30:00Z"`, which is DRF's UTC format.
