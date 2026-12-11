@@ -106,22 +106,25 @@ def record_refund(*, payment: Payment, amount: int, reason: str, actor) -> Refun
     as they are. Only `payment.pk`, `payment.invoice_id` and `payment.organization_id` are
     trusted; the limit is checked on the fresh read taken after the invoice's write lock.
     """
-    missing = ValidationError({"payment": [INVALID_PK.format(pk=payment.pk)]})
+    not_found = ValidationError({"payment": [INVALID_PK.format(pk=payment.pk)]})
     hooks.before_transaction("payments.record_refund", payment_id=payment.pk)
     with transaction.atomic():
         invoice = lock_invoice(
             payment.invoice_id,
-            not_found=missing,
+            not_found=not_found,
             actor=actor,
             organization_id=payment.organization_id,
             min_role=Role.ADMIN,
         )
-        fresh = Payment.objects.select_for_update().filter(pk=payment.pk).first()
-        if fresh is None:
-            raise missing
-        _check_refundable(fresh, amount=amount)
+        fresh_payment = Payment.objects.select_for_update().filter(pk=payment.pk).first()
+        if fresh_payment is None:
+            raise not_found
+        _check_refundable(fresh_payment, amount=amount)
         refund = Refund.objects.create(
-            organization_id=fresh.organization_id, payment=fresh, amount=amount, reason=reason
+            organization_id=fresh_payment.organization_id,
+            payment=fresh_payment,
+            amount=amount,
+            reason=reason,
         )
         Invoice.objects.filter(pk=invoice.pk).update(amount_refunded=F("amount_refunded") + amount)
         audit_services.record_event(
