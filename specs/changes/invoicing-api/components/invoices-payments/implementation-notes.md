@@ -100,3 +100,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The draft delete locks and re-reads the invoice through `invoicing.services.lock_invoice` rather than calling `locking.lock_row(Invoice, pk)` directly as step 3 of the block text says. The behaviour and SQL order are the same, and it matches the design's single-lock-path rule.
+
+## Block 9 — Invoice list filters and a constant query count (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  `InvoiceViewSet.get_queryset()` already uses the block's planned queryset (`prefetch_related("lines").order_by("-id")`), so `test_list_query_count_is_the_same_for_one_and_ten_invoices` passes now and is left out of RED_EXPECTED.
