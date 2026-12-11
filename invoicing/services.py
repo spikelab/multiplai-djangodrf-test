@@ -9,10 +9,17 @@ from decimal import Decimal
 from django.db import transaction
 from rest_framework.exceptions import NotFound, ValidationError
 
+from catalog.models import Price
 from customers.models import Customer
-from invoicing.builders import build_invoice
-from invoicing.messages import CUSTOMER_ARCHIVED, DRAFT_ONLY, INVALID_PK
-from invoicing.models import Invoice, InvoiceStatus
+from invoicing.builders import build_invoice, build_line, recalculate_totals
+from invoicing.messages import (
+    CUSTOMER_ARCHIVED,
+    DRAFT_ONLY,
+    INVALID_PK,
+    PRICE_CURRENCY_MISMATCH,
+    PRICE_INACTIVE,
+)
+from invoicing.models import Invoice, InvoiceStatus, LineItem
 from tenancy import hooks, locking
 from tenancy.exceptions import Conflict
 from tenancy.guard import recheck_caller
@@ -39,6 +46,11 @@ def lock_invoice(
     return fresh
 
 
+def _require_draft(invoice: Invoice) -> None:
+    if invoice.status != InvoiceStatus.DRAFT:
+        raise Conflict(DRAFT_ONLY)
+
+
 def _lock_draft(invoice: Invoice, actor) -> Invoice:
     fresh = lock_invoice(
         invoice.pk,
@@ -47,8 +59,7 @@ def _lock_draft(invoice: Invoice, actor) -> Invoice:
         organization_id=invoice.organization_id,
         min_role=Role.MEMBER,
     )
-    if fresh.status != InvoiceStatus.DRAFT:
-        raise Conflict(DRAFT_ONLY)
+    _require_draft(fresh)
     return fresh
 
 
@@ -103,11 +114,14 @@ def update_draft(*, invoice: Invoice, data: dict, actor) -> Invoice:
                 customer.pk, organization_id=fresh.organization_id
             )
             changed.append("customer")
-        if "discount_percent" in data:
-            fresh.discount_percent = data["discount_percent"]
+        discount_percent = data.get("discount_percent")
+        if discount_percent is not None and discount_percent != fresh.discount_percent:
+            fresh.discount_percent = discount_percent
             changed.append("discount_percent")
         if changed:
             fresh.save(update_fields=[*changed, "updated_at"])
+        if "discount_percent" in changed:
+            recalculate_totals(fresh)
     return fresh
 
 
@@ -116,3 +130,118 @@ def delete_draft(*, invoice: Invoice, actor) -> None:
     hooks.before_transaction("invoicing.delete_draft", invoice_id=invoice.pk)
     with transaction.atomic():
         _lock_draft(invoice, actor).delete()
+
+
+def _linkable_price(price_id: int, *, invoice: Invoice) -> Price:
+    """The price's fresh read, refused when it is gone, inactive, or in another currency."""
+    price = (
+        Price.objects.select_for_update()
+        .filter(pk=price_id, organization_id=invoice.organization_id)
+        .first()
+    )
+    if price is None:
+        raise ValidationError({"price": [INVALID_PK.format(pk=price_id)]})
+    if not price.active:
+        raise ValidationError({"price": [PRICE_INACTIVE]})
+    if price.currency != invoice.currency:
+        raise ValidationError(
+            {"price": [PRICE_CURRENCY_MISMATCH.format(currency=invoice.currency)]}
+        )
+    return price
+
+
+def add_line(*, invoice: Invoice, data: dict, actor) -> LineItem:
+    """Add a line to a draft, locking the draft's row. A linked price supplies `unit_amount`;
+    `data["unit_amount"]` is used only when no price is linked."""
+    hooks.before_transaction("invoicing.add_line", invoice_id=invoice.pk)
+    with transaction.atomic():
+        fresh = lock_invoice(
+            invoice.pk,
+            not_found=ValidationError({"invoice": [INVALID_PK.format(pk=invoice.pk)]}),
+            actor=actor,
+            organization_id=invoice.organization_id,
+            min_role=Role.MEMBER,
+        )
+        _require_draft(fresh)
+        price = data.get("price")
+        unit_amount = data.get("unit_amount")
+        if price is not None:
+            price = _linkable_price(price.pk, invoice=fresh)
+            unit_amount = price.unit_amount
+        line = build_line(
+            invoice=fresh,
+            description=data["description"],
+            quantity=data["quantity"],
+            unit_amount=unit_amount,
+            tax_rate=data.get("tax_rate", Decimal("0")),
+            price=price,
+        )
+        recalculate_totals(fresh)
+    return line
+
+
+def _lock_draft_line(line: LineItem, *, organization_id: int, actor) -> tuple[Invoice, LineItem]:
+    """Lock the line's invoice row, then return the fresh invoice and line; the invoice must
+    still be a draft."""
+    invoice = lock_invoice(
+        line.invoice_id,
+        not_found=NotFound(),
+        actor=actor,
+        organization_id=organization_id,
+        min_role=Role.MEMBER,
+    )
+    fresh_line = (
+        LineItem.objects.select_for_update().filter(pk=line.pk, invoice_id=invoice.pk).first()
+    )
+    if fresh_line is None:
+        raise NotFound()
+    _require_draft(invoice)
+    return invoice, fresh_line
+
+
+def _apply_price_and_unit_amount(line: LineItem, data: dict, *, invoice: Invoice) -> None:
+    """Apply `price` and `unit_amount` from a line PATCH to the fresh line.
+
+    Sending the line's current price counts as not sending `price`, so it is not re-checked.
+    While a price is linked, its `unit_amount` wins over any value sent.
+    """
+    price = data.get("price")
+    sets_price = "price" in data and (price.pk if price else None) != line.price_id
+    if sets_price and price is not None:
+        line.price = _linkable_price(price.pk, invoice=invoice)
+        line.unit_amount = line.price.unit_amount
+        return
+    if sets_price:
+        line.price = None
+    if line.price_id is None and "unit_amount" in data:
+        line.unit_amount = data["unit_amount"]
+
+
+def update_line(*, line: LineItem, data: dict, actor) -> LineItem:
+    """Edit a draft's line; an `invoice` in `data` is ignored, so a line never moves."""
+    # Read before the hook point, which may delete the invoice.
+    organization_id = line.invoice.organization_id
+    hooks.before_transaction("invoicing.update_line", line_id=line.pk)
+    with transaction.atomic():
+        invoice, fresh_line = _lock_draft_line(line, organization_id=organization_id, actor=actor)
+        for field in ("description", "quantity", "tax_rate"):
+            if field in data:
+                setattr(fresh_line, field, data[field])
+        _apply_price_and_unit_amount(fresh_line, data, invoice=invoice)
+        fresh_line.save(
+            update_fields=["description", "quantity", "unit_amount", "price", "tax_rate"]
+        )
+        recalculate_totals(invoice)
+        # recalculate_totals saved the amounts on its own copy of the line.
+        fresh_line.refresh_from_db()
+    return fresh_line
+
+
+def delete_line(*, line: LineItem, actor) -> None:
+    """Remove a line from a draft and recompute the draft's totals."""
+    organization_id = line.invoice.organization_id
+    hooks.before_transaction("invoicing.delete_line", line_id=line.pk)
+    with transaction.atomic():
+        invoice, fresh_line = _lock_draft_line(line, organization_id=organization_id, actor=actor)
+        fresh_line.delete()
+        recalculate_totals(invoice)

@@ -3,6 +3,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from catalog.fields import CurrencyField
+from catalog.models import Price
 from customers.models import Customer
 from invoicing.models import Invoice, LineItem
 from tenancy.fields import TenantPrimaryKeyRelatedField
@@ -49,3 +50,35 @@ class InvoiceUpdateSerializer(serializers.Serializer):
 class InvoiceCreateSerializer(InvoiceUpdateSerializer):
     # No max_length, so "EURO" gets the currency message rather than a length one.
     currency = CurrencyField()
+
+
+class LineItemUpdateSerializer(serializers.Serializer):
+    """The line fields a PATCH may change. `invoice` is not one, so a value sent for it is
+    neither looked up nor applied."""
+
+    description = serializers.CharField(
+        max_length=LineItem._meta.get_field("description").max_length
+    )
+    quantity = serializers.IntegerField(min_value=1)
+    unit_amount = serializers.IntegerField(min_value=0, required=False)
+    price = TenantPrimaryKeyRelatedField(
+        queryset=Price.objects.all(), required=False, allow_null=True
+    )
+    tax_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        required=False,
+    )
+
+
+class LineItemCreateSerializer(LineItemUpdateSerializer):
+    invoice = TenantPrimaryKeyRelatedField(queryset=Invoice.objects.all())
+
+    def validate(self, attrs: dict) -> dict:
+        # Without a price there is nothing to copy `unit_amount` from.
+        if attrs.get("price") is None and "unit_amount" not in attrs:
+            message = self.fields["unit_amount"].error_messages["required"]
+            raise serializers.ValidationError({"unit_amount": [message]})
+        return attrs
