@@ -9,6 +9,7 @@ from django.contrib import admin
 from django.core.exceptions import ValidationError
 
 from catalog.models import Price, Product
+from catalog.serializers import MAX_INTERVAL_COUNT
 from catalog.validation import PRICE_IMMUTABLE, normalize_currency, validate_price_fields
 
 # DRF's IntegerField message, so admin and API refuse a non-integer alike.
@@ -31,6 +32,12 @@ class ProductAdmin(admin.ModelAdmin):
 class PriceAddForm(forms.ModelForm):
     # No max_length: a four-letter code must reach clean_currency for the API's message.
     currency = forms.CharField()
+    # No min_value, as in the API serializer: validate_price_fields gives the message for < 1.
+    interval_count = forms.IntegerField(
+        required=False,
+        max_value=MAX_INTERVAL_COUNT,
+        error_messages={"invalid": INTEGER_INVALID},
+    )
 
     class Meta:
         model = Price
@@ -44,10 +51,7 @@ class PriceAddForm(forms.ModelForm):
             "interval_count",
             "active",
         )
-        error_messages = {
-            "unit_amount": {"invalid": INTEGER_INVALID},
-            "interval_count": {"invalid": INTEGER_INVALID},
-        }
+        error_messages = {"unit_amount": {"invalid": INTEGER_INVALID}}
 
     def clean_currency(self) -> str:
         return normalize_currency(self.cleaned_data["currency"])

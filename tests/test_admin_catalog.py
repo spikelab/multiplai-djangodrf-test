@@ -330,6 +330,28 @@ def test_recurring_price_with_interval_count_zero_is_refused(admin_client, acme)
     assert _price_model().objects.count() == count
 
 
+@pytest.mark.parametrize(
+    ("price_type", "interval", "message"),
+    [
+        ("recurring", "month", "Ensure this value is greater than or equal to 1."),
+        ("one_off", "", "Must be empty for one-off prices."),
+    ],
+)
+def test_negative_interval_count_gets_the_api_message(
+    admin_client, acme, price_type, interval, message
+):
+    product = make_product(organization=acme)
+    count = _price_model().objects.count()
+
+    response = admin_client.post(
+        PRICE_ADD,
+        _price_add_data(acme, product, type=price_type, interval=interval, interval_count="-1"),
+    )
+
+    assert _form_errors(response)["interval_count"] == [message]
+    assert _price_model().objects.count() == count
+
+
 @pytest.mark.parametrize("currency", ["US1", "USDX"])
 def test_bad_currency_is_refused_with_the_api_message(admin_client, acme, currency):
     product = make_product(organization=acme)
@@ -369,6 +391,47 @@ def test_customer_organization_is_fixed_on_the_change_page(admin_client, acme, b
     assert customer.organization_id == acme.pk
     assert customer.name == "Renamed"
     assert _audit_model().objects.count() == audit_count
+
+
+def test_customer_email_clash_on_the_change_page_is_a_form_error(admin_client, acme, beta):
+    make_customer(organization=acme, name="Buyer", email="buyer@example.com")
+    customer = make_customer(organization=acme, name="Other", email="other@example.com")
+    make_customer(organization=beta, name="Beta Buyer", email="shared@example.com")
+    url = _change("customers", "customer", customer.pk)
+    _, data = _page(admin_client, url)
+    data["email"] = "BUYER@Example.com"
+
+    response = admin_client.post(url, data)
+
+    assert _form_errors(response)["email"] == [
+        "A customer with this email already exists in this organization."
+    ]
+    customer.refresh_from_db()
+    assert (customer.organization_id, customer.email) == (acme.pk, "other@example.com")
+    assert acme.customers.filter(email__iexact="buyer@example.com").count() == 1
+
+    # The same email in another organization is not a clash.
+    data["email"] = "SHARED@example.com"
+    response = admin_client.post(url, data)
+
+    assert response.status_code == 302, response.content.decode()[:2000]
+    customer.refresh_from_db()
+    assert customer.email == "SHARED@example.com"
+
+
+def test_customer_email_clash_on_the_add_page_gets_the_api_message(admin_client, acme):
+    make_customer(organization=acme, name="Buyer", email="buyer@example.com")
+    count = acme.customers.count()
+
+    response = admin_client.post(
+        "/admin/customers/customer/add/",
+        {"organization": str(acme.pk), "name": "Dup", "email": "Buyer@EXAMPLE.com"},
+    )
+
+    assert _form_errors(response) == {
+        "email": ["A customer with this email already exists in this organization."]
+    }
+    assert acme.customers.count() == count
 
 
 def test_product_organization_is_fixed_on_the_change_page(admin_client, acme, beta):
