@@ -80,3 +80,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec's check constraint `Q(type="recurring", interval__isnull=False, interval_count__gte=1)` lets a recurring row with a null `interval_count` through, because SQL evaluates `NULL >= 1` as NULL and a CHECK accepts NULL. I implemented the constraint as written, except that the recurring branch also has `interval__in=["month", "year"]`, which the spec does not have, so the database refuses a blank or unknown `interval`. A recurring row with a null `interval_count` still passes the constraint; the serializer and the service refuse such a price, but the database alone does not. Also, unknown keys in a price PATCH are ignored rather than counted as a change; the spec only names `id` and `organization`.
+
+## Block 9 — Admins read the audit log (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The design's component section says `object_id → NumberFilter`, but the block's build list overrides that with `CharFilter(method=...)`. My tests follow the block. They also pin two edge cases the specs don't name: 2**63 (`9223372036854775808`) and `1e3` must give an empty page, which matches the block's regex-plus-range check, and 2**63 - 1 must still filter.
