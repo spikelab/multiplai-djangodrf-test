@@ -100,3 +100,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec says the Organization add form is posted with only name and slug. `payment_terms_days` is a required form field, so a post with only those two values would be refused. The tests post the form's shown default (30), as a browser does. `test_non_staff_user_is_kept_out_of_admin` passes already because this is Django's built-in behaviour, so it is not in RED_EXPECTED.
+
+## Block 10 — Operators create organizations and manage memberships in Django admin (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  `tenancy.services.audit_membership_deleted` deletes the membership itself after capturing its id and data, so `delete_model` and `delete_queryset` call only the recorder and not Django's delete. `save_formset` handles inline deletes first, then role changes, then new rows (the order Django's own formset save uses), so removing and re-adding the same user in one save can't hit the unique (user, organization) constraint. I also gave `MembershipAdmin` a `list_display` and `list_select_related`, which the spec doesn't specify.
