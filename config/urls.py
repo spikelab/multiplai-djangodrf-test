@@ -8,7 +8,9 @@ from tenancy.views import OrganizationViewSet
 
 tenant_router = SimpleRouter()
 
-organization_settings = OrganizationViewSet.as_view({"get": "retrieve"})
+organization_settings = OrganizationViewSet.as_view(
+    {"get": "retrieve", "patch": "partial_update"}
+)
 
 urlpatterns = [
     path("admin/", admin.site.urls),

@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "django_filters",
     "rest_framework.authtoken",
     "tenancy",
+    "audit",
 ]
 
 MIDDLEWARE = [

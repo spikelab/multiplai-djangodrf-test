@@ -20,3 +20,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   Three tests pass before the build because they check behaviour block 1 already delivered: `test_owner_delete_and_put_are_not_offered` and both tests in `tests/test_role_defaults.py`. They are left out of RED_EXPECTED. The settings-PATCH lock-order test is my own: the spec writes that scenario for membership PATCH, but the "Only the owner changes settings" requirement states the same ordering for settings PATCH. It slices the captured SQL inline because `tests.sql.block_statements` does not exist yet.
+
+## Block 2 — Owner changes organization settings under the write lock, with an audit row (implementer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The test-writing pass had already written all five test-support modules (the role-defaults URLconf and the four concurrency-harness files), so this block added only production code. `PatchUpdateMixin` depends on each viewset defining `perform_update`; it is not inherited from DRF's `UpdateModelMixin`.

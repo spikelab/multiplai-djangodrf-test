@@ -3,6 +3,7 @@
 from django.http import Http404
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import SAFE_METHODS
+from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
 from tenancy.models import Membership, Organization
@@ -85,3 +86,17 @@ class TenantViewSetMixin:
 
 class TenantGenericViewSet(TenantViewSetMixin, GenericViewSet):
     permission_classes = [TenantRolePermission]
+
+
+class PatchUpdateMixin:
+    """Updates through PATCH only. No `update` is defined, so routers never offer PUT.
+
+    The viewset's `perform_update` calls its service and sets `serializer.instance` to the
+    saved object.
+    """
+
+    def partial_update(self, request, *args, **kwargs):
+        serializer = self.get_serializer(self.get_object(), data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        return Response(serializer.data)
