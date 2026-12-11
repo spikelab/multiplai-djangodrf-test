@@ -1,0 +1,114 @@
+{
+  "generated_at": "2026-12-11T22:03:48.386783+00:00",
+  "kind": "review",
+  "block": {
+    "number": 7,
+    "name": "Skipped periods: locked database and uniqueness conflicts"
+  },
+  "round": 1,
+  "head_sha": "adbb0a13086a52d8f24c7d17e20d855091060f3d",
+  "reviewed_sha": "adbb0a13086a52d8f24c7d17e20d855091060f3d",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 7 item is present and tested. ADVANCED is at billing.py:28 and REASON_INVOICE_UNUSABLE at messages.py:23. `accepted_period_invoice` (billing.py:114) is tested by test_accepted_period_invoice_needs_organization_customer_currency_and_status. `resolve_conflict`'s first-match table (billing.py:217) is tested case by case in test_resolve_conflict_applies_the_first_matching_case. Both locked-database scenarios (build_invoice and bump_sequence) and the invoiced-elsewhere / later-runs-not-stuck scenarios have tests, as do the four unusable invoices with one stderr line each, cancel-between-conflict-and-re-read in both modes, and S4 in both forms against reference_snapshot. Skips are counted once (billing.py:277, 280; ADVANCED counts nothing at 244-246). Other database errors re-raise (billing.py:273, 276, 286). The only deviation is the unspecified deleted-invoice branch, which the implementer declared.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "The rubric's main duplication hotspot is handled: `_lock_and_read`, `_cancel_or_refuse` and `_advance` are each shared by `bill_next_period` and `resolve_conflict`. Messages live in messages.py, statuses use the SubscriptionStatus/InvoiceStatus enums, and invoices are still created only through `build_period_invoice` and `finalize_invoice`. Imports stay within the allowed apps (invoicing.models, tenancy). One small concern: skip counting is now split between `_period_outcome` (lines 277, 280) and `_count` (line 248), and a locked database is signalled by a bare `None` (lines 278, 287) instead of an OutcomeKind. That makes it harder to see the whole counting logic in one place.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Both transactions take the write lock through `locking.lock_row` before the fresh SELECT (billing.py:132). Locked-database detection uses the shared `locking.is_database_locked` (tenancy/locking.py:24), which matches the global constraint. The hook is called through `from tenancy import hooks` with the specified point name `subscriptions.billing_conflict` (billing.py:281). Audit rows reuse `_record` with actor None and ISO from/to values. The management command calls `billing.run` without an outer atomic (run_billing.py:36), so each period's atomic is a real transaction and an IntegrityError rolls back only that period.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests assert observable outcomes throughout: `_period`, `_invoices`, `_invoice_state`, audit rows, `invoice.finalized` rows, stdout lines and stderr lines. Faults are injected at real seams with realistic errors, the clock is frozen through tests.clock.freeze, and races use the `before_transaction` hook instead of sleeps. S4 compares against `reference_snapshot`. One gap: the deleted-invoice branch in `_take_period_invoice` (billing.py:182-184) has real logic and changes the counts, but nothing tests it. The test_writer's note acknowledges this.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.440625,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.4"
+  },
+  "missing": [],
+  "extra": [
+    "subscriptions/billing.py:182-184: if the conflicting invoice no longer exists at the re-read, `_take_period_invoice` returns ADVANCED with the unchanged `current_period_end`, and the run then bills the same period again. The spec's table doesn't cover this case: taken literally, it would pass `None` to `accepted_period_invoice`. The implementer and refactorer both flagged it as SPEC_IMPACT: clarify, and no test covers it."
+  ],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "If the conflicting invoice is deleted before the re-read, the run counts the period as skipped and then bills it in the same run. The summary then shows that one period both in periods_skipped and in invoices_created/subscriptions_billed. No test covers this branch.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "billing.py:280 `summary.skipped += 1` runs before `resolve_conflict`. billing.py:182-184 `if invoice is None: return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=fresh.current_period_end)` leaves the period unadvanced, so `expected` becomes the same period_start and the next `bill_next_period` bills it, which adds to `invoices_created` at line 241. The spec says 'The period stays counted as skipped once in every case below' but does not list this case. The implementation notes flag it as SPEC_IMPACT: clarify.\nREJECTED: The counting follows the spec. IntegrityError step 2 says to add 1 to `skipped` before `resolve_conflict` is called. The ADVANCED rule says to set `expected` to the outcome's end, count nothing, and continue. The resolve_conflict table has no row for an invoice deleted before the re-read. The implementer and refactorer both recorded this gap as SPEC_IMPACT: clarify, so it is a known, flagged spec question, not a deviation in the diff. The sentence the reviewer quotes ('stays counted as skipped once in every case below') is not in this block's spec. Changing how the skip is counted here would mean departing from spec step 2, which needs a spec decision, not a code fix.",
+      "dimension": "Spec Compliance",
+      "file_path": "subscriptions/billing.py",
+      "line": 182,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unspecified branch, double-counted period, untested",
+      "other_locations": [
+        "subscriptions/billing.py:280"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The counting follows the spec. IntegrityError step 2 says to add 1 to `skipped` before `resolve_conflict` is called. The ADVANCED rule says to set `expected` to the outcome's end, count nothing, and continue. The resolve_conflict table has no row for an invoice deleted before the re-read. The implementer and refactorer both recorded this gap as SPEC_IMPACT: clarify, so it is a known, flagged spec question, not a deviation in the diff. The sentence the reviewer quotes ('stays counted as skipped once in every case below') is not in this block's spec. Changing how the skip is counted here would mean departing from spec step 2, which needs a spec decision, not a code fix."
+    },
+    {
+      "claim": "The `Invoice.objects.filter(...).exists()` re-check inside the `except IntegrityError` handler is not covered by the locked-database handling. If that SELECT raises `OperationalError('database is locked')`, the error escapes `_period_outcome` and ends the run instead of counting a skip.",
+      "severity": "Minor",
+      "confidence": 0.35,
+      "evidence": "billing.py:269-273: `except IntegrityError: if not Invoice.objects.filter(subscription_id=subscription_id, period_start=expected).exists(): raise`. The sibling `except OperationalError` at line 274 cannot catch an exception raised inside another except clause. The spec says a locked database 'anywhere in a period's work' skips the period. A SQLite reader only gets 'database is locked' while a writer holds a PENDING/EXCLUSIVE lock past the busy timeout, so this is unlikely in practice. Possible fix: move the exists() check into the second try block, or wrap it with the same `is_database_locked` handling that counts one skip and returns None.\nREJECTED: The spec says exactly what is wrapped: 'Both `bill_next_period` and `resolve_conflict` are wrapped', and the OperationalError rule applies to those calls. The `exists()` re-check is IntegrityError step 1, which only says to re-raise if no invoice exists. The quote the reviewer relies on ('anywhere in a period's work') is not in the block spec. The failure is also safe. The period's atomic block has already rolled back, so a locked error on this autocommit read only ends the run with no partial state, as Block 6 did. And it can only happen when a writer holds an exclusive lock past the busy timeout during a plain SELECT. This is beyond what the spec asks, not a deviation from it.",
+      "dimension": "Integration Coherence",
+      "file_path": "subscriptions/billing.py",
+      "line": 270,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "error path outside lock handling",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec says exactly what is wrapped: 'Both `bill_next_period` and `resolve_conflict` are wrapped', and the OperationalError rule applies to those calls. The `exists()` re-check is IntegrityError step 1, which only says to re-raise if no invoice exists. The quote the reviewer relies on ('anywhere in a period's work') is not in the block spec. The failure is also safe. The period's atomic block has already rolled back, so a locked error on this autocommit read only ends the run with no partial state, as Block 6 did. And it can only happen when a writer holds an exclusive lock past the busy timeout during a plain SELECT. This is beyond what the spec asks, not a deviation from it."
+    },
+    {
+      "claim": "Skip counting is split across two functions, and a locked database is signalled by a bare `None` return instead of an OutcomeKind. Readers have to look at both `_period_outcome` and `_count` to see how periods_skipped is computed (possible scattered responsibility).",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "billing.py:277 and 280 `summary.skipped += 1` inside `_period_outcome`; billing.py:248 `summary.skipped += 1` inside `_count`; billing.py:278/287 `return None`; billing.py:297 `if outcome is None or not _count(...)`.\nREJECTED: This is a style preference. The spec itself puts skip counting in different places: the OperationalError and IntegrityError handlers in `run`, and SKIPPED_ALREADY_BILLED in Block 6's outcome handling. The diff matches that split. `_period_outcome`'s docstring says that `None` means the database was locked and the period was counted once. `_count` notes that ADVANCED's skip was already counted. Returning `None` is an internal signal and is not part of the `OutcomeKind` interface the spec defines. Adding a new enum member would change a published interface, and the spec doesn't ask for one.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/billing.py",
+      "line": 259,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible scattered counting / sentinel return",
+      "other_locations": [
+        "subscriptions/billing.py:297"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a style preference. The spec itself puts skip counting in different places: the OperationalError and IntegrityError handlers in `run`, and SKIPPED_ALREADY_BILLED in Block 6's outcome handling. The diff matches that split. `_period_outcome`'s docstring says that `None` means the database was locked and the period was counted once. `_count` notes that ADVANCED's skip was already counted. Returning `None` is an internal signal and is not part of the `OutcomeKind` interface the spec defines. Adding a new enum member would change a published interface, and the spec doesn't ask for one."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
