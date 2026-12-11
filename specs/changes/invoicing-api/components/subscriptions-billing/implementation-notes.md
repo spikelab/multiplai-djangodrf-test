@@ -20,3 +20,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   `make_subscription` worked out `current_period_end` even when the caller passed one, so the anchor-day-0 test failed with a `ValueError` from the period function instead of the database's `IntegrityError`. Django's generated `invoicing/0003` also had extra dependencies on `customers` and `tenancy`, which I removed to match the spec.
+
+## Block 3 — Subscription list, retrieve and create with a finalized first invoice (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec only asks for "an error on `customer`/`price`" for another organization's records. The tests assert the exact `Invalid pk "<id>" - object does not exist.` body from the global constraints. The non-member 404 test also fails today, but only because the route is missing; it relies on the existing tenant guard. The `subscription.created` audit test checks only `data["id"]` and `data["status"]`, not the whole serializer output.
