@@ -130,7 +130,8 @@ The packages sit in the repository root because `[tool.uv] package = false` puts
 
 - `tenancy` ← `customers`, `catalog` ← `audit` ← `invoicing` ← `payments` ← `subscriptions` ← `webhooks`.
 - A module may import only modules to its left, plus `tenancy`.
-- One sanctioned exception: `audit.services` imports `webhooks.services` (see D7).
+- Sanctioned exception 1: any app may import `audit.services`, for the `record_event` calls of D7 (`from audit import services as audit_services`).
+- Sanctioned exception 2: `audit.services` imports `webhooks.services` (see D7).
 
 ### D2. Concurrency: take SQLite's write lock first, then re-read (the shared guarded-change rule)
 
@@ -365,7 +366,7 @@ A session cookie or Basic header alone gets 401 because neither authentication c
 | `tests.factories` | `make_user(username=None, password="pw", **kw)`, `make_org(name=None, slug=None, **kw)`, `make_membership(user=None, organization=None, role="member")`, `make_customer(organization=None, **kw)`, `make_product(organization=None, **kw)`, `make_price(product=None, **kw)` (default one-off USD 1000). Each saves and returns one row and builds missing parents. | all tests |
 | `tests.api.client_for` | `(user) -> APIClient`, authenticated with `Authorization: Token <key>` | all tests |
 | `tests.concurrency.run_scenario` | see D10 | all race tests |
-| `tests.sql.block_statements` | `(ctx: CaptureQueriesContext) -> list[str]`; drops `SAVEPOINT`, `RELEASE SAVEPOINT` and `BEGIN` lines, because the pytest-django outer transaction turns service `atomic()` blocks into savepoints | lock-order tests |
+| `tests.sql.block_statements` | `(ctx: CaptureQueriesContext) -> list[str]`; returns the SQL of the statements after the first `SAVEPOINT` or `BEGIN` in `ctx.captured_queries`, up to that savepoint's matching `RELEASE SAVEPOINT` or, after a `BEGIN`, to the end, with every `SAVEPOINT`, `RELEASE SAVEPOINT` and `BEGIN` line inside the slice removed (the pytest-django outer transaction turns service `atomic()` blocks into savepoints; request reads before the service's `atomic()` fall outside the slice) | lock-order tests |
 | `tests.clock.freeze` | `(monkeypatch, at: datetime) -> None`; patches `django.utils.timezone.now` | all |
 
 ### Models
@@ -805,7 +806,7 @@ The `socket.socket.connect` patch test covers "Nothing is sent".
 
 - **SQLite serializes all writers.** Every guarded change takes a database-wide write lock. Throughput is one writer at a time, and a long `run_billing` period can push API writes to the 409 "being changed" responses after the `sqlite3` default busy timeout of 5 seconds. Each billing period is one short transaction, which limits this. It is accepted because R9 fixes SQLite.
 - **No-op UPDATEs have side effects.** `UPDATE t SET id = id` does not change `auto_now` fields, because `QuerySet.update` skips them. It does, however, count as a write for SQLite change counters. No triggers exist, so nothing observes it.
-- **Savepoints in tests.** Lock-order tests run inside pytest-django's outer transaction, so the "first statement" is `SAVEPOINT` followed by the `UPDATE`. `tests.sql.block_statements` filters savepoint statements. A test that forgets the helper will fail misleadingly.
+- **Savepoints in tests.** Lock-order tests run inside pytest-django's outer transaction, so the service's `atomic()` block starts with a `SAVEPOINT`, and the token lookup, membership read and `get_object()` run before it. `tests.sql.block_statements` slices from that first `SAVEPOINT` to its `RELEASE SAVEPOINT` and drops the savepoint lines, so its first statement is the lock `UPDATE`. A test that forgets the helper will fail misleadingly.
 - **Stored money counters can drift** if a future code path writes `Invoice` outside the services. Admin is view-only, and `assert_invoice_consistent` runs in money tests. Code that writes through the shell is not protected.
 - **Case-insensitive email is ASCII-only.** SQLite's `LOWER()` and `LIKE` (used by `iexact`) fold ASCII only. Two emails that differ only in non-ASCII case are treated as distinct by both the check and the constraint. They agree with each other, so there is never a 500.
 - **`audit` → `webhooks` import** breaks the layering in one documented place (D7). The alternative, a registry or signal, hides the fan-out.
