@@ -82,6 +82,19 @@ def _fresh_price(price_id: int, *, organization_id: int) -> Price:
     return price
 
 
+def _checked_create_inputs(
+    customer_id: int, price_id: int, *, organization_id: int
+) -> tuple[Customer, Price]:
+    """Re-read the customer and price and run the create refusals in the spec's table order:
+    both existence checks first, then the archived customer, then the price rules."""
+    customer = _fresh_customer(customer_id, organization_id=organization_id)
+    price = _fresh_price(price_id, organization_id=organization_id)
+    if customer.archived_at is not None:
+        raise ValidationError({"customer": [CUSTOMER_ARCHIVED]})
+    check_subscribable_price(price)
+    return customer, price
+
+
 def create_subscription(
     *, organization: Organization, customer_id: int, price_id: int, actor
 ) -> Subscription:
@@ -96,11 +109,9 @@ def create_subscription(
     with transaction.atomic():
         locking.lock_row(Organization, organization.pk)
         recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.ADMIN)
-        customer = _fresh_customer(customer_id, organization_id=organization.pk)
-        price = _fresh_price(price_id, organization_id=organization.pk)
-        if customer.archived_at is not None:
-            raise ValidationError({"customer": [CUSTOMER_ARCHIVED]})
-        check_subscribable_price(price)
+        customer, price = _checked_create_inputs(
+            customer_id, price_id, organization_id=organization.pk
+        )
 
         start = timezone.now()
         anchor = start.day
