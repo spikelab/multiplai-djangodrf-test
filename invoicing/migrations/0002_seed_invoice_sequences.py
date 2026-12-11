@@ -25,7 +25,7 @@ def seed_sequences(apps, schema_editor):
     )
     InvoiceSequence.objects.using(alias).bulk_create(
         InvoiceSequence(organization_id=pk, last_number=highest.get(pk, 0))
-        for pk in unsequenced.order_by("id").values_list("pk", flat=True)
+        for pk in unsequenced.order_by("pk").values_list("pk", flat=True)
     )
 
 

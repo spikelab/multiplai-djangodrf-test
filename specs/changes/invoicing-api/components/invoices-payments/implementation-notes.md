@@ -110,3 +110,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   django-filter's `DateFromToRangeFilter` adds a single form field, `issued_at`, not two. The parameter names `issued_at_after` and `issued_at_before` come from that field's widget, so the wiring test's check on form field names failed against the filter the plan specifies.
+
+## Block 10 — InvoiceSequence seeding data migration (refactorer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The interface says `RunPython(forward, reverse)`, but the functions are named `seed_sequences` / `remove_sequences`, like the existing tenancy data migration (`fill_slugs` / `clear_slugs`). No test or module depends on the names.
