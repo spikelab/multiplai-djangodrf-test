@@ -4,24 +4,32 @@ Each service takes SQLite's write lock first, then re-checks the caller and re-r
 checks, all inside one transaction (see `tenancy.locking`).
 """
 
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
+from audit import services as audit_services
 from catalog.models import Price
 from customers.models import Customer
 from invoicing.builders import build_invoice, build_line, recalculate_totals
+from invoicing.exceptions import InvoiceStateConflict
 from invoicing.messages import (
     CUSTOMER_ARCHIVED,
     DRAFT_ONLY,
     INVALID_PK,
+    NO_LINES,
     PRICE_CURRENCY_MISMATCH,
     PRICE_INACTIVE,
+    TRANSITION_REFUSED,
 )
-from invoicing.models import Invoice, InvoiceStatus, LineItem
+from invoicing.models import Invoice, InvoiceSequence, InvoiceStatus, LineItem
+from invoicing.serializers import InvoiceReadSerializer
 from tenancy import hooks, locking
-from tenancy.exceptions import Conflict
+from tenancy.exceptions import BadRequest, Conflict
 from tenancy.guard import recheck_caller
 from tenancy.models import Organization
 from tenancy.roles import Role
@@ -243,3 +251,96 @@ def delete_line(*, line: LineItem, actor) -> None:
         invoice, fresh_line = _lock_draft_line(line, organization_id=organization_id, actor=actor)
         fresh_line.delete()
         recalculate_totals(invoice)
+
+
+def settle_if_due(invoice: Invoice, *, actor) -> Invoice:
+    """Mark a cleared open or uncollectible invoice paid; otherwise change nothing.
+
+    The one place an invoice becomes paid. Call inside the caller's transaction, on its fresh
+    read of the invoice.
+    """
+    settleable = invoice.status in (InvoiceStatus.OPEN, InvoiceStatus.UNCOLLECTIBLE)
+    if invoice.amount_due != 0 or not settleable:
+        return invoice
+    prior_status = invoice.status
+    invoice.status = InvoiceStatus.PAID
+    invoice.save(update_fields=["status", "updated_at"])
+    audit_services.record_event(
+        invoice.organization,
+        actor,
+        "invoice.paid",
+        invoice,
+        prior_status,
+        InvoiceStatus.PAID,
+        InvoiceReadSerializer(invoice).data,
+    )
+    return invoice
+
+
+def bump_sequence(organization_id: int) -> int:
+    """Add 1 to the organization's sequence row and return the new `last_number`."""
+    sequence = InvoiceSequence.objects.filter(organization_id=organization_id)
+    sequence.update(last_number=F("last_number") + 1)
+    return sequence.values_list("last_number", flat=True).get()
+
+
+def _ensure_sequence(organization_id: int) -> None:
+    """Create the organization's sequence row when missing, continuing from the highest number
+    its invoices already use, so no number is issued twice."""
+    if InvoiceSequence.objects.select_for_update().filter(organization_id=organization_id).first():
+        return
+    used = Invoice.objects.filter(
+        organization_id=organization_id, number__isnull=False
+    ).values_list("number", flat=True)
+    InvoiceSequence.objects.create(
+        organization_id=organization_id,
+        last_number=max((int(number[4:]) for number in used), default=0),
+    )
+
+
+def finalize_invoice(
+    invoice: Invoice,
+    *,
+    actor,
+    issued_at: datetime | None = None,
+    require_role: str | None = None,
+) -> Invoice:
+    """Number, date and open a draft, paying it at once when nothing is due.
+
+    Only `invoice.pk` is trusted; every check runs on the fresh read. The caller is re-checked
+    only when `require_role` is given. A locked database surfaces as the raw `OperationalError`.
+    """
+    hooks.before_transaction("invoicing.finalize_invoice", invoice_id=invoice.pk)
+    with transaction.atomic():
+        fresh = lock_invoice(
+            invoice.pk,
+            not_found=NotFound(),
+            actor=actor,
+            organization_id=invoice.organization_id,
+            min_role=require_role,
+        )
+        if fresh.status != InvoiceStatus.DRAFT:
+            raise InvoiceStateConflict(
+                TRANSITION_REFUSED.format(action="finalize", status=fresh.status)
+            )
+        if not fresh.lines.exists():
+            raise BadRequest(NO_LINES)
+        _ensure_sequence(fresh.organization_id)
+        number = bump_sequence(fresh.organization_id)
+        organization = Organization.objects.get(pk=fresh.organization_id)
+        fresh.organization = organization
+        fresh.number = f"INV-{number:06d}"
+        fresh.issued_at = issued_at or timezone.now()
+        fresh.due_at = fresh.issued_at + timedelta(days=organization.payment_terms_days)
+        fresh.status = InvoiceStatus.OPEN
+        fresh.save(update_fields=["number", "issued_at", "due_at", "status", "updated_at"])
+        audit_services.record_event(
+            organization,
+            actor,
+            "invoice.finalized",
+            fresh,
+            InvoiceStatus.DRAFT,
+            InvoiceStatus.OPEN,
+            InvoiceReadSerializer(fresh).data,
+        )
+        return settle_if_due(fresh, actor=actor)

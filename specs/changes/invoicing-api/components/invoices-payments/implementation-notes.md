@@ -35,3 +35,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The migration test allows `0002_seed_invoice_sequences` and `0003_invoice_subscription` alongside `0001_initial`, so Blocks 10 and subscriptions-billing will not break it. The sequence-row-rebuilt test reaches `INV-000003` with three real finalizes rather than setting the number directly. The "changed terms" test changes the terms through the owner's `PATCH /api/orgs/acme/`.
+
+## Block 3 — Finalize: numbering, dates, zero-total settlement and audit (implementer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The finalize service sets the invoice's `organization` to the fresh `Organization` read, so the audit call and `settle_if_due` use current data without another query. `InvoiceSequence` is not registered in Django admin yet. The admin block covers that, and the smoke system check still passes without it.

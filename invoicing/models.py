@@ -82,3 +82,15 @@ class LineItem(models.Model):
 
     def __str__(self) -> str:
         return self.description
+
+
+class InvoiceSequence(models.Model):
+    """The numeric part of the last invoice number issued in the organization; never lowered."""
+
+    organization = models.OneToOneField(
+        "tenancy.Organization", on_delete=models.PROTECT, related_name="invoice_sequence"
+    )
+    last_number = models.PositiveIntegerField(default=0)
+
+    def __str__(self) -> str:
+        return f"Invoice sequence of organization {self.organization_id}: {self.last_number}"

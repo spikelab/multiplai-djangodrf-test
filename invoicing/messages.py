@@ -8,3 +8,5 @@ INVOICE_LOCKED = "The invoice is being changed by another request. Try again."
 INVALID_PK = 'Invalid pk "{pk}" - object does not exist.'
 PRICE_INACTIVE = "Price is not active."
 PRICE_CURRENCY_MISMATCH = "Price currency must match the invoice currency ({currency})."
+TRANSITION_REFUSED = "Cannot {action} an invoice with status '{status}'."
+NO_LINES = "Cannot finalize an invoice with no lines."

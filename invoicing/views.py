@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from rest_framework import mixins, serializers, status
+from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from invoicing import services
@@ -59,14 +60,19 @@ class InvoiceViewSet(
     TenantGenericViewSet,
 ):
     """Invoices of the organization: every member reads; members and above create drafts and
-    edit or delete them."""
+    edit or delete them; admins and above finalize."""
 
     read_serializer_class = InvoiceReadSerializer
     write_serializer_classes = {
         "create": InvoiceCreateSerializer,
         "partial_update": InvoiceUpdateSerializer,
     }
-    min_roles = {"create": Role.MEMBER, "partial_update": Role.MEMBER, "destroy": Role.MEMBER}
+    min_roles = {
+        "create": Role.MEMBER,
+        "partial_update": Role.MEMBER,
+        "destroy": Role.MEMBER,
+        "finalize": Role.ADMIN,
+    }
 
     def get_queryset(self):
         return (
@@ -97,6 +103,15 @@ class InvoiceViewSet(
     def perform_destroy(self, instance) -> None:
         with locking.api_lock_conflict(INVOICE_LOCKED):
             services.delete_draft(invoice=instance, actor=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def finalize(self, request, *args, **kwargs):
+        invoice = self.get_object()
+        with locking.api_lock_conflict(INVOICE_LOCKED):
+            invoice = services.finalize_invoice(
+                invoice, actor=request.user, require_role=Role.ADMIN
+            )
+        return Response(self._read(invoice))
 
 
 class LineItemViewSet(
