@@ -89,19 +89,27 @@ def test_database_path_follows_django_db_path(tmp_path):
     assert result.stdout.strip() == db_path
 
 
-def test_installed_apps_are_complete_for_the_tenant_foundation():
-    assert list(settings.INSTALLED_APPS) == [
-        "django.contrib.admin",
-        "django.contrib.auth",
-        "django.contrib.contenttypes",
-        "django.contrib.sessions",
-        "django.contrib.messages",
-        "django.contrib.staticfiles",
-        "rest_framework",
-        "django_filters",
-        "rest_framework.authtoken",
-        "tenancy",
-        "customers",
-        "catalog",
-        "audit",
-    ]
+TENANT_FOUNDATION_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "rest_framework",
+    "django_filters",
+    "rest_framework.authtoken",
+    "tenancy",
+    "customers",
+    "catalog",
+    "audit",
+]
+
+
+def test_installed_apps_include_the_tenant_foundation_in_order():
+    # Later components append their own apps (plan R1), so this checks only
+    # that every tenant-foundation app is installed, in this order.
+    apps = list(settings.INSTALLED_APPS)
+    missing = [app for app in TENANT_FOUNDATION_APPS if app not in apps]
+    assert missing == []
+    assert [app for app in apps if app in TENANT_FOUNDATION_APPS] == TENANT_FOUNDATION_APPS
