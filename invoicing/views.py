@@ -60,7 +60,7 @@ class InvoiceViewSet(
     TenantGenericViewSet,
 ):
     """Invoices of the organization: every member reads; members and above create drafts and
-    edit or delete them; admins and above finalize."""
+    edit or delete them; admins and above finalize, void and mark uncollectible."""
 
     read_serializer_class = InvoiceReadSerializer
     write_serializer_classes = {
@@ -72,6 +72,8 @@ class InvoiceViewSet(
         "partial_update": Role.MEMBER,
         "destroy": Role.MEMBER,
         "finalize": Role.ADMIN,
+        "void": Role.ADMIN,
+        "mark_uncollectible": Role.ADMIN,
     }
 
     def get_queryset(self):
@@ -111,6 +113,20 @@ class InvoiceViewSet(
             invoice = services.finalize_invoice(
                 invoice, actor=request.user, require_role=Role.ADMIN
             )
+        return Response(self._read(invoice))
+
+    @action(detail=True, methods=["post"])
+    def void(self, request, *args, **kwargs):
+        invoice = self.get_object()
+        with locking.api_lock_conflict(INVOICE_LOCKED):
+            invoice = services.void_invoice(invoice=invoice, actor=request.user)
+        return Response(self._read(invoice))
+
+    @action(detail=True, methods=["post"], url_path="mark-uncollectible")
+    def mark_uncollectible(self, request, *args, **kwargs):
+        invoice = self.get_object()
+        with locking.api_lock_conflict(INVOICE_LOCKED):
+            invoice = services.mark_uncollectible(invoice=invoice, actor=request.user)
         return Response(self._read(invoice))
 
 

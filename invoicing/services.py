@@ -354,3 +354,59 @@ def finalize_invoice(
             fresh, actor, "invoice.finalized", InvoiceStatus.DRAFT, InvoiceStatus.OPEN
         )
         return settle_if_due(fresh, actor=actor)
+
+
+def _change_status(
+    invoice: Invoice,
+    *,
+    actor,
+    action: str,
+    allowed_from: tuple[InvoiceStatus, ...],
+    to_status: InvoiceStatus,
+    event: str,
+) -> Invoice:
+    """Move an invoice to `to_status` as an admin, refused unless its fresh status is in
+    `allowed_from`. Payments and credit notes stay as recorded."""
+    with transaction.atomic():
+        fresh = lock_invoice(
+            invoice.pk,
+            not_found=NotFound(),
+            actor=actor,
+            organization_id=invoice.organization_id,
+            min_role=Role.ADMIN,
+        )
+        if fresh.status not in allowed_from:
+            raise InvoiceStateConflict(
+                TRANSITION_REFUSED.format(action=action, status=fresh.status)
+            )
+        prior_status = fresh.status
+        fresh.status = to_status
+        fresh.save(update_fields=["status", "updated_at"])
+        _record_invoice_event(fresh, actor, event, prior_status, to_status)
+        return fresh
+
+
+def void_invoice(*, invoice: Invoice, actor) -> Invoice:
+    """Void an open or uncollectible invoice; its number is never issued again."""
+    hooks.before_transaction("invoicing.void_invoice", invoice_id=invoice.pk)
+    return _change_status(
+        invoice,
+        actor=actor,
+        action="void",
+        allowed_from=(InvoiceStatus.OPEN, InvoiceStatus.UNCOLLECTIBLE),
+        to_status=InvoiceStatus.VOID,
+        event="invoice.voided",
+    )
+
+
+def mark_uncollectible(*, invoice: Invoice, actor) -> Invoice:
+    """Write off an open invoice; a later payment can still settle it."""
+    hooks.before_transaction("invoicing.mark_uncollectible", invoice_id=invoice.pk)
+    return _change_status(
+        invoice,
+        actor=actor,
+        action="mark uncollectible",
+        allowed_from=(InvoiceStatus.OPEN,),
+        to_status=InvoiceStatus.UNCOLLECTIBLE,
+        event="invoice.marked_uncollectible",
+    )
