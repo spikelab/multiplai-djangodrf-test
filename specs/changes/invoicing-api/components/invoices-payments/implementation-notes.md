@@ -30,3 +30,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The new mixin has to come first in the bases, ahead of DRF's `CreateModelMixin` and the project's `PatchUpdateMixin`, because both define `create`/`partial_update`. The spec's base list for `LineItemViewSet` stays intact after it.
+
+## Block 3 — Finalize: numbering, dates, zero-total settlement and audit (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The migration test allows `0002_seed_invoice_sequences` and `0003_invoice_subscription` alongside `0001_initial`, so Blocks 10 and subscriptions-billing will not break it. The sequence-row-rebuilt test reaches `INV-000003` with three real finalizes rather than setting the number directly. The "changed terms" test changes the terms through the owner's `PATCH /api/orgs/acme/`.

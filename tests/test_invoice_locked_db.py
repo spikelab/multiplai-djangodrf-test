@@ -69,6 +69,11 @@ def _line_delete(org):
     return "delete", f"/api/orgs/{org.slug}/invoice-lines/{line.pk}/", None
 
 
+def _finalize(org):
+    draft = _draft_with_line(org)
+    return "post", f"/api/orgs/{org.slug}/invoices/{draft.pk}/finalize/", None
+
+
 # (builder, minimum role): builder(org) -> (method, url, payload)
 CASES = [
     pytest.param(_invoice_create, "member", id="invoice-create"),
@@ -77,6 +82,7 @@ CASES = [
     pytest.param(_line_create, "member", id="line-create"),
     pytest.param(_line_edit, "member", id="line-edit"),
     pytest.param(_line_delete, "member", id="line-delete"),
+    pytest.param(_finalize, "admin", id="finalize"),
 ]
 
 
