@@ -153,6 +153,16 @@ def create_subscription(
         return subscription
 
 
+def _lock_subscription(subscription: Subscription, *, actor, require_role: str | None) -> None:
+    """Take the write lock on the subscription's row, then re-check the caller against a fresh
+    membership read. Uses only the instance's pk and organization; `None` skips the re-check."""
+    locking.lock_row(Subscription, subscription.pk)
+    if require_role is not None:
+        recheck_caller(
+            organization_id=subscription.organization_id, user=actor, min_role=require_role
+        )
+
+
 def _billing_cycle(price: Price) -> tuple[str, str | None, int | None]:
     """What a price change must keep: the currency and the period length."""
     return (price.currency, price.interval, price.interval_count)
@@ -163,10 +173,7 @@ def change_price(*, subscription: Subscription, price_id: int | None, actor) -> 
     or the current price is a no-op. The subscription's row is the write lock."""
     hooks.before_transaction("subscriptions.change_price", subscription_id=subscription.pk)
     with transaction.atomic():
-        locking.lock_row(Subscription, subscription.pk)
-        recheck_caller(
-            organization_id=subscription.organization_id, user=actor, min_role=Role.ADMIN
-        )
+        _lock_subscription(subscription, actor=actor, require_role=Role.ADMIN)
         fresh = Subscription.objects.select_related("price").get(pk=subscription.pk)
         if price_id is None:
             return fresh
@@ -197,18 +204,14 @@ def change_price(*, subscription: Subscription, price_id: int | None, actor) -> 
 
 
 def cancel_subscription(
-    *, subscription: Subscription, at_period_end: bool, actor, require_role: str | None = "admin"
+    *, subscription: Subscription, at_period_end: bool, actor, require_role: str | None = Role.ADMIN
 ) -> Subscription:
     """Schedule the cancel for the period end, or cancel at once. Reads only the instance's pk
     and organization, so a stale instance is safe; never writes the period fields or invoices.
     With `require_role=None` the caller is not re-checked."""
     hooks.before_transaction("subscriptions.cancel_subscription", subscription_id=subscription.pk)
     with transaction.atomic():
-        locking.lock_row(Subscription, subscription.pk)
-        if require_role is not None:
-            recheck_caller(
-                organization_id=subscription.organization_id, user=actor, min_role=require_role
-            )
+        _lock_subscription(subscription, actor=actor, require_role=require_role)
         fresh = Subscription.objects.select_related("organization").get(pk=subscription.pk)
         if fresh.status == SubscriptionStatus.CANCELED:
             raise Conflict(ALREADY_CANCELED)

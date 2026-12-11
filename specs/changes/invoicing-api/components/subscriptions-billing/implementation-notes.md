@@ -40,3 +40,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The block lists `CancelSerializer` under `subscriptions/views.py`. I put it in `subscriptions/serializers.py`, where the project keeps its other subscription serializers, and the view uses it through `write_serializer_classes`. A POST with no body still gets the `default=True` (no false value from form-style input).
+
+## Block 5 — Cancel a subscription immediately or at period end (refactorer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec puts `CancelSerializer` in `subscriptions/views.py`, but the implementation has it in `subscriptions/serializers.py` next to the other subscription serializers, and the view imports it from there. I left it there because that matches the project's layout and works the same way.
