@@ -85,3 +85,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The design's component section says `object_id → NumberFilter`, but the block's build list overrides that with `CharFilter(method=...)`. My tests follow the block. They also pin two edge cases the specs don't name: 2**63 (`9223372036854775808`) and `1e3` must give an empty page, which matches the block's regex-plus-range check, and 2**63 - 1 must still filter.
+
+## Block 9 — Admins read the audit log (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The design's component section says `object_id → NumberFilter`, but the block's build list says `CharFilter(method=...)`. I followed the block, because a `NumberFilter` would answer 400 for a non-numeric value, which the spec forbids.
