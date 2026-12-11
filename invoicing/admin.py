@@ -92,6 +92,10 @@ class InvoiceAdmin(ViewOnlyAdmin):
             return self._delete_locked_response(request)
 
         self.message_user(request, f"The {opts.verbose_name} “{obj}” was deleted successfully.")
+        return self._changelist_redirect()
+
+    def _changelist_redirect(self):
+        opts = self.opts
         return HttpResponseRedirect(
             reverse(
                 f"admin:{opts.app_label}_{opts.model_name}_changelist",

@@ -95,3 +95,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   Django's normal post-delete redirect goes to the admin index when change permission is false, so the draft delete builds its own redirect to `admin:invoicing_invoice_changelist`. The delete reuses `invoicing.services.lock_invoice` with a private "invoice gone" exception rather than calling `lock_row` and re-reading by hand.
+
+## Block 8 — Django admin: view-only invoicing records and the guarded draft delete (refactorer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The draft delete locks and re-reads the invoice through `invoicing.services.lock_invoice` rather than calling `locking.lock_row(Invoice, pk)` directly as step 3 of the block text says. The behaviour and SQL order are the same, and it matches the design's single-lock-path rule.
