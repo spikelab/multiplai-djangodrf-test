@@ -115,3 +115,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   A 4-letter currency such as `USDX` on the Price add page is refused by the model's `max_length=3` with Django's "Ensure this value has at most 3 characters (it has 4)." before `clean_currency` runs. The spec requires the API message "Currency must be a 3-letter code.", so the form's currency field must not apply its own max-length check first. The block's build list doesn't mention this. The fresh-clone and "git diff main" criteria are left to the reviewer and the existing test_migrations.py and test_smoke.py; no new test covers them.
+
+## Block 11 — Operators view customers, catalogue and audit rows in Django admin; prices stay immutable (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The model's `max_length=3` on `currency` runs before `clean_currency`, so the add form's `currency` field has no length limit and the shared check produces the API's message. The build list doesn't mention this. The spec doesn't say what message a blank currency on the add page should get; Django's "This field is required." is kept.
