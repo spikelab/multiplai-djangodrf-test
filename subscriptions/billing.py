@@ -1,0 +1,194 @@
+"""`run_billing`: renew due subscriptions one guarded period at a time.
+
+Each period runs in its own transaction, which takes the subscription's write lock and then
+decides everything from a fresh read, so a run that waited for the lock acts on the state the
+other writer committed. An error rolls back only the current period and ends the run.
+"""
+
+import enum
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from django.db import transaction
+
+from audit import services as audit_services
+from invoicing import services as invoicing_services
+from subscriptions import messages, services
+from subscriptions.models import Subscription, SubscriptionStatus
+from subscriptions.periods import MONTHS_PER_INTERVAL, period_end
+from subscriptions.serializers import SubscriptionSerializer
+from tenancy import hooks, locking
+
+
+class OutcomeKind(enum.Enum):
+    BILLED = "billed"
+    CANCELED = "canceled"
+    SKIPPED_ALREADY_BILLED = "skipped_already_billed"
+    NOT_ACTIVE = "not_active"
+    NOT_DUE = "not_due"
+    REFUSED = "refused"
+
+
+@dataclass(frozen=True)
+class PeriodOutcome:
+    kind: OutcomeKind
+    current_period_end: datetime | None = None
+    reason: str | None = None
+
+
+@dataclass
+class Summary:
+    billed_ids: set[int] = field(default_factory=set)
+    invoices_created: int = 0
+    canceled: int = 0
+    skipped: int = 0
+
+    def line(self) -> str:
+        return (
+            f"run_billing: subscriptions_billed={len(self.billed_ids)} "
+            f"invoices_created={self.invoices_created} "
+            f"subscriptions_canceled={self.canceled} periods_skipped={self.skipped}"
+        )
+
+
+def _end_of_period_from(subscription: Subscription, start: datetime) -> datetime:
+    price = subscription.price
+    return period_end(
+        start,
+        interval=price.interval,
+        interval_count=price.interval_count,
+        anchor_day=subscription.billing_anchor_day,
+    )
+
+
+def refusal_reason(subscription: Subscription) -> str | None:
+    """Why the subscription's rows cannot be billed, or `None`; the first failing check wins.
+
+    Only code that writes the rows directly (such as the shell) can make one of these fail.
+    """
+    price = subscription.price
+    if (
+        price.type != "recurring"
+        or price.interval not in MONTHS_PER_INTERVAL
+        or (price.interval_count or 0) < 1
+    ):
+        return messages.REASON_BAD_INTERVAL.format(price_id=price.pk)
+    organization_id = subscription.organization_id
+    if (
+        price.organization_id != organization_id
+        or subscription.customer.organization_id != organization_id
+    ):
+        return messages.REASON_OTHER_ORG
+    if not 1 <= subscription.billing_anchor_day <= 31:
+        return messages.REASON_ANCHOR_RANGE.format(day=subscription.billing_anchor_day)
+    end = subscription.current_period_end
+    if end != _end_of_period_from(subscription, subscription.current_period_start):
+        return messages.REASON_PERIOD_MISMATCH.format(end=end.isoformat())
+    return None
+
+
+def _record(subscription: Subscription, action: str, from_state: str, to_state: str) -> None:
+    audit_services.record_event(
+        subscription.organization,
+        None,
+        action,
+        subscription,
+        from_state,
+        to_state,
+        SubscriptionSerializer(subscription).data,
+    )
+
+
+def _cancel_at_period_end(fresh: Subscription) -> PeriodOutcome:
+    fresh.status = SubscriptionStatus.CANCELED
+    services.save_fields(fresh, ["status"])
+    _record(fresh, "subscription.canceled", SubscriptionStatus.ACTIVE, SubscriptionStatus.CANCELED)
+    return PeriodOutcome(OutcomeKind.CANCELED)
+
+
+def _bill_period(fresh: Subscription) -> PeriodOutcome:
+    """Invoice the period starting at the current period's end, then advance to it."""
+    old_start = fresh.current_period_start
+    start = fresh.current_period_end
+    end = _end_of_period_from(fresh, start)
+    invoice = services.build_period_invoice(
+        subscription=fresh, price=fresh.price, period_start=start, period_end=end
+    )
+    invoicing_services.finalize_invoice(invoice, actor=None, issued_at=start)
+    fresh.current_period_start, fresh.current_period_end = start, end
+    services.save_fields(fresh, ["current_period_start", "current_period_end"])
+    _record(fresh, "subscription.renewed", old_start.isoformat(), start.isoformat())
+    return PeriodOutcome(OutcomeKind.BILLED, current_period_end=end)
+
+
+def bill_next_period(
+    *, subscription_id: int, now: datetime, expected_start: datetime
+) -> PeriodOutcome:
+    """Bill or cancel the period starting at `expected_start`, in one transaction.
+
+    `select_for_update` is not used: it takes no lock on SQLite, the `UPDATE` does.
+    """
+    with transaction.atomic():
+        locking.lock_row(Subscription, subscription_id)
+        fresh = Subscription.objects.select_related(
+            "organization", "customer", "price__product"
+        ).get(pk=subscription_id)
+        if fresh.status != SubscriptionStatus.ACTIVE:
+            return PeriodOutcome(OutcomeKind.NOT_ACTIVE)
+        if fresh.current_period_start >= expected_start:
+            return PeriodOutcome(
+                OutcomeKind.SKIPPED_ALREADY_BILLED, current_period_end=fresh.current_period_end
+            )
+        if fresh.current_period_end > now:
+            return PeriodOutcome(OutcomeKind.NOT_DUE)
+        # No period is billed on a cancel, so the refusal checks do not apply to it.
+        if fresh.cancel_at_period_end:
+            return _cancel_at_period_end(fresh)
+        reason = refusal_reason(fresh)
+        if reason is not None:
+            return PeriodOutcome(OutcomeKind.REFUSED, reason=reason)
+        return _bill_period(fresh)
+
+
+def _count(summary: Summary, subscription_id: int, outcome: PeriodOutcome, stderr) -> bool:
+    """Add the outcome to the summary; returns whether the subscription has more to bill."""
+    match outcome.kind:
+        case OutcomeKind.BILLED:
+            summary.invoices_created += 1
+            summary.billed_ids.add(subscription_id)
+            return True
+        case OutcomeKind.SKIPPED_ALREADY_BILLED:
+            summary.skipped += 1
+            return True
+        case OutcomeKind.CANCELED:
+            summary.canceled += 1
+        case OutcomeKind.REFUSED:
+            stderr.write(
+                messages.NOT_BILLED.format(id=subscription_id, reason=outcome.reason) + "\n"
+            )
+    return False
+
+
+def _bill_subscription(summary: Summary, subscription_id: int, expected: datetime, *, now, stderr):
+    """Bill the subscription's due periods one transaction at a time until it stops."""
+    while True:
+        hooks.before_transaction("subscriptions.billing_period", subscription_id=subscription_id)
+        outcome = bill_next_period(
+            subscription_id=subscription_id, now=now, expected_start=expected
+        )
+        if not _count(summary, subscription_id, outcome, stderr):
+            return
+        expected = outcome.current_period_end
+
+
+def run(*, now: datetime, stdout, stderr) -> Summary:
+    """Bill every subscription that is due at `now`, catching up missed periods."""
+    summary = Summary()
+    due = list(
+        Subscription.objects.filter(status=SubscriptionStatus.ACTIVE, current_period_end__lte=now)
+        .order_by("id")
+        .values_list("id", "current_period_end")
+    )
+    for subscription_id, current_period_end in due:
+        _bill_subscription(summary, subscription_id, current_period_end, now=now, stderr=stderr)
+    return summary

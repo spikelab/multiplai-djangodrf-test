@@ -13,3 +13,10 @@ PRICE_MISMATCH = (
 )
 ALREADY_CANCELED = "Subscription is already canceled."
 ALREADY_SCHEDULED = "Subscription is already scheduled to cancel at period end."
+
+# Operator-facing lines of `run_billing`.
+NOT_BILLED = "run_billing: subscription {id} not billed: {reason}"
+REASON_BAD_INTERVAL = "price {price_id} is not a recurring price with a valid interval"
+REASON_OTHER_ORG = "price or customer belongs to another organization"
+REASON_ANCHOR_RANGE = "billing_anchor_day {day} is out of range"
+REASON_PERIOD_MISMATCH = "current_period_end {end} does not match the period rules"
