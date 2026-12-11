@@ -25,3 +25,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec only asks for "an error on `customer`/`price`" for another organization's records. The tests assert the exact `Invalid pk "<id>" - object does not exist.` body from the global constraints. The non-member 404 test also fails today, but only because the route is missing; it relies on the existing tenant guard. The `subscription.created` audit test checks only `data["id"]` and `data["status"]`, not the whole serializer output.
+
+## Block 4 — Change a subscription's price with PATCH (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  (no detail given)
