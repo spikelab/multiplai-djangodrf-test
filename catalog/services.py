@@ -15,6 +15,8 @@ from tenancy.roles import Role
 
 PRICE_IMMUTABLE = "A price cannot be changed after creation; only active can be set to false."
 PRICE_FIELDS = ("currency", "unit_amount", "type", "interval", "interval_count", "active")
+# Fields a price PATCH compares with the fresh read, parsed by the create serializer's fields.
+PRICE_COMPARED_FIELDS = ("currency", "unit_amount", "type", "interval", "interval_count")
 
 PRODUCT_FIELDS = ("name", "active")
 
@@ -45,7 +47,7 @@ def update_product(*, product: Product, actor, data: dict) -> Product:
     with transaction.atomic():
         locking.lock_row(Product, product.pk)
         recheck_caller(organization_id=organization_id, user=actor, min_role=Role.ADMIN)
-        fresh = _reread(pk=product.pk, organization_id=organization_id)
+        fresh = _reread(Product, pk=product.pk, organization_id=organization_id)
         was_active = fresh.active
         changed = [f for f in PRODUCT_FIELDS if f in data and data[f] != getattr(fresh, f)]
         for field in changed:
@@ -57,10 +59,10 @@ def update_product(*, product: Product, actor, data: dict) -> Product:
     return fresh
 
 
-def _reread(*, pk: int, organization_id: int) -> Product:
-    """The product's fresh read under the write lock, or `NotFound` if it no longer exists."""
+def _reread(model: type[Product] | type[Price], *, pk: int, organization_id: int):
+    """The row's fresh read under the write lock, or `NotFound` if it no longer exists."""
     fresh = (
-        Product.objects.select_related("organization")
+        model.objects.select_related("organization")
         .select_for_update()
         .filter(pk=pk, organization_id=organization_id)
         .first()
@@ -110,14 +112,7 @@ def update_price(*, price: Price, actor, raw_data) -> Price:
     with transaction.atomic():
         locking.lock_row(Price, price.pk)
         recheck_caller(organization_id=organization_id, user=actor, min_role=Role.ADMIN)
-        fresh = (
-            Price.objects.select_related("organization")
-            .select_for_update()
-            .filter(pk=price.pk, organization_id=organization_id)
-            .first()
-        )
-        if fresh is None:
-            raise NotFound()
+        fresh = _reread(Price, pk=price.pk, organization_id=organization_id)
         fields = PriceSerializer().fields
         active = _parse_active(fields["active"], raw_data)
         if _changes_other_field(fields, raw_data, fresh) or (active and not fresh.active):
@@ -148,15 +143,10 @@ def _parse_active(field, raw_data) -> bool | None:
 
 
 def _changes_other_field(fields, raw_data, fresh: Price) -> bool:
-    # (parser, stored attribute) per comparable key; `product` is compared by id, never looked up.
-    comparisons = {
-        "currency": (fields["currency"], "currency"),
-        "unit_amount": (fields["unit_amount"], "unit_amount"),
-        "type": (fields["type"], "type"),
-        "interval": (fields["interval"], "interval"),
-        "interval_count": (fields["interval_count"], "interval_count"),
-        "product": (serializers.IntegerField(), "product_id"),
-    }
+    """Whether a sent field other than `active` differs from the fresh read once parsed."""
+    # `product` is compared by id with a plain integer parse, never looked up.
+    comparisons = {key: (fields[key], key) for key in PRICE_COMPARED_FIELDS}
+    comparisons["product"] = (serializers.IntegerField(), "product_id")
     return any(
         not _parses_equal(parser, raw_data[key], getattr(fresh, attname))
         for key, (parser, attname) in comparisons.items()
