@@ -268,6 +268,12 @@ def _record_invoice_event(
     )
 
 
+def _require_status(invoice: Invoice, *, action: str, allowed: tuple[InvoiceStatus, ...]) -> None:
+    """Refuse `action` with a 409 unless the invoice's fresh status is in `allowed`."""
+    if invoice.status not in allowed:
+        raise InvoiceStateConflict(TRANSITION_REFUSED.format(action=action, status=invoice.status))
+
+
 def settle_if_due(invoice: Invoice, *, actor) -> Invoice:
     """Mark a cleared open or uncollectible invoice paid; otherwise change nothing.
 
@@ -343,10 +349,7 @@ def finalize_invoice(
             organization_id=invoice.organization_id,
             min_role=require_role,
         )
-        if fresh.status != InvoiceStatus.DRAFT:
-            raise InvoiceStateConflict(
-                TRANSITION_REFUSED.format(action="finalize", status=fresh.status)
-            )
+        _require_status(fresh, action="finalize", allowed=(InvoiceStatus.DRAFT,))
         if not fresh.lines.exists():
             raise BadRequest(NO_LINES)
         _issue(fresh, issued_at=issued_at)
@@ -375,10 +378,7 @@ def _change_status(
             organization_id=invoice.organization_id,
             min_role=Role.ADMIN,
         )
-        if fresh.status not in allowed_from:
-            raise InvoiceStateConflict(
-                TRANSITION_REFUSED.format(action=action, status=fresh.status)
-            )
+        _require_status(fresh, action=action, allowed=allowed_from)
         prior_status = fresh.status
         fresh.status = to_status
         fresh.save(update_fields=["status", "updated_at"])

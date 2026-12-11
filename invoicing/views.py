@@ -106,28 +106,32 @@ class InvoiceViewSet(
         with locking.api_lock_conflict(INVOICE_LOCKED):
             services.delete_draft(invoice=instance, actor=self.request.user)
 
-    @action(detail=True, methods=["post"])
-    def finalize(self, request, *args, **kwargs):
+    def _transition(self, change) -> Response:
+        """Apply `change` (a service call) to the URL's invoice and answer with its read form."""
         invoice = self.get_object()
         with locking.api_lock_conflict(INVOICE_LOCKED):
-            invoice = services.finalize_invoice(
+            invoice = change(invoice)
+        return Response(self._read(invoice))
+
+    @action(detail=True, methods=["post"])
+    def finalize(self, request, *args, **kwargs):
+        return self._transition(
+            lambda invoice: services.finalize_invoice(
                 invoice, actor=request.user, require_role=Role.ADMIN
             )
-        return Response(self._read(invoice))
+        )
 
     @action(detail=True, methods=["post"])
     def void(self, request, *args, **kwargs):
-        invoice = self.get_object()
-        with locking.api_lock_conflict(INVOICE_LOCKED):
-            invoice = services.void_invoice(invoice=invoice, actor=request.user)
-        return Response(self._read(invoice))
+        return self._transition(
+            lambda invoice: services.void_invoice(invoice=invoice, actor=request.user)
+        )
 
     @action(detail=True, methods=["post"], url_path="mark-uncollectible")
     def mark_uncollectible(self, request, *args, **kwargs):
-        invoice = self.get_object()
-        with locking.api_lock_conflict(INVOICE_LOCKED):
-            invoice = services.mark_uncollectible(invoice=invoice, actor=request.user)
-        return Response(self._read(invoice))
+        return self._transition(
+            lambda invoice: services.mark_uncollectible(invoice=invoice, actor=request.user)
+        )
 
 
 class LineItemViewSet(
