@@ -85,6 +85,8 @@ A member SHALL be able to do the following:
 - create, edit and delete lines on draft invoices;
 - create payments.
 
+Invoices and lines are edited with `PATCH` only. `PUT` SHALL not be offered on invoices or invoice lines. The write minimum of both viewsets is `member`, so under the tenant-access rule for methods not offered, a member, admin or owner who sends `PUT` gets 405 with body `{"detail": "Method \"PUT\" not allowed."}`, and a viewer gets 403 with body `{"detail": "You do not have permission to perform this action."}`.
+
 #### Scenario: Member drafts and pays
 - **WHEN** a member of `acme` creates an invoice, adds a line, edits the line, and records a payment on an open invoice
 - **THEN** the create responses are 201 and the edit response is 200
@@ -92,6 +94,11 @@ A member SHALL be able to do the following:
 #### Scenario: Member deletes a draft
 - **WHEN** a member of `acme` sends `DELETE` for a draft invoice
 - **THEN** the response is 204 and the invoice and its lines no longer exist
+
+#### Scenario: PUT is not offered on invoices and lines
+- **WHEN** a member, and then an owner, sends `PUT` with all writable fields to a draft invoice and to one of its lines, and a viewer sends the same requests
+- **THEN** each member and owner response is 405 with body `{"detail": "Method \"PUT\" not allowed."}`, and each viewer response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** the invoice and the line match what the test read before the requests
 
 ### Requirement: Only admins and above finalize, void, write off, refund and credit
 Finalize, void, mark-uncollectible, refund creation and credit note creation SHALL require the admin or owner role.
@@ -199,19 +206,44 @@ Setting an invoice's customer, on create or on a draft `PATCH`, to a customer of
 - **AND** the draft's `customer` is the one the test read before the request
 
 ### Requirement: Adding lines to a draft
-`POST …/invoice-lines/` SHALL add a line to a draft invoice. The line has `invoice`, `description`, `quantity`, `unit_amount`, an optional `price` and `tax_rate`. Its fields SHALL obey these rules on line create and on line edit:
+`POST …/invoice-lines/` SHALL add a line to a draft invoice. The line has `invoice`, `description`, `quantity`, `unit_amount`, an optional `price` and an optional `tax_rate`. Its fields SHALL obey these rules on line create and on line edit:
+- `invoice` is required on create. It is set on create only: a value sent on line edit SHALL be ignored, without an error, so a line never moves to another invoice.
+- `description` is required text and SHALL not be blank. A missing value gets 400 with body `{"description": ["This field is required."]}`, and an empty string gets 400 with body `{"description": ["This field may not be blank."]}`. Scenarios in this component that add a line send a non-blank `description` unless they say otherwise.
 - `quantity` is an integer of at least 1.
 - `unit_amount` is a non-negative integer in minor units. The non-negative bound is a default chosen here.
 - When no `price` is linked, `unit_amount` is required. When `price` is given, `unit_amount` SHALL be copied from the price, and any value the client sends for it SHALL be ignored.
-- `price`, when given, SHALL be an active price of the same organization. Both one-off and recurring prices may be linked. An inactive price SHALL get 400 with body `{"price": ["Price is not active."]}`.
-- `tax_rate` is a `Decimal` from 0 to 100 inclusive, with at most 2 decimal places.
+- `price`, when given, SHALL be an active price of the same organization. Both one-off and recurring prices may be linked. An inactive price SHALL get 400 with body `{"price": ["Price is not active."]}`. On line edit, this check applies only when the request sets `price`.
+- `tax_rate` is a `Decimal` from 0 to 100 inclusive, with at most 2 decimal places. When it is left out on create, it defaults to 0.
+
+The active-price rule applies only to lines created or edited through the invoice-lines API. Lines that `subscriptions-billing` creates for subscription invoices, including renewals by `run_billing`, may link a price that has since been deactivated; `subscriptions-billing` specifies those lines. The finalize service does not check whether a linked price is still active.
 
 The line's `unit_amount` SHALL be stored on the line. Later changes to the linked price, such as deactivation, SHALL not alter it.
+
+A line read SHALL show `id`, `invoice`, `description`, `quantity`, `unit_amount`, `price` (an id or null), `tax_rate`, `subtotal`, `discount`, `tax` and `total`. `subtotal`, `discount`, `tax` and `total` are server-set and read-only, computed as stated in "Line amounts use half-up rounding in integer minor units". Values a client sends for them SHALL be ignored, without an error.
 
 #### Scenario: Line added and totals recomputed
 - **WHEN** a member adds `{"invoice": <draft id>, "description": "Consulting", "quantity": 2, "unit_amount": 1500, "tax_rate": "20"}` to a draft with `discount_percent` 0
 - **THEN** the response is 201
 - **AND** the invoice then shows `subtotal` 3000, `discount` 0, `tax` 600 and `total` 3600
+
+#### Scenario: Line read fields and client-sent amounts ignored
+- **WHEN** a member adds `{"invoice": <draft id>, "description": "Consulting", "quantity": 2, "unit_amount": 1500, "tax_rate": "20", "subtotal": 1, "discount": 1, "tax": 1, "total": 1}` to a draft with `discount_percent` 0
+- **THEN** the response is 201 and shows exactly the keys `id`, `invoice`, `description`, `quantity`, `unit_amount`, `price`, `tax_rate`, `subtotal`, `discount`, `tax` and `total`, with `price` null, `tax_rate` `"20.00"`, `subtotal` 3000, `discount` 0, `tax` 600 and `total` 3600
+- **AND** a fresh read from the database shows the same amounts
+
+#### Scenario: Description missing or blank
+- **WHEN** a member adds a line with no `description`, and separately with `description` `""`
+- **THEN** the responses are 400 with bodies `{"description": ["This field is required."]}` and `{"description": ["This field may not be blank."]}`
+- **AND** the invoice's line count matches what the test read before the requests
+
+#### Scenario: Tax rate defaults to 0
+- **WHEN** a member adds a line with `description` "Setup", `quantity` 1 and `unit_amount` 1000, and no `tax_rate`, to a draft with `discount_percent` 0
+- **THEN** the response is 201 with `tax_rate` `"0.00"`, `tax` 0 and `total` 1000
+
+#### Scenario: Line cannot be moved to another invoice
+- **WHEN** a member sends `PATCH` with `{"invoice": <id of an open EUR invoice>, "quantity": 3}` to a line of a `EUR` draft, and separately with `{"invoice": <id of another USD draft>}`
+- **THEN** each response is 200, the line still belongs to its original draft, and the first response shows `quantity` 3
+- **AND** the open invoice and the `USD` draft have the line counts and totals the test read before the requests, and the original draft's totals reflect quantity 3
 
 #### Scenario: Quantity below 1
 - **WHEN** a member adds a line with `quantity` 0
@@ -239,6 +271,11 @@ The line's `unit_amount` SHALL be stored on the line. Later changes to the linke
 - **THEN** the response is 400 with body `{"price": ["Price is not active."]}`
 - **AND** the invoice's line count and totals match what the test read before the request
 
+#### Scenario: Price deactivated before finalize
+- **WHEN** a member adds a line linked to an active `EUR` price of `acme` to a `EUR` draft, an admin then deactivates that price, and an admin posts to `finalize/` for the draft
+- **THEN** the response is 200 with status `open`
+- **AND** the line is still linked to that price, with the `unit_amount` the test read before the deactivation
+
 #### Scenario: Deactivated price keeps issued amount
 - **WHEN** a finalized invoice has a line linked to a price, and an admin then deactivates that price
 - **THEN** reading the invoice shows the same line `unit_amount` and `total` as the test read before the deactivation
@@ -256,6 +293,8 @@ Each of these SHALL be refused unless the invoice's status is `draft`:
 - editing invoice fields;
 - deleting the invoice;
 - adding, editing or removing its lines.
+
+For a line edit or removal, the check applies to the invoice the line already belongs to, since a line's `invoice` cannot be changed.
 
 A draft `PATCH` SHALL change only `customer` and `discount_percent`. Every other field sent is ignored, as stated in "Invoice currency is fixed after creation" and "Server-set invoice fields are read-only". A change to `discount_percent` SHALL recompute the line and invoice amounts.
 
@@ -286,9 +325,13 @@ The following invoice fields SHALL be read-only:
 - `subtotal`, `discount`, `tax` and `total`
 - `amount_paid`, `amount_credited`, `amount_refunded` and `amount_due`
 - `issued_at`, `due_at`, `created_at` and `updated_at`
-- `subscription`, `period_start` and `period_end`, once `subscriptions-billing` adds them. They are shown in invoice reads and are set only by `subscriptions-billing`.
+- `lines`
 
 Values a client sends for them SHALL be ignored, without an error.
+
+Every invoice read SHALL include `lines`: the list of the invoice's lines, each in the line read form given in "Adding lines to a draft". Lines are created and changed only through `invoice-lines/`.
+
+The subscription link fields that `subscriptions-billing` adds to `Invoice` (`subscription`, `period_start` and `period_end`), and their read-only rule, are defined and tested by that component.
 
 #### Scenario: Client values ignored
 - **WHEN** a member creates an invoice and also sends these values:
@@ -299,10 +342,10 @@ Values a client sends for them SHALL be ignored, without an error.
 - **THEN** the response is 201 and shows organization `acme`, `number` null, status `draft`, `total` 0, `amount_due` 0 and `issued_at` null
 - **AND** a fresh read from the database shows the same values
 
-#### Scenario: Subscription link fields ignored
-- **WHEN** `subscriptions-billing` is installed, and a member creates an invoice sending `subscription` set to the id of an `acme` subscription, `period_start` equal to that subscription's `current_period_end` and a `period_end` one month later, and then sends the same values in a `PATCH` to the draft
-- **THEN** the create response is 201 and the `PATCH` response is 200, and both show `subscription`, `period_start` and `period_end` as null
-- **AND** a fresh read from the database shows them null, and a following `run_billing` reports no skipped period for that subscription
+#### Scenario: Invoice read includes its lines
+- **WHEN** a draft has two lines and a viewer sends `GET` for the invoice detail and for each line's detail
+- **THEN** the invoice response has a `lines` list of two items, each equal to the response for that line's detail
+- **AND** a member's `PATCH` to the draft with `{"lines": []}` returns 200 and the draft still has both lines
 
 # Capability: invoice-money
 
@@ -403,6 +446,7 @@ When finalize leaves an invoice with `total` 0, and so `amount_due` 0, the final
 - **WHEN** an admin posts to `finalize/` for a draft whose only line has quantity 1 and `unit_amount` 0, in an organization that has never finalized an invoice
 - **THEN** the response is 200 and shows status `paid`, `number` `INV-000001`, `issued_at` and `due_at` set, `total` 0 and `amount_due` 0
 - **AND** exactly one `invoice.finalized` row (from `draft` to `open`) and one `invoice.paid` row (from `open` to `paid`) exist for that invoice
+- **AND** the `invoice.finalized` row's `data` shows status `open`, and the `invoice.paid` row's `data` shows status `paid`
 
 #### Scenario: Full discount finalized
 - **WHEN** an admin posts to `finalize/` for a draft with `discount_percent` `"100"` and one line with quantity 1, `unit_amount` 1000 and `tax_rate` `"20"`
@@ -493,7 +537,18 @@ Finalize SHALL assign the organization's next number in the form `INV-` followed
 - **THEN** an `IntegrityError` is raised
 
 ### Requirement: Numbers are never reused
-A number once assigned SHALL never be assigned again in the same organization, including after the invoice is voided. Issued invoices SHALL not be deleted when a record they reference is deleted. Every foreign key from `Invoice` to another model SHALL use `on_delete=PROTECT`. This covers its customer and, once `subscriptions-billing` adds it, its subscription. Deleting such a record, including in Django admin, is therefore refused while invoices reference it.
+A number once assigned SHALL never be assigned again in the same organization, including after the invoice is voided. Issued invoices SHALL not be deleted when a record they reference is deleted. Every foreign key from `Invoice` to another model SHALL use `on_delete=PROTECT`. This covers its customer. The `subscription` foreign key that `subscriptions-billing` adds to `Invoice` is specified by that component. Deleting such a record, including in Django admin, is therefore refused while invoices reference it.
+
+The other foreign keys of this component SHALL use these `on_delete` rules:
+- `LineItem.invoice`: `CASCADE`, so deleting a draft removes its lines.
+- `LineItem.price`: `PROTECT`.
+- `Payment.invoice`, `Refund.payment` and `CreditNote.invoice`: `PROTECT`.
+
+Deleting a price, payment or invoice that one of these records points at is therefore refused with `django.db.models.ProtectedError`, including in Django admin, and nothing is deleted.
+
+Issued invoices and money records SHALL not be deleted in Django admin. For an invoice whose status is not `draft`, a line of such an invoice, and every `Payment`, `Refund`, `CreditNote` and `InvoiceSequence` row, Django admin's delete permission SHALL be false, so its delete page returns 403. Django admin SHALL offer no bulk delete action for `Invoice`, `LineItem`, `Payment`, `Refund`, `CreditNote` or `InvoiceSequence`. A draft invoice, with its lines, can still be deleted from its own admin delete page.
+
+An organization's `InvoiceSequence` value is never lowered, and deleting an invoice never changes it. A number used by an invoice that is later deleted, by any means, is therefore still never issued again while the organization's `InvoiceSequence` row exists.
 
 #### Scenario: Voided number not reused
 - **WHEN** `acme` finalizes `INV-000001`, voids it, and finalizes another draft
@@ -504,8 +559,26 @@ A number once assigned SHALL never be assigned again in the same organization, i
 - **THEN** `django.db.models.ProtectedError` is raised
 - **AND** the invoice still exists with the number the test read before the call
 
+#### Scenario: Deleting a referenced price, payment or invoice is refused
+- **WHEN** a test calls `delete()` on a price linked by a line of a finalized invoice, on a payment that has a refund, and on an open invoice that has a payment and a credit note
+- **THEN** each call raises `django.db.models.ProtectedError`
+- **AND** the price, the line, the payment, the refund, the invoice and the credit note all still exist, and the invoice's totals and amounts match what the test read before the calls
+
+#### Scenario: Django admin refuses deleting issued records
+- **WHEN** a superuser sends `GET` and then `POST` to the Django admin delete page of an open invoice, a line of that invoice, a payment, a refund, a credit note and `acme`'s `InvoiceSequence` row
+- **THEN** each response is 403
+- **AND** every one of those rows still exists, and the changelist of each of the six models offers no `delete_selected` action
+
+#### Scenario: Draft deleted in Django admin
+- **WHEN** a superuser posts the Django admin delete confirmation for a draft invoice with one line
+- **THEN** the response is a redirect, and the draft and its line no longer exist
+
+#### Scenario: Number of a deleted invoice not reissued
+- **WHEN** `acme` has finalized `INV-000001` and `INV-000002`, a test removes the `INV-000002` invoice, which has no money records, with a queryset `delete()`, and an admin then finalizes another draft
+- **THEN** the new invoice shows `INV-000003`
+
 ### Requirement: Missing sequence row is created safely
-If the organization has no `InvoiceSequence` row at finalize, finalize SHALL create one. The new row SHALL start after the highest number already used by that organization's invoices.
+If the organization has no `InvoiceSequence` row at finalize, finalize SHALL create one. The new row SHALL start after the highest number already used by that organization's invoices. A database constraint SHALL keep `InvoiceSequence` unique per organization. The row is created inside the finalize transaction, after the write lock described in "Balance and state changes are serialized and checked against a fresh read" is taken.
 
 #### Scenario: Sequence row recreated after deletion
 - **WHEN** `acme` has finalized `INV-000003`, a test deletes `acme`'s `InvoiceSequence` row, and an admin finalizes another draft
@@ -515,6 +588,10 @@ If the organization has no `InvoiceSequence` row at finalize, finalize SHALL cre
 #### Scenario: First finalize with no sequence row
 - **WHEN** an organization that has never finalized an invoice and has no sequence row finalizes its first draft
 - **THEN** the invoice shows `INV-000001` and one `InvoiceSequence` row exists for the organization
+
+#### Scenario: Second sequence row rejected by the database
+- **WHEN** a test saves a second `InvoiceSequence` row for an organization that already has one
+- **THEN** an `IntegrityError` is raised
 
 # Capability: invoice-payments
 
@@ -687,7 +764,7 @@ When a credit note brings `amount_due` to 0, the invoice SHALL become `paid` in 
 
 ## ADDED Requirements
 
-### Requirement: Balance and state changes are checked against a fresh read in one transaction
+### Requirement: Balance and state changes are serialized and checked against a fresh read
 These operations SHALL each run inside one `transaction.atomic` block:
 - finalize
 - void
@@ -696,15 +773,18 @@ These operations SHALL each run inside one `transaction.atomic` block:
 - refund creation
 - credit note creation
 
-Inside that block, each operation SHALL re-read the invoice from the database and check its status and limits against that fresh read, never against an instance the caller passed in. Finalize SHALL also read the organization's `InvoiceSequence` row inside the same block. These re-reads SHALL use `select_for_update`, which is kept so the code stays correct on databases with row locks. On SQLite, which this project uses, `select_for_update` takes no lock. Two concurrent writers are kept apart only by SQLite's database-wide write lock.
+The first statement inside that block SHALL take SQLite's write lock with an update to the invoice's row that leaves its values unchanged. For a refund, that is the row of the invoice the payment belongs to. Only then SHALL each operation re-read the invoice from the database, and for a refund also the payment and its refund total, and check status and limits against that fresh read, never against an instance the caller passed in or a read made before the block. Finalize SHALL also read the organization's `InvoiceSequence` row inside the same block, after the write lock is taken, and create it there when it is missing. These re-reads SHALL also use `select_for_update`, which is kept so the code stays correct on databases with row locks. On SQLite, which this project uses, `select_for_update` takes no lock, and the operations SHALL NOT rely on it.
 
-An operation that loses that race gets an `OperationalError` with message `database is locked`. The operation SHALL then be rolled back. Nothing is changed and no audit row is written. The services, including the finalize service, SHALL not catch or convert that error: they pass the `django.db.OperationalError` on to their caller unchanged, with its `database is locked` message.
+A concurrent operation therefore waits until the first one commits and then checks against the committed state. It gets the response it would get had it run after the first one: the normal success, or the normal refusal, such as 400 with the amount-due error or 409 with the refused-transition error. Two of these operations racing each other SHALL never give a 500 or a database-locked error, and the loser of a refusal writes no change and no audit row.
+
+SQLite waits for the write lock only up to its busy timeout, which is the `sqlite3` default because `DATABASES` stays unchanged. If another writer, such as a `run_billing` period, holds the lock longer, the operation gets an `OperationalError` with message `database is locked`. The operation SHALL then be rolled back. Nothing is changed and no audit row is written. The services, including the finalize service, SHALL not catch or convert that error: they pass the `django.db.OperationalError` on to their caller unchanged, with its `database is locked` message. This is the only form in which the finalize service reports a locked database. Its other refusals, such as a refused transition or a draft with no lines, are never reported as an `OperationalError`.
 
 Only the API turns that error into a response. For an API request, the API SHALL respond 409 with body `{"detail": "The invoice is being changed by another request. Try again."}`. This 409 response applies only to API requests. Callers outside the API, such as `run_billing` in `subscriptions-billing`, receive the `OperationalError` itself, and what they do with it is specified by `subscriptions-billing`.
 
-#### Scenario: Services re-read inside the transaction
-- **WHEN** a test wraps `QuerySet.select_for_update` with a spy and performs each of the six operations
-- **THEN** for each operation, the spy records a call on the `Invoice` queryset made while `transaction.get_connection().in_atomic_block` is true
+#### Scenario: Services take the write lock first and re-read inside the transaction
+- **WHEN** a test captures the SQL each of the six operations runs, wraps `QuerySet.select_for_update` with a spy, and performs each operation
+- **THEN** for each operation, the first statement run inside the atomic block is an `UPDATE` of the invoice's row
+- **AND** the spy records a call on the `Invoice` queryset made after that statement while `transaction.get_connection().in_atomic_block` is true
 - **AND** for finalize, it also records a call on the `InvoiceSequence` queryset
 
 #### Scenario: Stale client view does not bypass the limit
@@ -712,8 +792,23 @@ Only the API turns that error into a response. For an API request, the API SHALL
 - **THEN** the call is refused with the "Amount exceeds the amount due (400)." error
 - **AND** the invoice reads status `open`, `amount_paid` 600 and `amount_due` 400
 
-#### Scenario: Losing a write race
-- **WHEN** a test patches the payment service so that its write raises `django.db.OperationalError("database is locked")`, and a member records a payment of 100 on an open invoice
+#### Scenario: Two payments at the same time
+- **WHEN** an open invoice on a file-based SQLite database has `amount_due` 1000, and a transactional test releases two threads together, each recording a payment of 600 as a member
+- **THEN** one response is 201 and the other is 400 with body `{"amount": ["Amount exceeds the amount due (400)."]}`, and neither is 500 or 409
+- **AND** the invoice reads `amount_paid` 600 and `amount_due` 400, and exactly one `Payment` row and one `payment.created` audit row exist for it
+
+#### Scenario: Two finalizes at the same time
+- **WHEN** an organization on a file-based SQLite database has never finalized an invoice and has two drafts with one line each, and a transactional test releases two threads together, each finalizing one draft as an admin
+- **THEN** both responses are 200, the two invoices show `INV-000001` and `INV-000002`, and neither response is 500
+- **AND** the organization has exactly one `InvoiceSequence` row
+
+#### Scenario: Same draft finalized twice at the same time
+- **WHEN** a draft on a file-based SQLite database has one line of `unit_amount` 1000, and a transactional test releases two threads together, each posting to `finalize/` for it as an admin
+- **THEN** one response is 200 and the other is 409 with body `{"detail": "Cannot finalize an invoice with status 'open'."}`, and neither is 500
+- **AND** the invoice has one number, and exactly one `invoice.finalized` audit row exists for it
+
+#### Scenario: Write lock not obtained in time
+- **WHEN** a test patches the payment service so that its write-lock update raises `django.db.OperationalError("database is locked")`, and a member records a payment of 100 on an open invoice
 - **THEN** the response is 409 with body `{"detail": "The invoice is being changed by another request. Try again."}`
 - **AND** the invoice's `amount_paid`, `amount_due` and status match what the test read before the request, and no `Payment` row and no `payment.created` audit row exist for it
 
@@ -727,7 +822,7 @@ Only the API turns that error into a response. For an API request, the API SHALL
 ## ADDED Requirements
 
 ### Requirement: Audited invoicing events
-Each event below SHALL write exactly one audit row through `record_event`. The row SHALL be written in the same transaction as the change, with the object's read serializer output as `data` and the `from_state`, `to_state` and actor given in the table. The finalize service SHALL write `invoice.finalized` on every finalize, including the finalizes that `subscriptions-billing` makes on subscription create and in `run_billing`.
+Each event below SHALL write exactly one audit row through `record_event`. The row SHALL be written in the same transaction as the change, with the `from_state`, `to_state` and actor given in the table. Its `data` SHALL be the object's read serializer output taken at the moment the row is written, inside that same transaction. Later changes to the object SHALL not change a row's `data`. The finalize service SHALL write `invoice.finalized` on every finalize, including the finalizes that `subscriptions-billing` makes on subscription create and in `run_billing`.
 
 | Event | Written when | from_state | to_state | Actor |
 |---|---|---|---|---|
@@ -740,9 +835,10 @@ Each event below SHALL write exactly one audit row through `record_event`. The r
 | `credit_note.created` | a credit note is issued | null | null | the requesting user |
 
 #### Scenario: One row per event
-- **WHEN** an admin finalizes an invoice, records a partial payment, issues a credit note, refunds part of the payment, marks a second invoice uncollectible and voids a third
+- **WHEN** an admin finalizes invoice A, records a partial payment P on A, issues a credit note C on A, refunds part of P, marks invoice B uncollectible and voids open invoice D, and right after each event the test captures the read output (`GET` on the detail route) of the object that event names
 - **THEN** the audit log has exactly one row for each of `invoice.finalized`, `payment.created`, `credit_note.created`, `refund.created`, `invoice.marked_uncollectible` and `invoice.voided` on the matching objects
-- **AND** each row's `data` equals the read serializer output for its object
+- **AND** each row's `data` equals the read output the test captured right after that row's event
+- **AND** the `invoice.finalized` row's `data` shows A's `amount_paid` 0 and `amount_credited` 0, although a read of A at the end of the test shows the payment and the credit note
 
 #### Scenario: States recorded on each row
 - **WHEN** an admin finalizes an invoice, records a payment on it, marks a second open invoice uncollectible and then voids it

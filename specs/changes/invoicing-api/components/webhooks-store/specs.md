@@ -73,6 +73,8 @@ On create, the server SHALL generate `signing_secret` with Python's `secrets` mo
 ### Requirement: Edit and deactivate an endpoint without touching existing deliveries
 An admin or owner SHALL change `url`, `event_types` and `active` with PATCH or PUT. Changes SHALL apply only to events recorded afterwards. Deliveries that already exist for the endpoint SHALL be kept. Endpoints SHALL NOT be deleted through the API; DELETE SHALL return 405, so that deliveries are never removed with their endpoint.
 
+Outside the API, deliveries SHALL be kept too. The foreign key from `WebhookDelivery` to `WebhookEndpoint` SHALL use `on_delete=PROTECT`. Deleting an endpoint that has at least one delivery SHALL therefore be refused, whether a staff user deletes it in Django admin, or a staff user deletes its organization in Django admin and the delete would reach the endpoint. Nothing is deleted in that case: the organization, the endpoint and its deliveries all stay. An endpoint with no deliveries MAY be deleted in Django admin.
+
 #### Scenario: Deactivating keeps existing deliveries
 - **WHEN** the test records the ids of the deliveries listed for an endpoint, then an admin PATCHes the endpoint with `{"active": false}`
 - **THEN** `GET /api/orgs/<slug>/webhook-deliveries/` still lists every recorded id with the same status and attempts as before
@@ -85,35 +87,85 @@ An admin or owner SHALL change `url`, `event_types` and `active` with PATCH or P
 - **WHEN** an owner sends DELETE to an endpoint detail URL
 - **THEN** the response is 405 with body `{"detail": "Method \"DELETE\" not allowed."}` and the endpoint still exists
 
+#### Scenario: Admin delete of an endpoint with deliveries is refused
+- **WHEN** an endpoint has one delivery, and a superuser posts the confirmation of the `WebhookEndpoint` delete page for it in Django admin
+- **THEN** the endpoint and its delivery still exist, with the same field values the test read before the request
+- **AND** a test that calls `delete()` on the same endpoint gets `django.db.models.ProtectedError`
+
+#### Scenario: Admin delete of an organization with deliveries is refused
+- **WHEN** organization `acme` has an endpoint with one delivery, and a superuser posts the confirmation of the `Organization` delete page for `acme` in Django admin
+- **THEN** `acme`, the endpoint and the delivery still exist
+- **AND** a test that calls `delete()` on `acme` gets `django.db.models.ProtectedError`
+
+#### Scenario: Endpoint without deliveries can be deleted in admin
+- **WHEN** an endpoint has no deliveries, and a superuser posts the confirmation of its delete page in Django admin
+- **THEN** the endpoint no longer exists
+
 ### Requirement: Webhook state changes are audited
-Every state change of a webhook endpoint or delivery SHALL write one audit row through `record_event`, in the same transaction as the change, with the endpoint or delivery as the audited object. The actions SHALL be: `webhook_endpoint.created` on create; `webhook_endpoint.updated` on every PUT or PATCH, including a change of `active`; `webhook_delivery.redelivered` on redeliver; `webhook_delivery.succeeded` when `record_attempt` sets `status = succeeded`; and `webhook_delivery.failed` when `record_attempt` sets `status = failed`. API changes SHALL record the requesting user as actor; `record_attempt` SHALL record no actor. A failed attempt that leaves the delivery `pending` SHALL write no audit row. Refused requests and refused attempts SHALL write no audit row. No audit row SHALL contain the endpoint's `signing_secret`. These actions are not webhook event types and SHALL create no delivery.
+Every state change of a webhook endpoint or delivery made through the API, by redeliver or by `record_attempt` SHALL write one audit row through `record_event`, in the same transaction as the change, with the endpoint or delivery as the audited object. The actions SHALL be: `webhook_endpoint.created` on create; `webhook_endpoint.updated` on a PUT or PATCH that changes at least one stored value, including a change of `active`; `webhook_delivery.redelivered` on redeliver; `webhook_delivery.succeeded` when `record_attempt` sets `status = succeeded`; and `webhook_delivery.failed` when `record_attempt` sets `status = failed`. A PUT or PATCH whose values all equal the stored ones SHALL return 200 and write no audit row. API changes SHALL record the requesting user as actor; `record_attempt` SHALL record no actor. A failed attempt that leaves the delivery `pending` SHALL write no audit row. Refused requests and refused attempts SHALL write no audit row. No audit row SHALL contain the endpoint's `signing_secret`. These actions are not webhook event types and SHALL create no delivery.
+
+Each row SHALL carry these states:
+
+| Action | from_state | to_state |
+|---|---|---|
+| `webhook_endpoint.created` | null | `active` if the stored `active` is true after create, otherwise `inactive` |
+| `webhook_endpoint.updated` | `active` or `inactive`, from `active` before the change | `active` or `inactive`, from `active` after the change |
+| `webhook_delivery.redelivered` | `failed` | `pending` |
+| `webhook_delivery.succeeded` | `pending` | `succeeded` |
+| `webhook_delivery.failed` | `pending` | `failed` |
+
+Changes made in Django admin SHALL write no audit row. Admin is the unscoped operator tool: staff can add, edit and delete endpoints there, subject to the delete rule in "Edit and deactivate an endpoint without touching existing deliveries", and deliveries are view-only there (see "Webhook delivery model and registration").
 
 #### Scenario: Deactivating an endpoint is audited
 - **WHEN** an admin PATCHes an endpoint with `{"active": false}`
 - **THEN** exactly one new audit row with action `webhook_endpoint.updated` exists for that endpoint with the admin as actor, it does not contain the endpoint's `signing_secret`, and the `WebhookDelivery` table row count is unchanged
+- **AND** the row has from_state `active` and to_state `inactive`
+
+#### Scenario: Endpoint creation is audited with its states
+- **WHEN** an admin creates an endpoint
+- **THEN** exactly one new audit row with action `webhook_endpoint.created` exists for it, with the admin as actor, from_state null and to_state `active`
+
+#### Scenario: URL change keeps the same states
+- **WHEN** an owner PATCHes an active endpoint with a new `url`
+- **THEN** exactly one new `webhook_endpoint.updated` row exists for it, with from_state `active` and to_state `active`
+
+#### Scenario: PATCH that changes nothing writes no row
+- **WHEN** an admin PATCHes an endpoint with its current `url` and `event_types`
+- **THEN** the response is 200 and the audit table row count is unchanged
 
 #### Scenario: Redelivery is audited
 - **WHEN** an owner redelivers a `failed` delivery
 - **THEN** exactly one new audit row with action `webhook_delivery.redelivered` exists for that delivery with the owner as actor
+- **AND** the row has from_state `failed` and to_state `pending`
 
 #### Scenario: Final attempt outcomes are audited
 - **WHEN** a test calls `record_attempt(ok=True)` on one pending delivery, and calls `record_attempt(ok=False, error="x")` five times on another
 - **THEN** exactly one `webhook_delivery.succeeded` audit row exists for the first delivery, exactly one `webhook_delivery.failed` audit row exists for the second, both have no actor, and the first four failures wrote no audit row
+- **AND** the `succeeded` row has from_state `pending` and to_state `succeeded`, and the `failed` row has from_state `pending` and to_state `failed`
 
 #### Scenario: Refused changes write no audit row
 - **WHEN** an admin redelivers a `pending` delivery and a test calls `record_attempt` on a `succeeded` delivery
 - **THEN** the redeliver returns 409, the call raises `DeliveryNotPending`, and the audit table row count is unchanged
+
+#### Scenario: Admin changes write no audit row
+- **WHEN** a superuser adds an endpoint and then changes its `active` flag through Django admin
+- **THEN** both changes are stored, and the audit table row count is unchanged
 
 # Capability: webhook-event-fanout
 
 ## ADDED Requirements
 
 ### Requirement: Webhook delivery model and registration
-The `webhooks` app SHALL define `WebhookDelivery` with these fields: `endpoint`, `event_type`, `payload` (JSON), `status` (`pending`, `succeeded` or `failed`), `attempts` (integer), `next_attempt_at` (nullable datetime) and `last_error` (text). The model SHALL be registered in Django admin. `tests/factories.py` SHALL gain a plain-function factory for it.
+The `webhooks` app SHALL define `WebhookDelivery` with these fields: `endpoint`, `event_type`, `payload` (JSON), `status` (`pending`, `succeeded` or `failed`), `attempts` (integer), `next_attempt_at` (nullable datetime) and `last_error` (text). The model SHALL be registered in Django admin. Deliveries SHALL be view-only in Django admin: the admin SHALL offer no add, change or delete for `WebhookDelivery`, so that a delivery's `status`, `attempts`, `next_attempt_at` and `last_error` change only through `record_attempt` and redeliver. `tests/factories.py` SHALL gain a plain-function factory for it.
 
 #### Scenario: Delivery is visible in admin
 - **WHEN** a superuser opens the `WebhookDelivery` changelist in Django admin
 - **THEN** the response is 200 and lists deliveries of every organization
+
+#### Scenario: Delivery cannot be added, changed or deleted in admin
+- **WHEN** a superuser sends GET to the `WebhookDelivery` add page, posts the change form of a pending delivery with `status` `succeeded`, and posts the confirmation of that delivery's delete page
+- **THEN** each response is 403
+- **AND** the delivery still exists with the `status`, `attempts`, `next_attempt_at` and `last_error` the test read before the requests
 
 ### Requirement: One pending delivery per active subscribed endpoint
 `record_event` from `tenancy-core` SHALL be extended so that every audited event with one of the 13 event types creates exactly one `WebhookDelivery` for each endpoint that belongs to the event's organization, has `active = true`, and lists the event type in `event_types`. A new delivery SHALL have `status = pending`, `attempts = 0`, `last_error = ""` and `next_attempt_at` equal to the time it was created. Inactive endpoints, endpoints not subscribed to the type, and endpoints of other organizations SHALL get no delivery. Fan-out SHALL apply to events from API requests, membership changes and `manage.py run_billing`.
@@ -178,7 +230,9 @@ The `webhooks` app SHALL contain no code that opens a network connection or send
 - **THEN** it is `succeeded` with `attempts = 3` and `next_attempt_at` null
 
 ### Requirement: S6 – attempts on a finished delivery are refused
-`record_attempt` SHALL make its change in one transaction. SQLite has no row locks, so `record_attempt` SHALL NOT rely on `select_for_update` or on the caller's in-memory instance. That transaction SHALL first take SQLite's write lock with an update to the delivery's row that leaves its values unchanged, and only then re-read the delivery's row and check its `status` against that fresh read. If the fresh row's `status` is `succeeded` or `failed`, it SHALL raise `webhooks.services.DeliveryNotPending` with the message `Delivery <id> is <status>; only pending deliveries accept attempts.` and SHALL write nothing. Otherwise it SHALL compute the new `attempts`, `status`, `next_attempt_at` and `last_error` from the fresh read. A concurrent call therefore waits until the first one commits and then checks against the committed state. If the first call left the delivery `succeeded` or `failed`, the losing call raises `DeliveryNotPending` with the message above and writes no change and no audit row. If the delivery is still `pending`, the losing call records its attempt against the fresh values. Neither call SHALL raise a database-locked error or any error other than `DeliveryNotPending`.
+`record_attempt` SHALL make its change in one transaction. SQLite has no row locks, so `record_attempt` SHALL NOT rely on `select_for_update` or on the caller's in-memory instance. That transaction SHALL first take SQLite's write lock with an update to the delivery's row that leaves its values unchanged, and only then re-read the delivery's row and check its `status` against that fresh read. If the fresh row's `status` is `succeeded` or `failed`, it SHALL raise `webhooks.services.DeliveryNotPending` with the message `Delivery <id> is <status>; only pending deliveries accept attempts.` and SHALL write nothing. Otherwise it SHALL compute the new `attempts`, `status`, `next_attempt_at` and `last_error` from the fresh read. A concurrent call therefore waits until the first one commits and then checks against the committed state. If the first call left the delivery `succeeded` or `failed`, the losing call raises `DeliveryNotPending` with the message above and writes no change and no audit row. If the delivery is still `pending`, the losing call records its attempt against the fresh values. When the only other writer is another `record_attempt` call on the same delivery, neither call SHALL raise a database-locked error or any error other than `DeliveryNotPending`.
+
+When the write lock cannot be taken before SQLite's lock wait ends, for example because another writer such as a `run_billing` period or a payment holds it longer, `record_attempt` SHALL roll back, change nothing and write no audit row. It SHALL not catch or convert the error: it passes the `django.db.OperationalError` on to its caller unchanged, with its `database is locked` message.
 
 #### Scenario: test_S6_record_attempt_on_succeeded_delivery
 - **WHEN** the test captures `status`, `attempts`, `next_attempt_at` and `last_error` of a succeeded delivery from the database, then calls `record_attempt` with `ok=True` and again with `ok=False`
@@ -201,6 +255,11 @@ The `webhooks` app SHALL contain no code that opens a network connection or send
 - **WHEN** a delivery on a file-based SQLite database is `pending` with `attempts = 0`, and a transactional test releases two threads together, each calling `record_attempt(ok=False, error="x")`
 - **THEN** both calls return without error, and the stored delivery is `pending` with `attempts = 2`
 
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the unchanged-values update inside `record_attempt` to raise `django.db.OperationalError("database is locked")`, and calls `record_attempt(ok=True)` on a pending delivery
+- **THEN** the call raises `django.db.OperationalError` whose message contains `database is locked`
+- **AND** the delivery's `status`, `attempts`, `next_attempt_at` and `last_error` match what the test read before the call, and the audit table row count is unchanged
+
 # Capability: webhook-redelivery
 
 ## ADDED Requirements
@@ -219,7 +278,9 @@ The `webhooks` app SHALL contain no code that opens a network connection or send
 ### Requirement: Only failed deliveries can be redelivered
 Redelivering a delivery whose status is `pending` or `succeeded` SHALL return 409 with body `{"detail": "Only failed deliveries can be redelivered."}` and SHALL leave the delivery unchanged. This is a default; the inputs do not cover this case.
 
-The redeliver SHALL make its change and its audit row in one transaction. SQLite has no row locks, so the check SHALL NOT rely on `select_for_update` or on the delivery read before the transaction. That transaction SHALL first take SQLite's write lock with an update to the delivery's row that leaves its values unchanged, and only then re-read the delivery's row and check its `status` against that fresh read. A concurrent redeliver of the same delivery therefore waits until the first one commits and then checks against the committed state, where the delivery is `pending`. The losing request SHALL get 409 with the body above, and it SHALL write no change and no audit row. It SHALL NOT get a 500 or a database-locked error.
+The redeliver SHALL make its change and its audit row in one transaction. SQLite has no row locks, so the check SHALL NOT rely on `select_for_update` or on the delivery read before the transaction. That transaction SHALL first take SQLite's write lock with an update to the delivery's row that leaves its values unchanged, and only then re-read the delivery's row and check its `status` against that fresh read. A concurrent redeliver of the same delivery therefore waits until the first one commits and then checks against the committed state, where the delivery is `pending`. The losing request SHALL get 409 with the body above, and it SHALL write no change and no audit row. When the only other writer is another redeliver of the same delivery, the losing request SHALL NOT get a 500 or a database-locked error.
+
+When the write lock cannot be taken before SQLite's lock wait ends, for example because another writer such as a `run_billing` period or a payment holds it longer, the redeliver SHALL roll back, change nothing and write no audit row. The API SHALL respond 409 with body `{"detail": "The delivery is being changed by another request. Try again."}`.
 
 #### Scenario: Redeliver a pending delivery
 - **WHEN** the test captures a pending delivery's status, attempts, next_attempt_at and last_error, then an admin redelivers it
@@ -233,6 +294,11 @@ The redeliver SHALL make its change and its audit row in one transaction. SQLite
 - **WHEN** a delivery on a file-based SQLite database is `failed` with `attempts = 5`, and a transactional test releases two threads together, each sending `POST .../webhook-deliveries/<id>/redeliver/` as an admin
 - **THEN** one response is 200 and the other is 409 with body `{"detail": "Only failed deliveries can be redelivered."}`, and neither is 500
 - **AND** the stored delivery is `pending` with `attempts = 0`, and exactly one new `webhook_delivery.redelivered` audit row exists for it
+
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the unchanged-values update inside the redeliver to raise `django.db.OperationalError("database is locked")`, and an admin redelivers a `failed` delivery
+- **THEN** the response is 409 with body `{"detail": "The delivery is being changed by another request. Try again."}`
+- **AND** the delivery is still `failed` with the `attempts`, `next_attempt_at` and `last_error` the test read before the request, and the audit table row count is unchanged
 
 ### Requirement: Deliveries are otherwise read-only
 The delivery viewset SHALL offer only list, retrieve and the `redeliver` action. POST to the list, and PUT, PATCH or DELETE on a delivery, SHALL return 405.
@@ -298,15 +364,15 @@ On a fresh clone of `main` after merge, dependencies SHALL first be installed wi
 - **THEN** each exits 0, `pytest -q` reports no failures or errors, and `makemigrations --check --dry-run` prints `No changes detected`
 
 ### Requirement: Measured app size
-`cloc --include-lang=Python` SHALL be run over the app directories, with `tests/` and every `migrations/` directory excluded. `cloc` is not a project dependency and SHALL NOT be added to `pyproject.toml`; the verification run uses a `cloc` already present in the container, or one installed for this check only. The report SHALL show at least 3,000 lines of code. If it shows fewer, the work SHALL stop and report the count, and no scope or padding SHALL be added. If `cloc` cannot be run, the report SHALL mark the size as `not measured`, quote the error output, and SHALL NOT claim that the 3,000-line goal is met.
+`cloc --include-lang=Python` SHALL be run over the app directories, with `tests/` and every `migrations/` directory excluded. `cloc` is not a project dependency and SHALL NOT be added to `pyproject.toml`. The verification run SHALL use only a `cloc` already present in the container; it SHALL NOT install `cloc` for this check, because the `uv sync` step is the only step allowed to use the network. The report SHALL show at least 3,000 lines of code. If it shows fewer, the work SHALL stop and report the count, and no scope or padding SHALL be added. If `cloc` is not present in the container or cannot be run, the report SHALL mark the size as `not measured`, quote the error output, and SHALL NOT claim that the 3,000-line goal is met.
 
 #### Scenario: cloc count is reported
 - **WHEN** the `cloc` command is run on the merged build
 - **THEN** its Python `code` figure is at least 3,000, or the verification report states the exact figure and the shortfall
 
 #### Scenario: cloc is unavailable
-- **WHEN** `cloc` is not present in the container and cannot be installed for the check
-- **THEN** the verification report marks the size `not measured`, quotes the error output of the failed `cloc` call, and does not state that the 3,000-line goal is met
+- **WHEN** `cloc` is not present in the container
+- **THEN** no attempt is made to install it, the verification report marks the size `not measured`, quotes the error output of the failed `cloc` call, and does not state that the 3,000-line goal is met
 
 ### Requirement: Verification table
 The final report SHALL include a table with one row for each of the five commands and the `cloc` count. Each command row SHALL be marked pass or fail, and the `cloc` row SHALL be marked pass, fail or `not measured`. Each row SHALL quote the output line that proves the result.

@@ -71,7 +71,7 @@ The `subscriptions` app SHALL provide a `Subscription` model with these fields: 
 
 The `subscription` foreign key SHALL use `on_delete=PROTECT`. A subscription that has invoices therefore cannot be deleted, including from Django admin, and its invoices, their numbers and their money records stay as they are.
 
-Only this component sets these three fields. The invoice API SHALL show `subscription` (an id), `period_start` and `period_end` on every invoice read, null for invoices not made by this component. On the invoice API they SHALL be read-only, like the other server-set invoice fields: values a client sends for them on create or on a draft PATCH are ignored, without an error.
+Only this component sets these three fields. The invoice API SHALL show `subscription` (an id), `period_start` and `period_end` on every invoice read, null for invoices not made by this component. On the invoice API they SHALL be read-only, like the other server-set invoice fields: values a client sends for them on create or on a draft PATCH are ignored, without an error. This component defines these fields and owns the tests of this read-only rule, because `invoices-payments` is built before this component and its PR has no `Subscription` model, no subscription link on invoices and no `run_billing`.
 
 #### Scenario: Second invoice for the same period is refused by the database
 - **WHEN** an invoice already exists for subscription S with `period_start` P, and a second invoice with subscription S and `period_start` P is inserted
@@ -181,6 +181,8 @@ Create SHALL return 400, and create no subscription or invoice, in these cases:
 ### Requirement: Change the subscription's price
 PATCH SHALL apply only `price`. The new price must be active, recurring, of an active product, of the same organization, and have the same currency, interval and `interval_count` as the current price. Otherwise the response is 400 and the price is not changed. An inactive price, a price of an inactive product or a non-recurring price gives the same messages as create. A mismatch gives `{"price": ["New price must have the same currency, interval and interval_count as the current price."]}`. A valid change SHALL apply from the next period billed. There is no proration and no invoice is created or changed. All other fields are read-only on PATCH.
 
+A price PATCH on a subscription whose status is `canceled` SHALL be refused with 409 and body `{"detail": "Subscription is already canceled."}`, checked before the price rules. The subscription is unchanged and no audit row is written. A price PATCH on an `active` subscription with `cancel_at_period_end` true SHALL be allowed like any other valid change: the response is 200 and one `subscription.price_changed` row is written. Because the run cancels such a subscription at its period end without billing another period, the new price applies to no invoice. Both rules are defaults chosen here; the inputs say only that a canceled subscription cannot be restarted.
+
 #### Scenario: Valid price change
 - **WHEN** an admin PATCHes `price` to another active recurring price with the same currency, interval and interval_count
 - **THEN** the response is 200 showing the new price, and the test finds the same invoice count and the same invoice totals as it read before the request
@@ -205,6 +207,16 @@ PATCH SHALL apply only `price`. The new price must be active, recurring, of an a
 - **WHEN** an admin PATCHes `status`, `current_period_end`, `cancel_at_period_end` and `customer`
 - **THEN** the response is 200, and those fields read the same as the test read before the request
 
+#### Scenario: Price change on a canceled subscription refused
+- **WHEN** an admin PATCHes `price` to an otherwise compatible active price on a subscription whose status is `canceled`
+- **THEN** the response is 409 with `{"detail": "Subscription is already canceled."}`
+- **AND** the `price_id` and status are unchanged, and the audit row count matches what the test counted before the request
+
+#### Scenario: Price change on a subscription scheduled to cancel
+- **WHEN** an admin PATCHes `price` to a compatible price on an `active` subscription with `cancel_at_period_end` true, and `run_billing` then runs past its `current_period_end`
+- **THEN** the PATCH response is 200 showing the new price, and one `subscription.price_changed` row is written
+- **AND** the run sets the subscription to `canceled` and creates no invoice for it
+
 ### Requirement: Cancel a subscription
 `POST /api/orgs/<slug>/subscriptions/<id>/cancel/` SHALL take an optional boolean `at_period_end`, default true, and return 200 with the subscription.
 
@@ -212,6 +224,8 @@ PATCH SHALL apply only `price`. The new price must be active, recurring, of an a
 - With false, it sets status `canceled` at once.
 
 In both cases the period fields and the subscription's existing invoices are left untouched. No void, credit or refund is created. A canceled subscription cannot be restarted.
+
+A cancel of either kind on a subscription whose status is `canceled` SHALL get 409 with `{"detail": "Subscription is already canceled."}`. A cancel with `at_period_end` true on an `active` subscription whose `cancel_at_period_end` is already true SHALL get 409 with `{"detail": "Subscription is already scheduled to cancel at period end."}`. A cancel with `at_period_end` false on such a subscription SHALL be allowed and cancels it at once. Refused cancels change nothing and write no audit row. The 409 for a repeated scheduled cancel is a default chosen here.
 
 #### Scenario: Cancel at period end
 - **WHEN** an admin POSTs `cancel/` with an empty body
@@ -222,12 +236,55 @@ In both cases the period fields and the subscription's existing invoices are lef
 - **THEN** the response is 200 with status `canceled`, and the current period's invoice has the same status, total and amounts the test read before the request
 
 #### Scenario: Cancel an already canceled subscription
-- **WHEN** an admin POSTs `cancel/` on a subscription whose status is `canceled`
-- **THEN** the response is 409 with `{"detail": "Subscription is already canceled."}`, and the subscription is unchanged
+- **WHEN** an admin POSTs `cancel/` on a subscription whose status is `canceled`, once with an empty body and once with `{"at_period_end": false}`
+- **THEN** each response is 409 with `{"detail": "Subscription is already canceled."}`, and the subscription is unchanged
+- **AND** the audit row count matches what the test counted before the requests
+
+#### Scenario: Repeated scheduled cancel
+- **WHEN** an admin POSTs `cancel/` with an empty body on an `active` subscription whose `cancel_at_period_end` is already true
+- **THEN** the response is 409 with `{"detail": "Subscription is already scheduled to cancel at period end."}`
+- **AND** the subscription is unchanged, and exactly one `subscription.cancel_scheduled` row exists for it
+
+#### Scenario: Immediate cancel of a scheduled subscription
+- **WHEN** an admin POSTs `cancel/` with `{"at_period_end": false}` on an `active` subscription whose `cancel_at_period_end` is true
+- **THEN** the response is 200 with status `canceled`, and one `subscription.canceled` row is written
 
 #### Scenario: Invalid at_period_end
 - **WHEN** an admin POSTs `cancel/` with `{"at_period_end": "soon"}`
 - **THEN** the response is 400 with an error on `at_period_end`, and the subscription is unchanged
+
+### Requirement: Subscription writes are checked against a fresh read and lose races cleanly
+Create, price PATCH and cancel SHALL each run inside one `transaction.atomic` block, together with their audit rows and, for create, the first invoice and its finalize.
+
+- PATCH and cancel SHALL first take SQLite's write lock with an update to the subscription's row that leaves its values unchanged. Only then do they re-read the subscription and check its status, `cancel_at_period_end` and the price rules against that fresh read, never against an instance read earlier.
+- Create SHALL re-read the customer, the price and the price's product inside its block and check them against that fresh read.
+- Each request SHALL write only the fields it changes: PATCH writes `price`, cancel writes `status` or `cancel_at_period_end`. None of them writes the period fields, so a period that `run_billing` has advanced is never overwritten.
+
+On SQLite only one writer can commit at a time. If the database reports that it is locked (`django.db.OperationalError` whose message contains `database is locked`) anywhere in the request's transaction, including inside the `invoices-payments` finalize service during create, the transaction SHALL be rolled back and the response SHALL be 409 with body `{"detail": "The subscription is being changed by another request. Try again."}`. Such a request changes nothing: no subscription row or field, no invoice, no `InvoiceSequence` change and no audit row. It SHALL never get 500. A request that waits for the lock and then finds a changed state gets the response that state calls for, such as 409 `Subscription is already canceled.`
+
+#### Scenario: Locked database on cancel
+- **WHEN** a test patches the subscription write in cancel to raise `django.db.OperationalError("database is locked")`, and an admin POSTs `cancel/` with `{"at_period_end": false}`
+- **THEN** the response is 409 with `{"detail": "The subscription is being changed by another request. Try again."}`
+- **AND** the subscription's status, `cancel_at_period_end` and period fields match what the test read before the request, and no `subscription.canceled` row exists for it
+
+#### Scenario: Locked database on price change
+- **WHEN** a test patches the subscription write in price PATCH to raise `django.db.OperationalError("database is locked")`, and an admin PATCHes `price` to a compatible price
+- **THEN** the response is 409 with the same body
+- **AND** the `price_id` is unchanged and no `subscription.price_changed` row exists for it
+
+#### Scenario: Locked database inside the finalize service on create
+- **WHEN** a test patches the finalize service's `InvoiceSequence` update to raise `django.db.OperationalError("database is locked")`, and an admin creates a subscription
+- **THEN** the response is 409 with the same body
+- **AND** the subscription and invoice counts, the organization's `InvoiceSequence` row and the audit row count match what the test read before the request
+
+#### Scenario: Two immediate cancels at the same time
+- **WHEN** a subscription on a file-based SQLite database is `active`, and a transactional test releases two threads together, each POSTing `cancel/` with `{"at_period_end": false}`
+- **THEN** one response is 200 and the other is 409 with `{"detail": "Subscription is already canceled."}` or `{"detail": "The subscription is being changed by another request. Try again."}`, and neither is 500
+- **AND** the subscription reads `canceled`, and exactly one `subscription.canceled` row exists for it
+
+#### Scenario: Cancel does not overwrite an advanced period
+- **WHEN** a test loads a due subscription into memory, `run_billing` then advances its period, and the test calls the cancel service with the stale instance and `at_period_end` false
+- **THEN** the subscription reads `canceled`, and its `current_period_start` and `current_period_end` equal the values `run_billing` wrote
 
 # Capability: subscription-invoicing
 
@@ -288,7 +345,7 @@ Subscriptions that are not yet due, or that are `canceled`, are not touched.
 
 The run SHALL bill a due subscription as usual in each of these cases, which can arise after the subscription was created:
 - Its customer has been archived. The archived-customer refusal of `invoices-payments` applies to invoices and subscriptions created through the API, not to renewals of an existing subscription. To stop billing that customer, an admin cancels the subscription.
-- Its price, or that price's product, has been deactivated. Deactivation only stops new subscriptions and price changes onto that price or product. To change or stop the billing, an admin PATCHes the subscription's price or cancels the subscription.
+- Its price, or that price's product, has been deactivated. Deactivation only stops new subscriptions and price changes onto that price or product. To change or stop the billing, an admin PATCHes the subscription's price or cancels the subscription. The renewal invoice's line is created by this component, not through the `…/invoice-lines/` API, and SHALL link the deactivated price with its `unit_amount`. The active-price rule of `invoices-payments` ("Adding lines to a draft") applies only to lines created through the `…/invoice-lines/` API, so it does not refuse this line.
 
 #### Scenario: Three periods behind
 - **WHEN** a monthly subscription whose current period ends 2027-02-15T00:00:00Z is billed with `--now 2027-04-20T00:00:00Z`
@@ -314,6 +371,7 @@ The run SHALL bill a due subscription as usual in each of these cases, which can
 #### Scenario: Deactivated price and product still billed
 - **WHEN** a due subscription's price and that price's product are both deactivated after the subscription was created, and `run_billing` runs past its `current_period_end`
 - **THEN** the subscription gets one new finalized invoice whose line is linked to that price with its `unit_amount`, and its period advances
+- **AND** the summary reports `periods_skipped=0`
 
 ### Requirement: Cancel at period end during the run
 When a due `active` subscription has `cancel_at_period_end` set, the run SHALL set its status to `canceled`, record `subscription.canceled` and create no invoice. Its period fields stay as they were.
@@ -327,7 +385,7 @@ Each period billed or canceled SHALL run inside its own `transaction.atomic` blo
 
 The database is SQLite only, and Django ignores `select_for_update` on SQLite, so no row lock is taken. Double billing SHALL instead be prevented by the (`subscription`, `period_start`) unique constraint and by SQLite allowing only one writer at a time. If the database reports that it is locked (`django.db.OperationalError` whose message contains `database is locked`) anywhere in a period's work, the run SHALL roll back that period, count it as skipped, leave the subscription unadvanced, and go on with the next subscription. A later run bills that period.
 
-"Anywhere in a period's work" includes the writes the `invoices-payments` finalize service makes, such as its `InvoiceSequence` update. A locked database met inside the finalize service SHALL count as a locked-database skip whatever form the finalize service reports it in: the `OperationalError` itself, or the lost-write-race conflict that `invoices-payments` turns into its 409 response. That 409 response applies only to API requests. `run_billing` writes no HTTP response, and a lost write race inside the finalize service never ends the run.
+"Anywhere in a period's work" includes the writes the `invoices-payments` finalize service makes, such as its `InvoiceSequence` update. The finalize service reports a locked database to `run_billing` only as a `django.db.OperationalError` whose message contains `database is locked`, which it passes on unchanged, as `invoices-payments` states. That is the only error from the finalize service that counts as a locked-database skip. The 409 response `The invoice is being changed by another request. Try again.` of `invoices-payments` applies only to API requests; `run_billing` writes no HTTP response. Every other error from the finalize service, including its 409 transition refusals such as `Cannot finalize an invoice with status '<status>'.`, rolls back the current period and ends the run with that error, as stated in "Uniqueness conflict counted as skipped"; periods already committed stay committed.
 
 #### Scenario: Earlier periods survive a later failure
 - **WHEN** a subscription is two periods behind and the finalize service is patched to raise on the second period
@@ -342,11 +400,16 @@ The database is SQLite only, and Django ignores `select_for_update` on SQLite, s
 - **AND** a second run at the same `--now`, without the patch, bills the first subscription's period and reports `periods_skipped=0`
 
 #### Scenario: Locked database inside the finalize service skips the period
-- **WHEN** two subscriptions are due, and the finalize service's `InvoiceSequence` update for the first one's next period is patched to raise `OperationalError("database is locked")` once; and, in a separate run on fresh data, the finalize service is patched to report that same lock as the lost-write-race conflict it uses for its 409 response
-- **THEN** each run completes without raising and reports `periods_skipped=1`
+- **WHEN** two subscriptions are due, and the finalize service's `InvoiceSequence` update for the first one's next period is patched to raise `OperationalError("database is locked")` once
+- **THEN** the run completes without raising and reports `periods_skipped=1`
 - **AND** the first subscription has no invoice, no `invoice.finalized` row and no `subscription.renewed` row for that period, and the period fields the test read before the run
 - **AND** the second subscription is billed
 - **AND** a second run at the same `--now`, without the patch, bills the first subscription's period and reports `periods_skipped=0`
+
+#### Scenario: Transition refusal from the finalize service ends the run
+- **WHEN** a subscription is due, and the finalize service is patched to raise its transition refusal for that subscription's next period, as it does for `Cannot finalize an invoice with status 'open'.`
+- **THEN** the run raises that error instead of counting a skip
+- **AND** that period has no invoice, no `invoice.finalized` row and no `subscription.renewed` row, and the subscription keeps the period fields the test read before the run
 
 ### Requirement: Uniqueness conflict counted as skipped
 If inserting a period's invoice raises `IntegrityError` on the (`subscription`, `period_start`) constraint, the run SHALL roll back that period's transaction and count the period as skipped. In a new transaction, it SHALL then re-read the subscription with `select_for_update`:
@@ -397,11 +460,20 @@ An error inside one period's transaction SHALL leave no invoice, no audit row an
 - **AND** after the second run, the set of (subscription, period_start, period_end, issued_at, due_at, total) values equals the reference
 
 ### Requirement: S3 – second run does nothing
-A run straight after a completed run at the same `--now` SHALL create no invoice. The test is named `test_S3_…`.
+A run straight after a completed run at the same `--now` SHALL create no invoice. The test is named `test_S3_…`. It compares the result with a reference database billed by one run of the same data at the same `--now`, with no second run. The compared values are the set of (subscription, period_start, period_end, issued_at, due_at, total) of every invoice, together with each subscription's status, `current_period_start` and `current_period_end`. Invoice numbers and `created_at` are not compared.
 
 #### Scenario: Immediate rerun
 - **WHEN** `run_billing` completes, and then runs again with the same `--now`
 - **THEN** the second run's summary reports `subscriptions_billed=0 invoices_created=0`, and the invoice count equals the count after the first run
+- **AND** the set of compared values after the second run equals the reference
+
+### Requirement: S5 – price change applies forward only
+After a price change, periods billed later SHALL use the new price, and invoices issued earlier SHALL not change. The test is named `test_S5_…`. It bills the two periods after the price change with two runs, one at the end of each period. It compares the result with a reference database that has the same data and the same price change and is billed by one uninterrupted run at the later `--now`. The compared values are the set of (subscription, period_start, period_end, issued_at, due_at, total, line price id, line unit_amount) of every invoice. Invoice numbers and `created_at` are not compared.
+
+#### Scenario: Billing after a price change
+- **WHEN** a subscription's first invoice exists at 1000 minor units, its price is PATCHed to a compatible price of 1500, and `run_billing` bills two further periods, one run at the end of each period
+- **THEN** the first invoice still has total 1000 and the same line it had before the change (read by the test before the PATCH), and both new invoices have total 1500 and lines linked to the new price
+- **AND** the set of compared values equals the reference
 
 ### Requirement: S4 – overlapping runs bill once
 Overlapping runs SHALL bill each period at most once. When a period has already been invoiced elsewhere, the run SHALL count it as skipped, keep exactly one invoice for it, and move the subscription on to its later periods. When the database is locked by another run, the run SHALL count the period as skipped and a later run bills it. On SQLite only one writer can commit at a time, so the test shows both cases without two real processes: it inserts the period's invoice before the run, or patches the invoice insert to report a locked database. The test is named `test_S4_…`.
@@ -418,13 +490,6 @@ The reference is a database billed by one uninterrupted run of the same data at 
 - **WHEN** invoice creation for one due subscription's next period is patched to raise `OperationalError("database is locked")` once, `run_billing` runs, and then it runs again with the same `--now` without the patch
 - **THEN** the first run reports `periods_skipped=1` and creates no invoice for that period
 - **AND** after the second run, each (subscription, period_start) pair has exactly one invoice, and the set of compared values equals the reference
-
-### Requirement: S5 – price change applies forward only
-After a price change, periods billed later SHALL use the new price, and invoices issued earlier SHALL not change. The test is named `test_S5_…`.
-
-#### Scenario: Billing after a price change
-- **WHEN** a subscription's first invoice exists at 1000 minor units, its price is PATCHed to a compatible price of 1500, and `run_billing` bills two further periods
-- **THEN** the first invoice still has total 1000 and the same line it had before the change (read by the test before the PATCH), and both new invoices have total 1500 and lines linked to the new price
 
 # Capability: subscription-audit
 
