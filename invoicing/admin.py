@@ -82,6 +82,10 @@ class InvoiceAdmin(ViewOnlyAdmin):
                 fresh = lock_invoice(obj.pk, not_found=_InvoiceGone())
                 if not self.has_delete_permission(request, fresh):
                     raise PermissionDenied
+                # Django's own delete view refuses when dependents are protected or need perms.
+                _, _, perms_needed, protected = self.get_deleted_objects([fresh], request)
+                if perms_needed or protected:
+                    raise PermissionDenied
                 self.log_deletions(request, [fresh])
                 fresh.delete()
         except _InvoiceGone:
