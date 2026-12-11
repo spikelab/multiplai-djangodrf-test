@@ -30,3 +30,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The acceptance criterion "`{"role": "boss"}` gets 400 `{"role": [...]}`" leaves out `username`. Sent as written, the body would also contain a username required error. I followed the spec scenario instead: an existing username with role `boss`, expecting a body with only the `role` key. In the rollback test, a `record_event` that raises a plain `RuntimeError` propagates through APIClient as an exception rather than a 500 response, so the test asserts the raise and then checks the database state.
+
+## Block 3 — Admins add members by username (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The interface gives `audit_membership_created` a return type of `-> AuditLog`, but the design's layering forbids `tenancy` importing `audit.models`. I left the annotation out and described the return value in the docstring.
