@@ -194,7 +194,11 @@ Create SHALL return 400, and create no subscription or invoice, in these cases:
 ### Requirement: Change the subscription's price
 PATCH SHALL apply only `price`. The new price must be active, recurring, of an active product, of the same organization, and have the same currency, interval and `interval_count` as the current price. Otherwise the response is 400 and the price is not changed. An inactive price, a price of an inactive product or a non-recurring price gives the same messages as create. A mismatch gives `{"price": ["New price must have the same currency, interval and interval_count as the current price."]}`. A valid change SHALL apply from the next period billed. There is no proration and no invoice is created or changed. All other fields are read-only on PATCH.
 
-A price PATCH on a subscription whose status is `canceled` SHALL be refused with 409 and body `{"detail": "Subscription is already canceled."}`, checked before the price rules. The subscription is unchanged and no audit row is written. A price PATCH on an `active` subscription with `cancel_at_period_end` true SHALL be allowed like any other valid change: the response is 200 and one `subscription.price_changed` row is written. Because the run cancels such a subscription at its period end without billing another period, the new price applies to no invoice. Both rules are defaults chosen here; the inputs say only that a canceled subscription cannot be restarted.
+A PATCH sets the price only when the `price` it sends differs from the subscription's `price` on the fresh read described in "Subscription writes are checked against a fresh read and lose races cleanly". A `price` equal to the current price on that fresh read is not a price change, for example from a client that sends back the full subscription: the price rules above are not checked, even if the current price or its product has since been deactivated, the response is 200 with the subscription unchanged, and no audit row is written. A PATCH that sends no `price` is handled the same way. Both are defaults chosen here.
+
+A price PATCH on a subscription whose status is `canceled` SHALL be refused with 409 and body `{"detail": "Subscription is already canceled."}`, checked before the price rules. The subscription is unchanged and no audit row is written. This refusal applies only to a PATCH that sets the price: a PATCH that sends no `price`, or sends the current price, on a canceled subscription gets 200 with the subscription unchanged and writes no audit row. A price PATCH on an `active` subscription with `cancel_at_period_end` true SHALL be allowed like any other valid change: the response is 200 and one `subscription.price_changed` row is written. Because the run cancels such a subscription at its period end without billing another period, the new price applies to no invoice. Both rules are defaults chosen here; the inputs say only that a canceled subscription cannot be restarted.
+
+These rules bind the API. Under the operator-admin rule of `tenancy-core`, staff can change a `Price` row in Django admin, held only to the database constraints and the `on_delete` rules, so an admin edit to the subscription's current price, such as to its `currency`, `interval`, `interval_count` or `unit_amount`, is not held to the same-currency, same-interval rule above. What `run_billing` does with a subscription whose price was edited that way is stated in "Renew due subscriptions".
 
 #### Scenario: Valid price change
 - **WHEN** an admin PATCHes `price` to another active recurring price with the same currency, interval and interval_count
@@ -219,6 +223,16 @@ A price PATCH on a subscription whose status is `canceled` SHALL be refused with
 #### Scenario: Other fields not applied
 - **WHEN** an admin PATCHes `status`, `current_period_end`, `cancel_at_period_end` and `customer`
 - **THEN** the response is 200, and those fields read the same as the test read before the request
+
+#### Scenario: PATCH sending the current, since deactivated, price
+- **WHEN** an `active` subscription's price is deactivated after the subscription was created, and an admin PATCHes the subscription with `price` set to that same price's id
+- **THEN** the response is 200 showing the same `price`
+- **AND** the subscription's `price_id`, status, `cancel_at_period_end` and period fields match what the test read before the request, and the audit row count matches what the test counted before the request
+
+#### Scenario: PATCH without a price change on a canceled subscription
+- **WHEN** an admin PATCHes a subscription whose status is `canceled`, once with a body that has no `price` and once with `price` set to its current price's id
+- **THEN** each response is 200 showing status `canceled` and the same `price`
+- **AND** the subscription matches what the test read before the requests, and the audit row count matches what the test counted before the requests
 
 #### Scenario: Price change on a canceled subscription refused
 - **WHEN** an admin PATCHes `price` to an otherwise compatible active price on a subscription whose status is `canceled`
@@ -402,7 +416,9 @@ Before billing a period, the run SHALL check the following on the fresh read of 
 - Its `billing_anchor_day` is between 1 and 31.
 - Its `current_period_end` is the end the period rules give for a period starting at `current_period_start`.
 
-The API never makes a subscription that fails these checks, and Django admin cannot add or change a subscription, so such a row can only come from code outside both, such as the Django shell. For a subscription that fails any check, the run SHALL write nothing for it: no invoice, no period advance and no audit row. It SHALL write one line to stderr, `run_billing: subscription <id> not billed: <reason>`, leave the subscription out of every count in the summary, and go on with the next subscription. Such a subscription does not end the run. A later run checks it again. A due subscription with `cancel_at_period_end` set is canceled under "Cancel at period end during the run" without these checks, since no period is billed.
+The API never makes a subscription that fails these checks, and Django admin cannot add or change a subscription. A subscription can still come to fail them without the API. Under the operator-admin rule of `tenancy-core`, staff can change `Price` and `Customer` rows in Django admin, held only to the database constraints and the `on_delete` rules and not to the API rules. A staff edit in admin to a subscribed price's `type`, `interval` or `interval_count`, or a move of a subscribed price or customer to another organization, therefore makes the subscription fail these checks. Code outside the API and admin, such as the Django shell, can do the same. For a subscription that fails any check, the run SHALL write nothing for it: no invoice, no period advance and no audit row. It SHALL write one line to stderr, `run_billing: subscription <id> not billed: <reason>`, leave the subscription out of every count in the summary, and go on with the next subscription. Such a subscription does not end the run. A later run checks it again. Until the price or customer is corrected, every run leaves the subscription unbilled, and this shows only as that stderr line on each run. A due subscription with `cancel_at_period_end` set is canceled under "Cancel at period end during the run" without these checks, since no period is billed.
+
+A staff edit in Django admin to a subscribed price's `currency` or `unit_amount` does not fail these checks and is not held to the same-currency rule of "Change the subscription's price". Each renewal bills the currency and `unit_amount` of the price on the period's fresh read, so such an edit changes what every later period of the subscription bills. Invoices already issued keep the amounts on their lines.
 
 #### Scenario: Three periods behind
 - **WHEN** a monthly subscription whose current period ends 2027-02-15T00:00:00Z is billed with `--now 2027-04-20T00:00:00Z`
@@ -439,6 +455,16 @@ The API never makes a subscription that fails these checks, and Django admin can
 #### Scenario: Subscription with a mismatched period end is not billed
 - **WHEN** a due monthly subscription with `billing_anchor_day` 15 has its `current_period_end` set through the ORM to a day other than the 15th, and `run_billing` runs past it
 - **THEN** the run completes without raising, the subscription has no new invoice and the period fields the test set, and stderr contains one `run_billing: subscription <id> not billed:` line for it
+
+#### Scenario: Django admin edit to a subscribed price stops billing
+- **WHEN** a due subscription is on a monthly price with `interval_count` 1, a superuser posts the Django admin change form of that price with `interval_count` 3, and `run_billing` runs past the subscription's `current_period_end`
+- **THEN** the run completes without raising, the subscription has no new invoice, no new audit row and the period fields the test read before the run
+- **AND** stderr contains exactly one line beginning `run_billing: subscription <id> not billed:`, and the summary counts nothing for that subscription
+
+#### Scenario: Django admin edit to a subscribed price's amount changes later renewals
+- **WHEN** a due subscription's first invoice has total 1000, a superuser posts the Django admin change form of its price with `unit_amount` 1200, and `run_billing` runs past its `current_period_end`
+- **THEN** the new invoice has total 1200 and a line with `unit_amount` 1200 linked to that price
+- **AND** the first invoice still has total 1000 and the line the test read before the edit
 
 ### Requirement: Cancel at period end during the run
 When a due `active` subscription has `cancel_at_period_end` set, the run SHALL set its status to `canceled`, record `subscription.canceled` and create no invoice. Its period fields stay as they were.
@@ -612,13 +638,13 @@ The reference is a database billed by one uninterrupted run of the same data at 
 | Event | Recorded when | Actor | `from_state` | `to_state` |
 |---|---|---|---|---|
 | `subscription.created` | on create | the requesting user | null | `active` |
-| `subscription.price_changed` | on a valid price PATCH | the requesting user | the old price id | the new price id |
+| `subscription.price_changed` | on a valid price PATCH that sets a price other than the current one on the fresh read | the requesting user | the old price id | the new price id |
 | `subscription.cancel_scheduled` | on cancel with `at_period_end` true | the requesting user | `active` | `active` |
 | `subscription.renewed` | for each period billed by `run_billing`, or advanced past an existing invoice | null | the previous `current_period_start` | the new `current_period_start` |
 | `subscription.canceled` | on immediate cancel | the requesting user | `active` | `canceled` |
 | `subscription.canceled` | on cancel at period end, by `run_billing` | null | `active` | `canceled` |
 
-Refused requests write no row.
+Refused requests write no row. A PATCH that sends no `price`, or sends the subscription's current price, writes no row, as stated in "Change the subscription's price".
 
 Each invoice this component finalizes SHALL also get exactly one `invoice.finalized` row, written by the `invoices-payments` finalize service. On create, its actor is the requesting user. Under `run_billing`, its actor is null.
 
@@ -635,6 +661,10 @@ Each invoice this component finalizes SHALL also get exactly one `invoice.finali
 #### Scenario: Price change audited
 - **WHEN** an admin PATCHes a subscription's price from price A to a compatible price B
 - **THEN** one `subscription.price_changed` row exists for it, with that admin as actor, `from_state` A's id and `to_state` B's id
+
+#### Scenario: Same price sent writes no row
+- **WHEN** an admin PATCHes a subscription on price A with `price` set to A's id
+- **THEN** the response is 200, and no `subscription.price_changed` row exists for it and the audit row count matches what the test counted before the request
 
 #### Scenario: Refused price change writes no row
 - **WHEN** an admin's PATCH to a price in a different currency is refused with 400

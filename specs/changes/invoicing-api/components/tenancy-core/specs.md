@@ -106,7 +106,7 @@ SQLite has no row locks, so Django's row-lock query option takes no lock on it a
 - For a write through a tenant endpoint, the rows re-read SHALL include the caller's membership in the organization. The checks SHALL run in this order, and the first that fails decides the response:
   1. The caller no longer has a membership in the organization: 404 with body `{"detail": "Not found."}`.
   2. The caller's current role no longer meets the action's minimum role: 403 with body `{"detail": "You do not have permission to perform this action."}`.
-  3. A record the write acts on no longer exists: 404 with body `{"detail": "Not found."}` for a record named in the URL, or 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}` for a record named in the body.
+  3. A record the write acts on no longer exists: 404 with body `{"detail": "Not found."}` for a record named in the URL, or 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}` for a record named in the body by its id. A record named in the body by a field other than its id gets the 400 body its component states, such as `{"username": ["No user with this username."]}` for membership create.
   4. The write's own checks, as its component states.
 
 Each component SHALL state, for each of its guarded changes, which row's update takes the write lock and the 409 body a request gets when the lock cannot be taken in time.
@@ -265,6 +265,8 @@ A request from an authenticated user who has no membership in the organization, 
 ### Requirement: Tenant querysets are filtered by the organization
 Every tenant queryset SHALL be filtered by the resolved organization. An object id that belongs to another organization SHALL be treated as not found. A related-object id sent in a request body that belongs to another organization SHALL be refused exactly like an id that does not exist: 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}`. This applies to every related field of every tenant serializer in this and later components, whenever the request sets that field. A related field that a component makes write-once, so that a value sent for it on update is not applied, whether the value is ignored or the request is refused, is not set by an update request and its value is not looked up; that component states what an id sent there on update receives. The price `product` field is such a field (see "A price can only be deactivated after creation").
 
+The `Invalid pk` rule applies to request bodies only, not to query parameters. A list filter whose query parameter names a record by id, such as the `customer` and `invoice` list filters of later components and the audit log's `object_id` filter, SHALL be applied to the resolved organization's rows only, in this and later components. An id of another organization's record, or an id that no record has, SHALL match nothing: the response is 200 with `count` 0, null `next` and `previous` and an empty `results`, never 400 and never 404.
+
 Every 404 from a tenant endpoint of this and later components that comes from a failed lookup SHALL have the body `{"detail": "Not found."}`. A failed lookup is an unknown or foreign slug, a caller who is not a member, an object id of another organization, or an id in the caller's own organization that does not exist. This replaces the framework's default lookup message, such as `No Customer matches the given query.`, which the tenant base viewset SHALL NOT pass on. The one exception is a page number past the end of a list: that 404 keeps the pagination body `{"detail": "Invalid page."}` (see "Page-number pagination at 50 per page"), and the tenant base viewset SHALL NOT rewrite it.
 
 #### Scenario: Object of another organization through a member's own slug
@@ -286,6 +288,10 @@ Every 404 from a tenant endpoint of this and later components that comes from a 
 #### Scenario: Related id of another organization in a body
 - **WHEN** a user who is an admin of both `acme` and `beta` posts a price to `/api/orgs/acme/prices/` whose `product` is a `beta` product id
 - **THEN** the response is 400 with body `{"product": ["Invalid pk \"<id>\" - object does not exist."]}` and no price is created
+
+#### Scenario: Filter value naming another organization's record or no record
+- **WHEN** an owner of `acme` only lists `/api/orgs/acme/audit-log/?object_type=membership&object_id=<id of a beta membership that has audit rows>`, and then `/api/orgs/acme/audit-log/?object_type=membership&object_id=<an id that no membership has>`
+- **THEN** each response is 200 with `count` 0, null `next` and `previous` and an empty `results`
 
 ### Requirement: Role ranks and per-action minimum role
 Roles SHALL rank `owner` > `admin` > `member` > `viewer`. Each tenant viewset SHALL declare a minimum role per action through the shared mechanism, and a caller whose role ranks below it SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`. Safe methods (GET, HEAD, OPTIONS) with no declared minimum SHALL default to `viewer`. Unsafe actions that a viewset offers with no declared minimum SHALL default to `owner`. Other components declare their own minimums with this mechanism.
@@ -431,7 +437,7 @@ Organizations SHALL be created only in Django admin. The API SHALL offer no crea
 - **THEN** the response is 200 with `count` 3, and each result has `id`, `username` and `role`
 
 ### Requirement: Add a member by existing username
-`POST /api/orgs/<slug>/memberships/` with `{"username", "role"}` SHALL create the membership at once, with no invite step (Q9). The minimum role is admin.
+`POST /api/orgs/<slug>/memberships/` with `{"username", "role"}` SHALL create the membership at once, with no invite step (Q9). The minimum role is admin. The user is named by `username`, not by id, so a username that matches no user gets `{"username": ["No user with this username."]}` and never the shared `Invalid pk` body. The order in which create's checks run, when a request fails more than one, is given in "The organization keeps at least one owner".
 
 #### Scenario: Admin adds a member
 - **WHEN** an admin posts `{"username": "<existing user>", "role": "member"}`
@@ -457,8 +463,22 @@ Organizations SHALL be created only in Django admin. The API SHALL offer no crea
 - **WHEN** a member posts `{"username": "<existing user>", "role": "viewer"}`
 - **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
 
+#### Scenario: Unknown username with a role the admin may not grant
+- **WHEN** an admin posts `{"username": "nobody", "role": "admin"}` and no such user exists
+- **THEN** the response is 400 with body `{"username": ["No user with this username."]}` and no membership is created
+
+#### Scenario: Existing member's username with a role the admin may not grant
+- **WHEN** an admin posts `{"username": "<username of an existing member>", "role": "admin"}`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** the existing membership's role is unchanged and the AuditLog row count matches what the test counted before the request
+
+#### Scenario: User deleted before the create's transaction
+- **WHEN** an admin posts `{"username": "<existing user>", "role": "member"}`, and a hook the test installs in the membership service deletes that user after the request's first validation and before its transaction starts
+- **THEN** the response is 400 with body `{"username": ["No user with this username."]}`
+- **AND** no membership is created and the AuditLog row count matches what the test counted before the request
+
 ### Requirement: Admins manage only members and viewers
-An admin SHALL be able to add, remove and change the role of memberships whose current and new roles are `member` or `viewer` only. Any admin request that creates, changes or removes an `admin` or `owner` membership other than their own removal SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`. An admin SHALL NOT change their own role.
+An admin SHALL be able to add, remove and change the role of memberships whose current and new roles are `member` or `viewer` only. Any admin request that creates, changes or removes an `admin` or `owner` membership other than their own removal SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`. An admin SHALL NOT change their own role. This check looks at the target's current role and the role requested, whether or not the role would change: an admin's PATCH of their own or another admin's or owner's membership gets 403 even when the role sent equals the current role, or no role is sent.
 
 #### Scenario: Admin changes a viewer to member
 - **WHEN** an admin sends `PATCH /memberships/<id>/` with `{"role": "member"}` for a viewer
@@ -483,6 +503,11 @@ An admin SHALL be able to add, remove and change the role of memberships whose c
 #### Scenario: Admin cannot raise their own role
 - **WHEN** an admin sends `PATCH` with `{"role": "owner"}` for their own membership
 - **THEN** the response is 403 with the same body, and their role is still `admin`
+
+#### Scenario: Admin's unchanged-role PATCH of their own membership
+- **WHEN** an admin sends `PATCH` with `{"role": "admin"}` for their own membership
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** their role is still `admin` and the AuditLog row count is unchanged
 
 ### Requirement: Owners manage every role
 An owner SHALL be able to add, remove and change the role of memberships of any role, including admins and owners, subject to the last-owner rule.
@@ -516,14 +541,16 @@ Membership DELETE SHALL have minimum role `viewer`, so any member of any role SH
 - **AND** their role is still `viewer` and the AuditLog row count is unchanged
 
 ### Requirement: The organization keeps at least one owner
-Through the API, any delete or role change that would leave the organization with zero owners SHALL be refused with 400 and body `{"detail": "The organization must keep at least one owner."}`.
+Through the API, a delete or role change that would lower the organization's owner count from one to zero, by deleting or demoting its only owner, SHALL be refused with 400 and body `{"detail": "The organization must keep at least one owner."}`. A change that does not lower the owner count is never refused by this rule, including in an organization that already has no owner, such as one created in Django admin with only an admin membership.
 
-Every membership create, PATCH and DELETE SHALL follow the shared rule for guarded changes in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged. Only then SHALL it re-read the caller's membership, the target membership and the owner count. Every check of this capability SHALL be made against that fresh read, not against a role or membership read earlier in the request. The checks run in this order, and the first that fails decides the response:
+Every membership create, PATCH and DELETE SHALL follow the shared rule for guarded changes in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged. Only then SHALL it re-read the caller's membership, the target membership, for create the user named by `username`, and the owner count. Every check of this capability SHALL be made against that fresh read, not against a role or membership read earlier in the request. Field validation that reads no stored state, such as a missing field or an invalid `role` choice, runs after the request's first role check and before the transaction. The checks run in this order, and the first that fails decides the response:
 1. The caller no longer has a membership: 404 with body `{"detail": "Not found."}`.
 2. The caller's current role no longer meets the action's minimum role: 403 with body `{"detail": "You do not have permission to perform this action."}`.
-3. For PATCH and DELETE, the target membership no longer exists: 404 with body `{"detail": "Not found."}`.
-4. The target's current role, or the role requested, puts the change outside what the caller's current role may do under "Admins manage only members and viewers" and "Anyone may leave the organization": 403 with the body in item 2. For create, a user who is now already a member gets the 400 "already a member" body.
-5. The change would leave zero owners: 400 with the last-owner body above.
+3. For PATCH and DELETE, the target membership no longer exists: 404 with body `{"detail": "Not found."}`. For create, the `username` matches no user on the fresh read, including a user deleted after the request's first validation: 400 with body `{"username": ["No user with this username."]}`, which replaces the shared `Invalid pk` body.
+4. The target's current role, or the role requested, puts the change outside what the caller's current role may do under "Admins manage only members and viewers" and "Anyone may leave the organization": 403 with the body in item 2. For PATCH, the role requested is the role sent, or the target's current role when none is sent.
+5. For create, the user is already a member: 400 with body `{"username": ["This user is already a member of this organization."]}`.
+6. For PATCH, the role requested equals the target's current role: 200 showing the membership. Nothing is changed, no audit row is written, and the next check does not run.
+7. The change would lower the owner count from one to zero: 400 with the last-owner body above.
 
 A concurrent membership change therefore waits until the first one commits and then is checked against the committed state. When two owners reduce the owner count at once, the losing request gets the response of the first check above that fails on the fresh read, and only that response:
 - When two owners each demote themselves, or each delete their own membership, the loser is still a member and still an owner, so the loser gets 400 with the last-owner body.
@@ -548,6 +575,11 @@ This rule binds API requests. Django admin is an unscoped operator tool (Q11) an
 - **WHEN** an organization has two owners and one deletes the other's membership
 - **THEN** the response is 204 and the list shows one owner
 
+#### Scenario: Organization with no owner allows changes that keep the owner count
+- **WHEN** an organization is created in Django admin with one `admin` membership for user A and no owner, and A adds an existing user as `viewer`, then removes that viewer, then deletes their own membership
+- **THEN** the responses are 201, 204 and 204, and none is 400
+- **AND** the organization then has no membership
+
 #### Scenario: Two owners demote themselves at the same time
 - **WHEN** an organization on a file-based SQLite database has exactly two owners, and a transactional test releases two threads together, each sending `PATCH` with `{"role": "admin"}` for its own owner's membership
 - **THEN** one response is 200 and the other is 400 with body `{"detail": "The organization must keep at least one owner."}`, and neither is 500
@@ -562,6 +594,11 @@ This rule binds API requests. Django admin is an unscoped operator tool (Q11) an
 - **WHEN** an organization on a file-based SQLite database has exactly two owners, and a transactional test releases two threads together, each sending `PATCH` with `{"role": "admin"}` for the other owner's membership
 - **THEN** one response is 200 and the other is 403 with body `{"detail": "You do not have permission to perform this action."}`, and neither is 500
 - **AND** the list shows exactly one owner, and exactly one new `membership.updated` AuditLog row exists
+
+#### Scenario: Two identical role changes at the same time
+- **WHEN** a viewer's membership on a file-based SQLite database is PATCHed by two threads that a transactional test releases together, each sending `{"role": "member"}` as an owner
+- **THEN** both responses are 200 with `role` "member", and neither is 500
+- **AND** exactly one new `membership.updated` AuditLog row exists, with from_state `viewer` and to_state `member`
 
 #### Scenario: Caller's role is re-checked on the fresh read
 - **WHEN** an owner sends `PATCH` with `{"role": "admin"}` for a member, and a hook the test installs in the membership service changes that owner's membership to `viewer` after the request's first role check and before its transaction starts
@@ -599,7 +636,7 @@ This rule binds API requests. Django admin is an unscoped operator tool (Q11) an
 - **THEN** the response is 405 with body `{"detail": "Method \"PUT\" not allowed."}` and the member's role is still `member`
 
 ### Requirement: Membership changes write audit rows
-Creating, updating and deleting a membership SHALL each write exactly one audit row through `record_event`, in the same transaction as the change. The actions are `membership.created` (from_state null, to_state the role), `membership.updated` (from_state the old role, to_state the new role) and `membership.deleted` (from_state the role, to_state null). For `membership.deleted`, the row's `object_id` and `data` follow the delete rule of "record_event helper": they are the deleted membership's id and its read output as it was just before the delete. Refused requests SHALL write no row.
+Creating, updating and deleting a membership SHALL each write exactly one audit row through `record_event`, in the same transaction as the change. The actions are `membership.created` (from_state null, to_state the role), `membership.updated` (from_state the old role, to_state the new role) and `membership.deleted` (from_state the role, to_state null). For `membership.deleted`, the row's `object_id` and `data` follow the delete rule of "record_event helper": they are the deleted membership's id and its read output as it was just before the delete. A PATCH is an update only when it changes the role from the value of the fresh read; a PATCH whose role, or absence of a role, leaves the role as it is gets 200 and writes no row. Refused requests SHALL write no row. Membership changes made in Django admin write the same rows, as stated in operator-admin.
 
 #### Scenario: Add writes one row
 - **WHEN** an admin adds a member
@@ -612,6 +649,11 @@ Creating, updating and deleting a membership SHALL each write exactly one audit 
 #### Scenario: Removal writes one row
 - **WHEN** an admin removes a viewer
 - **THEN** exactly one new row exists with action `membership.deleted`, object_type `membership`, object_id the removed membership's id, from_state `viewer` and to_state null
+
+#### Scenario: PATCH that leaves the role unchanged writes no row
+- **WHEN** an owner sends `PATCH` with `{"role": "viewer"}` for a viewer, and then `PATCH` with only `{"username": "someone-else"}` for the same viewer
+- **THEN** each response is 200 with `role` "viewer" and the original `username`
+- **AND** the AuditLog row count matches what the test counted before the requests
 
 #### Scenario: Audit failure rolls back the change
 - **WHEN** a test patches `record_event` to raise an exception and an admin adds a member
@@ -840,6 +882,8 @@ Price create is a guarded change under the shared rule in "SQLite stays the data
 ### Requirement: A price can only be deactivated after creation
 After creation, the only allowed change to a price SHALL be `PATCH` with `{"active": false}`. Any PATCH that changes another field, or that sets `active` to true, SHALL get 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}` and leave the price unchanged. PUT and DELETE SHALL not be offered: under the tenant-access rule for methods not offered (write minimum `admin`), an admin or owner gets 405, and a member or viewer gets 403.
 
+Every field other than `active` that a PATCH sends is compared with the price's stored value on the fresh read, after parsing it the way create parses it: `currency` is compared upper-cased, so `usd` equals a stored `USD`, and `unit_amount` is compared as an integer. A value equal to the stored one is not a change. Any other value, valid or not, is a change and gets the 400 above. A price PATCH never gets a field-level validation body for a field other than `active`, such as `{"unit_amount": ["Ensure this value is greater than or equal to 0."]}` or `{"currency": ["Currency must be a 3-letter code."]}`. Server-set fields are ignored as stated in "Server-set fields are read-only".
+
 `product` is a write-once related field under "Tenant querysets are filtered by the organization". On PATCH its value is not looked up. A `product` equal to the price's current product id is not a change. Any other value, whether the id of another product of the same organization, the id of another organization's product or an id that no product has, is a change to another field and gets the 400 above. Such a request never gets the related-field `Invalid pk` body.
 
 Price PATCH is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the price's row that leaves its values unchanged, then re-read the caller's membership and the price and make the checks in the shared order, ending with the checks above, against that fresh read. Of two concurrent `{"active": false}` PATCHes of the same active price, both get 200 with `active` false, and only the one that changes `active` writes the `price.deactivated` row. If the write lock still cannot be taken when SQLite's busy timeout expires, the PATCH SHALL be rolled back and SHALL get 409 with body `{"detail": "The price is being changed by another request. Try again."}`, leaving the price unchanged and writing no audit row.
@@ -851,6 +895,15 @@ Price PATCH is a guarded change under the shared rule in "SQLite stays the datab
 #### Scenario: Edit the amount
 - **WHEN** an admin sends `PATCH` with `{"unit_amount": 2500}`
 - **THEN** the response is 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}` and `unit_amount` is unchanged
+
+#### Scenario: Invalid value for another field
+- **WHEN** an admin sends `PATCH` on an active `USD` price with `{"unit_amount": -1}`, then with `{"currency": "US1"}`, then with `{"interval_count": 0}`
+- **THEN** each response is 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}`
+- **AND** the price's fields match what the test read before the requests
+
+#### Scenario: Value equal after parsing is not a change
+- **WHEN** an admin sends `PATCH` with `{"currency": "usd", "unit_amount": 1999, "active": false}` on an active price whose stored `currency` is `USD` and `unit_amount` is 1999
+- **THEN** the response is 200 with `currency` "USD", `unit_amount` 1999 and `active` false
 
 #### Scenario: Product sent on PATCH
 - **WHEN** an admin of `acme` sends `PATCH /prices/<id>/` with `{"product": <id of another acme product>}`, then with `{"product": <id of a beta product>}`, then with `{"product": <an id that no product has>}`
@@ -985,7 +1038,14 @@ Deletes in admin are bound by the foreign keys' `on_delete` rules:
 - Every foreign key, in this and later components, that points at `Organization`, `Customer`, `Product` or `Price` SHALL use `on_delete=PROTECT`.
 - The foreign keys from `Membership` and `AuditLog` to `User` SHALL use `on_delete=PROTECT`.
 
-Deleting an organization, customer, product, price or user is therefore refused, in admin and in code, while any of those records references it. An operator who wants to stop a user signing in sets `is_active` to false instead. Memberships and audit rows are never deleted, cleared or reassigned by deleting a user or an organization. `AuditLog` SHALL be read-only in admin: staff can view its changelist and rows but cannot add, change or delete them. Staff can add and change rows of the other five models of this component in admin; those edits are held to the database constraints and the `on_delete` rules, not to this component's API rules, and write no audit row. Each later component states, for each of its own models, whether Django admin may add, change or delete it, and whether admin edits are held to that component's rules.
+Deleting an organization, customer, product, price or user is therefore refused, in admin and in code, while any of those records references it. An operator who wants to stop a user signing in sets `is_active` to false instead. Memberships and audit rows are never deleted, cleared or reassigned by deleting a user or an organization. `AuditLog` SHALL be read-only in admin: staff can view its changelist and rows but cannot add, change or delete them.
+
+Staff can add and change rows of the other five models of this component in admin, within these limits:
+- On the change pages of `Membership`, `Customer`, `Product` and `Price`, `organization` SHALL be read-only, so a row never moves to another organization after it is added. On the `Membership` change page, and in existing rows of the `Organization` membership inline, `user` SHALL also be read-only, so only `role` can be changed.
+- A price SHALL be immutable in admin as it is through the API (see "A price can only be deactivated after creation"). On the `Price` change page every field except `active` SHALL be read-only, and values posted for them are not applied. A save that sets `active` from false to true SHALL be refused with a form error and change nothing.
+- The `Price` add page SHALL apply the field rules of "Price creation and validation" to `currency`, `unit_amount`, `type`, `interval` and `interval_count`, and SHALL refuse a `product` whose organization differs from the price's organization. Each refusal is a form error with the message the API gives for that field, and no price is saved.
+
+Other admin edits are held to the database constraints and the `on_delete` rules, not to this component's API rules; for example, the last-owner rule does not apply. Membership adds, role changes and deletes made in admin, including through the `Organization` inline, SHALL each write one audit row through `record_event` in the same transaction as the change, with the staff user as actor and the action, states, `object_id` and `data` given in "Membership changes write audit rows". An admin save that leaves a membership's role unchanged writes no row. Other admin edits of this component write no audit row. Each later component states, for each of its own models, whether Django admin may add, change or delete it, and whether admin edits are held to that component's rules.
 
 The `Organization` add and change pages SHALL offer an inline for memberships. The operator adds an organization's first owner through it, or through the `Membership` add page.
 
@@ -1008,6 +1068,26 @@ The `Organization` add and change pages SHALL offer an inline for memberships. T
 #### Scenario: First owner added in admin
 - **WHEN** a superuser posts the Organization add form with name "Acme", slug "acme" and one membership inline row for user U with role `owner`, and U then sends `GET /api/orgs/acme/` and `PATCH /api/orgs/acme/` with `{"payment_terms_days": 14}` with their token
 - **THEN** both responses are 200, and the membership list shows U as `owner`
+
+#### Scenario: Membership changes in admin are audited
+- **WHEN** a superuser posts the Organization add form for "acme" with one membership inline row for user U with role `owner`, then adds a membership for user V with role `viewer` on the Membership add page, changes V's role to `member` on its change page, saves V's change page again with role `member`, and deletes V's membership in admin
+- **THEN** exactly one `membership.created` row exists for U's membership and one for V's, each with the superuser as actor, from_state null and to_state the role
+- **AND** exactly one `membership.updated` row exists for V's membership, with from_state `viewer` and to_state `member`, and the second save wrote no row
+- **AND** exactly one `membership.deleted` row exists with object_id V's former membership id, from_state `member` and to_state null
+
+#### Scenario: Price is immutable in admin
+- **WHEN** a superuser posts the change form of an active `acme` price with a different `unit_amount`, `currency`, `type`, `interval`, `interval_count`, `product` and `organization`, then posts it with `active` false, and then posts it with `active` true
+- **THEN** after the first post a fresh read shows every field as the test read it before the request
+- **AND** after the second post the price is inactive with its other fields unchanged
+- **AND** the third post shows a form error and the price stays inactive
+
+#### Scenario: Price added in admin follows the creation rules
+- **WHEN** a superuser posts the Price add form for a recurring `acme` price with no `interval`, and then for an `acme` price whose `product` is a `beta` product
+- **THEN** each response shows a form error, and the price count matches what the test read before the requests
+
+#### Scenario: Organization is fixed on admin change pages
+- **WHEN** a superuser posts the change forms of an `acme` customer, an `acme` product and an `acme` membership with `organization` set to `beta`, and the membership's form also with a different `user`
+- **THEN** a fresh read shows the customer, the product and the membership still in `acme`, and the membership still names its original user
 
 #### Scenario: Referenced records cannot be deleted
 - **WHEN** a test calls `delete()` on a product that has a price, on an organization that has a customer, on a user who has a membership, and on a user with no membership who is the actor of an audit row

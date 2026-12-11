@@ -5,6 +5,10 @@
 ### Requirement: Webhook endpoint model and registration
 The `webhooks` app SHALL be added to `INSTALLED_APPS` and SHALL define `WebhookEndpoint` with these fields: `organization`, `url`, `event_types` (a list of event type names), `active` (default `true`) and `signing_secret`. The model SHALL be registered in Django admin without tenant scoping. The admin changelist, add page and change page for `WebhookEndpoint` SHALL NOT show `signing_secret`, so that after the API create response nobody can read an endpoint's secret, including staff users in Django admin. An endpoint added through Django admin SHALL get a `signing_secret` generated the same way as one created through the API. `tests/factories.py` SHALL gain a plain-function factory for it. `manage.py check` at `fail_level=WARNING` SHALL stay clean.
 
+The `WebhookEndpoint` add and change pages in Django admin SHALL hold `url` and `event_types` to the same field rules as the API: `url` must be a valid URL, and `event_types` must follow "Closed list of event types" (only the 13 names, at least one name, no duplicates, stored in the order of that list). A form that breaks one of these rules SHALL be refused: the page is shown again with the same error message the API would put under that field, such as `Unknown event type: invoice.deleted.` or `Enter a valid URL.`, and no endpoint is created or changed. Every value that admin stores therefore reads back through the API as a value the API itself accepts.
+
+An endpoint's `organization` SHALL be set only on the admin add page. On the admin change page it SHALL be read-only, and no admin action or form SHALL change it. An endpoint, and every delivery stored for it, therefore stays in the organization the endpoint was created in: only that organization's admins and owners can read those deliveries through the API, and no other organization's list ever includes them. Apart from these field rules, admin edits of endpoints are not held to this component's API rules: they make no role check, take no write lock under the shared rule, and write no audit row (see "Webhook state changes are audited").
+
 #### Scenario: App and admin check clean
 - **WHEN** `tests/test_smoke.py` runs the system check at `fail_level=WARNING` with the `webhooks` app installed
 - **THEN** the check reports no errors or warnings
@@ -21,8 +25,27 @@ The `webhooks` app SHALL be added to `INSTALLED_APPS` and SHALL define `WebhookE
 - **WHEN** a superuser posts the `WebhookEndpoint` add form in Django admin with an organization, a `url` and `event_types`
 - **THEN** the endpoint is created with a non-empty `signing_secret`, and the add form had no `signing_secret` field
 
+#### Scenario: Admin refuses an unknown event type
+- **WHEN** a superuser posts the `WebhookEndpoint` add form with an organization, `url` `https://example.com/hook` and `event_types` containing `invoice.deleted`, and then posts the change form of an existing endpoint subscribed to `invoice.paid` with `event_types` containing `invoice.deleted`
+- **THEN** each response re-shows the form with the error `Unknown event type: invoice.deleted.`
+- **AND** no endpoint is created, and the existing endpoint's `event_types` is still `["invoice.paid"]`
+
+#### Scenario: Admin refuses an invalid URL
+- **WHEN** a superuser posts the `WebhookEndpoint` add form with an organization, `url` `not a url` and `event_types` `["invoice.paid"]`
+- **THEN** the response re-shows the form with the error `Enter a valid URL.`, and no endpoint is created
+
+#### Scenario: Endpoint organization cannot be changed in admin
+- **WHEN** an endpoint of `acme` has one delivery, and a superuser opens its change page in Django admin and then posts the change form with `organization` set to `beta`'s id
+- **THEN** the change page shows `organization` as read-only, with no `organization` form field
+- **AND** the endpoint still belongs to `acme`, an admin of `beta` listing `/api/orgs/beta/webhook-deliveries/` does not see the delivery, and an admin of `acme` listing `/api/orgs/acme/webhook-deliveries/` still sees it
+
 ### Requirement: Closed list of event types
 The system SHALL accept exactly these 13 event type names, each equal to the audited action it reports: `invoice.finalized`, `invoice.paid`, `invoice.voided`, `invoice.marked_uncollectible`, `payment.created`, `refund.created`, `credit_note.created`, `subscription.created`, `subscription.renewed`, `subscription.canceled`, `membership.created`, `membership.updated`, `membership.deleted`. This list is the set of webhook event types only; it is not the set of audit actions. Any other audit action that this or another component records, including the webhook audit actions of this component, SHALL be written to the audit log as specified there, SHALL create no webhook delivery, and SHALL NOT be accepted in `event_types`. Adding an audit action elsewhere SHALL NOT change this list.
+
+`event_types` is a set of names:
+- It SHALL hold at least one name. An empty list on create, PUT or PATCH SHALL get 400 with body `{"event_types": ["Select at least one event type."]}`, and no endpoint is created or changed.
+- It SHALL NOT name the same type twice. A list with a repeated name SHALL get 400 with body `{"event_types": ["Duplicate event type: <name>."]}`, naming the first repeated name, and no endpoint is created or changed.
+- The order of names does not matter. The server SHALL store and return `event_types` in the order the 13 names are listed above, whatever order the client sends. Two lists with the same names in a different order are equal, both when a value is stored and when a PUT or PATCH is compared with the stored value (see "Edit and deactivate an endpoint without touching existing deliveries").
 
 #### Scenario: Every known type is accepted
 - **WHEN** an admin creates an endpoint at `POST /api/orgs/<slug>/webhook-endpoints/` with `event_types` set to all 13 names
@@ -39,6 +62,18 @@ The system SHALL accept exactly these 13 event type names, each equal to the aud
 #### Scenario: Webhook audit action is not an event type
 - **WHEN** an admin creates or updates an endpoint with `event_types` containing `webhook_endpoint.updated`
 - **THEN** the response is 400 with body `{"event_types": ["Unknown event type: webhook_endpoint.updated."]}`, and no endpoint is created or changed
+
+#### Scenario: Empty event type list is refused
+- **WHEN** an admin creates an endpoint with `event_types` `[]`, and PATCHes an existing endpoint with `{"event_types": []}`
+- **THEN** each response is 400 with body `{"event_types": ["Select at least one event type."]}`, no endpoint is created, and the existing endpoint's `event_types` is unchanged
+
+#### Scenario: Duplicate event type is refused
+- **WHEN** an admin creates an endpoint with `event_types` `["invoice.paid", "invoice.paid"]`
+- **THEN** the response is 400 with body `{"event_types": ["Duplicate event type: invoice.paid."]}`, and no endpoint is created
+
+#### Scenario: Event types are stored in list order
+- **WHEN** an admin creates an endpoint with `event_types` `["payment.created", "invoice.paid"]`
+- **THEN** the response is 201, and `event_types` in the response and in a later GET is `["invoice.paid", "payment.created"]`
 
 ### Requirement: Create a webhook endpoint
 An admin or owner SHALL create an endpoint with `url` and `event_types`. The server SHALL set `organization` from the URL slug and SHALL ignore any `organization` or `signing_secret` value the client sends.
@@ -79,7 +114,7 @@ Endpoint create, PUT and PATCH through the API are guarded changes under the sha
 1. The caller no longer has a membership in the organization: 404 with body `{"detail": "Not found."}`.
 2. The caller's current role is below `admin`: 403 with body `{"detail": "You do not have permission to perform this action."}`.
 3. For PUT and PATCH, the endpoint no longer exists: 404 with body `{"detail": "Not found."}`.
-4. For PUT and PATCH, the values sent are compared with the endpoint's freshly read values. When all are equal, the response is 200 and no audit row is written. Otherwise the change is applied, and the `webhook_endpoint.updated` row's from_state is taken from the freshly read `active`.
+4. For PUT and PATCH, the values sent are compared with the endpoint's freshly read values. `event_types` is compared as a set of names, so a list with the same names in a different order is equal to the stored one (see "Closed list of event types"). When all are equal, the response is 200 and no audit row is written. Otherwise the change is applied, and the `webhook_endpoint.updated` row's from_state is taken from the freshly read `active`.
 
 A concurrent create, PUT or PATCH therefore waits until the first one commits and then is checked against the committed state. A request whose caller was removed by a membership change that commits first gets the step 1 response, and one whose caller was demoted below `admin` gets the step 2 response. A PATCH or PUT whose values already equal the stored ones once the other request has committed gets 200 and writes no audit row. A refused request writes no change and no audit row, and no request SHALL get a 500 or a raw database-locked error.
 
@@ -92,6 +127,10 @@ If the write lock still cannot be taken when SQLite's busy timeout expires, the 
 #### Scenario: Changing event types keeps existing deliveries
 - **WHEN** an endpoint subscribed to `invoice.paid` has one delivery for an `invoice.paid` event, and an admin PATCHes it to `{"event_types": ["payment.created"]}`
 - **THEN** that delivery is still listed, and the next `invoice.paid` event creates no delivery for this endpoint
+
+#### Scenario: Reordered event types change nothing
+- **WHEN** an endpoint has `event_types` `["invoice.paid", "payment.created"]`, and an admin PATCHes it with `{"event_types": ["payment.created", "invoice.paid"]}`
+- **THEN** the response is 200 with `event_types` `["invoice.paid", "payment.created"]`, and the audit table row count is unchanged
 
 #### Scenario: Delete is not offered
 - **WHEN** an owner sends DELETE to an endpoint detail URL
@@ -144,7 +183,7 @@ Each row SHALL carry these states:
 | `webhook_delivery.succeeded` | `pending` | `succeeded` |
 | `webhook_delivery.failed` | `pending` | `failed` |
 
-Changes made in Django admin SHALL write no audit row. Admin is the unscoped operator tool: staff can add, edit and delete endpoints there, subject to the delete rule in "Edit and deactivate an endpoint without touching existing deliveries", and deliveries are view-only there (see "Webhook delivery model and registration").
+Changes made in Django admin SHALL write no audit row. Admin is the unscoped operator tool: staff can add, edit and delete endpoints there, subject to the field rules and the fixed `organization` in "Webhook endpoint model and registration" and the delete rule in "Edit and deactivate an endpoint without touching existing deliveries", and deliveries are view-only there (see "Webhook delivery model and registration").
 
 #### Scenario: Deactivating an endpoint is audited
 - **WHEN** an admin PATCHes an endpoint with `{"active": false}`
@@ -387,7 +426,7 @@ Per R18, members and viewers SHALL get 403 with body `{"detail": "You do not hav
 - **THEN** each response is 403 with the message above
 
 ### Requirement: Non-members and other organizations' objects get 404 (R18)
-Per R18, a user who is not a member of `<slug>` SHALL get 404 on both webhook viewsets, the same response as a slug that does not exist. An admin of one organization SHALL get 404 for an endpoint or delivery id that belongs to another organization, and lists SHALL never include another organization's endpoints or deliveries.
+Per R18, a user who is not a member of `<slug>` SHALL get 404 on both webhook viewsets, the same response as a slug that does not exist. An admin of one organization SHALL get 404 for an endpoint or delivery id that belongs to another organization, and lists SHALL never include another organization's endpoints or deliveries. A delivery belongs to the organization of its endpoint, which never changes after the endpoint is created (see "Webhook endpoint model and registration").
 
 #### Scenario: Non-member gets 404
 - **WHEN** an admin of organization `beta` GETs `/api/orgs/acme/webhook-endpoints/` and `/api/orgs/acme/webhook-deliveries/`

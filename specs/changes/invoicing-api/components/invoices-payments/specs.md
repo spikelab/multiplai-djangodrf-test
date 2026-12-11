@@ -135,7 +135,7 @@ Payments, refunds and credit notes SHALL support create, list and retrieve only.
 - **WHEN** a member of `acme` posts `{"customer": <active acme customer id>, "currency": "EUR", "discount_percent": "10"}`
 - **THEN** the response is 201
 - **AND** it shows:
-  - organization `acme`
+  - `organization` equal to `acme`'s id
   - status `draft`
   - `number` null
   - `issued_at` and `due_at` null
@@ -369,6 +369,8 @@ The following invoice fields SHALL be read-only:
 
 Values a client sends for them SHALL be ignored, without an error.
 
+Every invoice read SHALL show exactly these keys: `id`, `organization`, `customer`, `currency`, `discount_percent`, `number`, `status`, `subtotal`, `discount`, `tax`, `total`, `amount_paid`, `amount_credited`, `amount_refunded`, `amount_due`, `issued_at`, `due_at`, `period_start`, `period_end`, `created_at`, `updated_at` and `lines`. `subscriptions-billing` adds `subscription` to this set. `organization` SHALL be shown as the organization's id, not its slug, and `customer` as the customer's id.
+
 Every invoice read SHALL include `lines`: the list of the invoice's lines, each in the line read form given in "Adding lines to a draft". Lines are created and changed only through `invoice-lines/`.
 
 `Invoice` SHALL also have nullable `period_start` and `period_end` datetimes, created by this component's migrations. Every invoice this component creates SHALL leave them null. Every invoice read SHALL show them, and they SHALL be read-only: values a client sends for them are ignored, without an error. Only `subscriptions-billing` sets them. The `subscription` foreign key that `subscriptions-billing` adds to `Invoice`, and its read-only rule, are defined and tested by that component.
@@ -379,8 +381,13 @@ Every invoice read SHALL include `lines`: the list of the invoice's lines, each 
   - `number` `"INV-999999"` and `status` `"paid"`
   - `total` 1 and `amount_due` 0
   - `issued_at` `"2020-01-01T00:00:00Z"`
-- **THEN** the response is 201 and shows organization `acme`, `number` null, status `draft`, `total` 0, `amount_due` 0 and `issued_at` null
+- **THEN** the response is 201 and shows `organization` equal to `acme`'s id, `number` null, status `draft`, `total` 0, `amount_due` 0 and `issued_at` null
 - **AND** a fresh read from the database shows the same values
+
+#### Scenario: Invoice read keys
+- **WHEN** a member of `acme` creates a draft, and a viewer then sends `GET` for its detail and lists `…/invoices/`
+- **THEN** the create response, the detail response and the draft's item in the list each have exactly the keys `id`, `organization`, `customer`, `currency`, `discount_percent`, `number`, `status`, `subtotal`, `discount`, `tax`, `total`, `amount_paid`, `amount_credited`, `amount_refunded`, `amount_due`, `issued_at`, `due_at`, `period_start`, `period_end`, `created_at`, `updated_at` and `lines`
+- **AND** `organization` equals `acme`'s id, `customer` equals the customer's id, and `period_start` and `period_end` are null
 
 #### Scenario: Invoice read includes its lines
 - **WHEN** a draft has two lines and a viewer sends `GET` for the invoice detail and for each line's detail
@@ -593,6 +600,8 @@ Django admin SHALL be view-only for adding and changing `Invoice`, `LineItem`, `
 
 Issued invoices and money records SHALL not be deleted in Django admin. For an invoice whose status is not `draft`, a line of such an invoice, and every `Payment`, `Refund`, `CreditNote` and `InvoiceSequence` row, Django admin's delete permission SHALL be false, so its delete page returns 403. Django admin SHALL offer no bulk delete action for `Invoice`, `LineItem`, `Payment`, `Refund`, `CreditNote` or `InvoiceSequence`. A draft invoice, with its lines, can still be deleted from its own admin delete page.
 
+A single line SHALL not be deleted on its own in Django admin, whatever its invoice's status. The `LineItem` admin delete page SHALL return 403 on `GET` and `POST` for every line, including a line of a draft, and delete nothing. A draft's lines are deleted in admin only as part of deleting the whole draft from the `Invoice` admin delete page, and the draft's lines do not block that delete. A draft's stored totals therefore always equal the sum of its lines' amounts in admin as well.
+
 An organization's `InvoiceSequence` `last_number` is never lowered, and deleting an invoice never changes it. A number used by an invoice that is later deleted, by any means, is therefore still never issued again while the organization's `InvoiceSequence` row exists.
 
 #### Scenario: Voided number not reused
@@ -623,6 +632,11 @@ An organization's `InvoiceSequence` `last_number` is never lowered, and deleting
 #### Scenario: Draft deleted in Django admin
 - **WHEN** a superuser posts the Django admin delete confirmation for a draft invoice with one line
 - **THEN** the response is a redirect, and the draft and its line no longer exist
+
+#### Scenario: Single draft line cannot be deleted in Django admin
+- **WHEN** a superuser sends `GET` and then `POST` to the Django admin `LineItem` delete page of one of two lines on a draft
+- **THEN** each response is 403
+- **AND** the draft still has both lines, and its `subtotal`, `discount`, `tax` and `total` match what the test read before the requests and equal the sums of its lines' amounts
 
 #### Scenario: Number of a deleted invoice not reissued
 - **WHEN** `acme` has finalized `INV-000001` and `INV-000002`, a test removes the `INV-000002` invoice, which has no money records, with a queryset `delete()`, and an admin then finalizes another draft
@@ -726,9 +740,16 @@ When a payment brings `amount_due` to 0, the invoice SHALL become `paid` in the 
 ### Requirement: Payments list filters by invoice
 `GET …/payments/?invoice=<id>` SHALL return only that invoice's payments.
 
+The `invoice` filter is matched only among the organization's own invoices. An `invoice` value that is the id of another organization's invoice, or an id that no invoice has, SHALL get 200 with `count` 0, null `next` and `previous`, and an empty `results` list. Both cases get the same response, and it never lists another organization's payments. The tenancy-core rule that refuses a foreign related id with 400 `Invalid pk` covers ids sent in a request body, not query parameters; this 200 empty list is a default chosen here.
+
 #### Scenario: Filter by invoice
 - **WHEN** invoice A has two payments and invoice B has one, and a viewer requests `?invoice=<A id>`
 - **THEN** the response lists exactly A's two payments
+
+#### Scenario: Filter by a foreign or unknown invoice id
+- **WHEN** `acme` and `beta` each have an invoice with one payment, and a viewer of `acme` requests `GET /api/orgs/acme/payments/?invoice=<beta invoice id>`, and separately `?invoice=<an id that no invoice has>`
+- **THEN** each response is 200 with `count` 0, null `next` and `previous`, and an empty `results` list
+- **AND** the two response bodies are identical
 
 # Capability: payment-refunds
 
@@ -1020,9 +1041,16 @@ If an error is raised after the change and before the transaction commits, the c
 - `customer` (an id)
 - `issued_at_after` and `issued_at_before` (dates, both inclusive)
 
+The `customer` filter is matched only among the organization's own customers. A `customer` value that is the id of another organization's customer, or an id that no customer has, SHALL get 200 with `count` 0, null `next` and `previous`, and an empty `results` list. Both cases get the same response, and it never lists another organization's invoices. The tenancy-core rule that refuses a foreign related id with 400 `Invalid pk` covers ids sent in a request body, not query parameters; this 200 empty list is a default chosen here.
+
 #### Scenario: Filter by status and customer
 - **WHEN** `acme` has open and paid invoices for customers X and Y, and a viewer requests `?status=open&customer=<X id>`
 - **THEN** the response lists exactly X's open invoices
+
+#### Scenario: Filter by a foreign or unknown customer id
+- **WHEN** `acme` and `beta` each have a customer with one invoice, and a viewer of `acme` requests `GET /api/orgs/acme/invoices/?customer=<beta customer id>`, and separately `?customer=<an id that no customer has>`
+- **THEN** each response is 200 with `count` 0, null `next` and `previous`, and an empty `results` list
+- **AND** the two response bodies are identical
 
 #### Scenario: Filter by issued date range
 - **WHEN** invoices were issued on 2026-02-28, 2026-03-01, 2026-03-31 and 2026-04-01, and a viewer requests `?issued_at_after=2026-03-01&issued_at_before=2026-03-31`
