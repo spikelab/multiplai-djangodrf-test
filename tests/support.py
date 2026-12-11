@@ -13,3 +13,28 @@ def require(module_name: str) -> ModuleType:
         if missing != module_name and not module_name.startswith(missing + "."):
             raise
         raise AssertionError("Implement " + module_name) from None
+
+
+INVOICE_AMOUNTS = ("subtotal", "discount", "tax", "total")
+
+
+def assert_invoice_consistent(invoice) -> None:
+    """The stored invoice totals equal the database sums of its lines, and every line's stored
+    amounts equal `compute_line` for its quantity, unit amount, tax rate and the invoice's
+    discount."""
+    from django.db.models import Sum
+
+    money = require("invoicing.money")
+    assert callable(getattr(money, "compute_line", None)), "Implement invoicing.money.compute_line"
+    fresh = type(invoice).objects.get(pk=invoice.pk)
+    sums = fresh.lines.aggregate(**{name: Sum(name) for name in INVOICE_AMOUNTS})
+    stored = {name: getattr(fresh, name) for name in INVOICE_AMOUNTS}
+    assert stored == {name: sums[name] or 0 for name in INVOICE_AMOUNTS}, (stored, sums)
+    for line in fresh.lines.all():
+        expected = money.compute_line(
+            quantity=line.quantity,
+            unit_amount=line.unit_amount,
+            discount_percent=fresh.discount_percent,
+            tax_rate=line.tax_rate,
+        )
+        assert (line.subtotal, line.discount, line.tax, line.total) == tuple(expected), line.pk

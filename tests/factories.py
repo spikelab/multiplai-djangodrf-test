@@ -71,3 +71,23 @@ def make_invoice(organization=None, customer=None, **kw):
     return require("invoicing.models").Invoice.objects.create(
         organization=organization, customer=customer, **kw
     )
+
+
+def make_line(invoice=None, **kw):
+    """A line built through `build_line`, with the invoice's totals recalculated."""
+    builders = require("invoicing.builders")
+    for name in ("build_line", "recalculate_totals"):
+        assert callable(getattr(builders, name, None)), f"Implement invoicing.builders.{name}"
+    from decimal import Decimal
+
+    n = next(_counter)
+    invoice = invoice or make_invoice()
+    kw.setdefault("description", f"Line {n}")
+    kw.setdefault("quantity", 1)
+    kw.setdefault("unit_amount", 1000)
+    kw.setdefault("tax_rate", Decimal("0"))
+    line = builders.build_line(invoice=invoice, **kw)
+    builders.recalculate_totals(invoice)
+    invoice.refresh_from_db()
+    line.refresh_from_db()
+    return line

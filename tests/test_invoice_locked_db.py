@@ -48,11 +48,31 @@ def _draft_delete(org):
     return "delete", f"/api/orgs/{org.slug}/invoices/{draft.pk}/", None
 
 
+def _line_create(org):
+    draft = _draft_with_line(org)
+    url = f"/api/orgs/{org.slug}/invoice-lines/"
+    payload = {"invoice": draft.pk, "description": "Extra", "quantity": 1, "unit_amount": 500}
+    return "post", url, payload
+
+
+def _line_edit(org):
+    line = _draft_with_line(org).lines.get()
+    return "patch", f"/api/orgs/{org.slug}/invoice-lines/{line.pk}/", {"quantity": 3}
+
+
+def _line_delete(org):
+    line = _draft_with_line(org).lines.get()
+    return "delete", f"/api/orgs/{org.slug}/invoice-lines/{line.pk}/", None
+
+
 # (builder, minimum role): builder(org) -> (method, url, payload)
 CASES = [
     pytest.param(_invoice_create, "member", id="invoice-create"),
     pytest.param(_draft_patch, "member", id="draft-patch"),
     pytest.param(_draft_delete, "member", id="draft-delete"),
+    pytest.param(_line_create, "member", id="line-create"),
+    pytest.param(_line_edit, "member", id="line-edit"),
+    pytest.param(_line_delete, "member", id="line-delete"),
 ]
 
 
