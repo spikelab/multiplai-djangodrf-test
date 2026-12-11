@@ -12,6 +12,8 @@ from django.db.models import F, Model
 
 from tenancy.exceptions import Conflict
 
+ORGANIZATION_LOCKED = "The organization is being changed by another request. Try again."
+
 
 def lock_row(model: type[Model], pk: int) -> int:
     """Take the write lock; returns the number of rows matched (0 still takes the lock)."""

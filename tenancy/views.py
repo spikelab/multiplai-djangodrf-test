@@ -12,8 +12,6 @@ from tenancy.serializers import (
 )
 from tenancy.viewsets import PatchUpdateMixin, TenantGenericViewSet
 
-ORGANIZATION_LOCKED = "The organization is being changed by another request. Try again."
-
 
 class OrganizationViewSet(PatchUpdateMixin, mixins.RetrieveModelMixin, TenantGenericViewSet):
     """Settings of the organization named in the URL."""
@@ -25,7 +23,7 @@ class OrganizationViewSet(PatchUpdateMixin, mixins.RetrieveModelMixin, TenantGen
         return self.organization
 
     def perform_update(self, serializer) -> None:
-        with locking.api_lock_conflict(ORGANIZATION_LOCKED):
+        with locking.api_lock_conflict(locking.ORGANIZATION_LOCKED):
             serializer.instance = services.update_settings(
                 organization=self.organization,
                 actor=self.request.user,
@@ -57,7 +55,7 @@ class MembershipViewSet(
     def create(self, request, *args, **kwargs):
         payload = MembershipCreateSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
-        with locking.api_lock_conflict(ORGANIZATION_LOCKED):
+        with locking.api_lock_conflict(locking.ORGANIZATION_LOCKED):
             membership = services.create_membership(
                 organization=self.organization,
                 actor=request.user,
@@ -70,12 +68,12 @@ class MembershipViewSet(
         membership = self.get_object()
         payload = MembershipUpdateSerializer(data=request.data, partial=True)
         payload.is_valid(raise_exception=True)
-        with locking.api_lock_conflict(ORGANIZATION_LOCKED):
+        with locking.api_lock_conflict(locking.ORGANIZATION_LOCKED):
             membership = services.update_membership(
                 membership=membership, actor=request.user, data=payload.validated_data
             )
         return Response(MembershipSerializer(membership).data)
 
     def perform_destroy(self, instance) -> None:
-        with locking.api_lock_conflict(ORGANIZATION_LOCKED):
+        with locking.api_lock_conflict(locking.ORGANIZATION_LOCKED):
             services.delete_membership(membership=instance, actor=self.request.user)

@@ -73,9 +73,9 @@ def update_customer(*, customer: Customer, actor, data: dict) -> Customer:
         if fresh is None:
             raise NotFound()
         _refuse_email_clash(organization_id=organization_id, data=data, exclude_pk=fresh.pk)
-        changed = [field for field in EDITABLE_FIELDS if field in data]
-        for field in changed:
+        sent = [field for field in EDITABLE_FIELDS if field in data]
+        for field in sent:
             setattr(fresh, field, data[field])
-        if changed:
-            _save(fresh, update_fields=changed)
+        if sent:
+            _save(fresh, update_fields=sent)
     return fresh
