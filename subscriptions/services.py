@@ -1,0 +1,132 @@
+"""Guarded subscription writes. Each takes the write lock, then checks a fresh read."""
+
+from datetime import datetime
+from decimal import Decimal
+
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from audit import services as audit_services
+from catalog.models import Price
+from customers.models import Customer
+from invoicing import builders
+from invoicing import services as invoicing_services
+from invoicing.models import Invoice
+from subscriptions.messages import (
+    CUSTOMER_ARCHIVED,
+    INVALID_PK,
+    PRICE_INACTIVE,
+    PRICE_NOT_RECURRING,
+    PRODUCT_INACTIVE,
+)
+from subscriptions.models import Subscription, SubscriptionStatus
+from subscriptions.periods import period_end
+from subscriptions.serializers import SubscriptionSerializer
+from tenancy import hooks, locking
+from tenancy.guard import recheck_caller
+from tenancy.models import Organization
+from tenancy.roles import Role
+
+
+def check_subscribable_price(price: Price) -> None:
+    """Refuse a price a subscription cannot be put on; the first failing rule decides."""
+    if not price.active:
+        raise ValidationError({"price": [PRICE_INACTIVE]})
+    if not price.product.active:
+        raise ValidationError({"price": [PRODUCT_INACTIVE]})
+    if price.type != "recurring":
+        raise ValidationError({"price": [PRICE_NOT_RECURRING]})
+
+
+def build_period_invoice(
+    *, subscription: Subscription, price: Price, period_start: datetime, period_end: datetime
+) -> Invoice:
+    """Insert the draft invoice for one period: one line at the price, totals computed."""
+    invoice = builders.build_invoice(
+        organization=subscription.organization,
+        customer=subscription.customer,
+        currency=price.currency,
+        discount_percent=Decimal("0"),
+        subscription=subscription,
+        period_start=period_start,
+        period_end=period_end,
+    )
+    builders.build_line(
+        invoice=invoice,
+        description=f"{price.product.name} ({period_start:%Y-%m-%d} – {period_end:%Y-%m-%d})",
+        quantity=1,
+        unit_amount=price.unit_amount,
+        tax_rate=Decimal("0"),
+        price=price,
+    )
+    builders.recalculate_totals(invoice)
+    return invoice
+
+
+def _fresh_customer(customer_id: int, *, organization_id: int) -> Customer:
+    customer = Customer.objects.filter(pk=customer_id, organization_id=organization_id).first()
+    if customer is None:
+        raise ValidationError({"customer": [INVALID_PK.format(pk=customer_id)]})
+    return customer
+
+
+def _fresh_price(price_id: int, *, organization_id: int) -> Price:
+    price = (
+        Price.objects.select_related("product")
+        .filter(pk=price_id, organization_id=organization_id)
+        .first()
+    )
+    if price is None:
+        raise ValidationError({"price": [INVALID_PK.format(pk=price_id)]})
+    return price
+
+
+def create_subscription(
+    *, organization: Organization, customer_id: int, price_id: int, actor
+) -> Subscription:
+    """Subscribe the customer to the price from now, with the first period's invoice finalized
+    in the same transaction. The organization's row is the write lock."""
+    hooks.before_transaction(
+        "subscriptions.create_subscription",
+        organization_id=organization.pk,
+        customer_id=customer_id,
+        price_id=price_id,
+    )
+    with transaction.atomic():
+        locking.lock_row(Organization, organization.pk)
+        recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.ADMIN)
+        customer = _fresh_customer(customer_id, organization_id=organization.pk)
+        price = _fresh_price(price_id, organization_id=organization.pk)
+        if customer.archived_at is not None:
+            raise ValidationError({"customer": [CUSTOMER_ARCHIVED]})
+        check_subscribable_price(price)
+
+        start = timezone.now()
+        anchor = start.day
+        end = period_end(
+            start, interval=price.interval, interval_count=price.interval_count, anchor_day=anchor
+        )
+        subscription = Subscription.objects.create(
+            organization=organization,
+            customer=customer,
+            price=price,
+            status=SubscriptionStatus.ACTIVE,
+            current_period_start=start,
+            current_period_end=end,
+            billing_anchor_day=anchor,
+        )
+        invoice = build_period_invoice(
+            subscription=subscription, price=price, period_start=start, period_end=end
+        )
+        invoicing_services.finalize_invoice(invoice, actor=actor, issued_at=start)
+        audit_services.record_event(
+            organization,
+            actor,
+            "subscription.created",
+            subscription,
+            None,
+            SubscriptionStatus.ACTIVE,
+            SubscriptionSerializer(subscription).data,
+        )
+        return subscription
