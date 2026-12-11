@@ -1,0 +1,122 @@
+{
+  "generated_at": "2026-12-11T12:27:42.228518+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 2,
+    "name": "Owner changes organization settings under the write lock, with an audit row"
+  },
+  "round": 2,
+  "head_sha": "76dd0f4c6a41b4e5213f8d6835d1436fc93e7371",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Business rules live in tenancy/services.py:update_settings. The view (tenancy/views.py:20-26) only wraps the service in api_lock_conflict and serializes the result. Shared machinery has one home each: lock_row/api_lock_conflict in tenancy/locking.py, recheck_caller in tenancy/guard.py, the hook in tenancy/hooks.py, and record_event in audit/services.py. Imports respect the layering: tenancy imports only audit.services, and audit.services imports only audit.models and DRF. Role comparison goes through role_at_least and Role.OWNER. The only soft spot is that PatchUpdateMixin relies on a perform_update it does not declare.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Tests assert exact status codes and bodies (FORBIDDEN, NOT_FOUND, LOCKED, exact 405 messages, exact DRF min_value message). Refusal tests check persisted state and AuditLog counts. Hooks change real DB rows. The 409 patch uses a real OperationalError. Concurrency runs in a file-DB subprocess behind a Barrier. Small gaps: the lock-order test (tests/test_organization_settings.py:343-361) locates the transaction by the first SAVEPOINT, which is fragile, and nothing checks that update_fields writes only the changed columns.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 2 acceptance item is implemented and tested. Settings PATCH covers owner 200 then GET, admin/member/viewer 403, -1 gives 400, 0 gives 200, and slug ignored with GET /other/ giving 404. Methods not offered: owner DELETE/PUT 405, admin DELETE 403. Role defaults: admin POST 403, owner POST 201, viewer GET 200. Audit: one row with the owner as actor, object_type organization, null states, and data equal to the response; stored values write no row. Hook gives 403, lock gives 409, the identical-PATCH race gives 200/200 with one row and the tmp DB path. record_event is covered for one row, rollback, null actor and the PROTECT error. INSTALLED_APPS adds 'audit' after 'tenancy'.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The settings route keeps its place before the router include (config/urls.py:20-21). The 409 detail matches the global list for the organization row. api_lock_conflict converts only locked-database errors. The concurrency harness sets DJANGO_DB_PATH, which the unchanged DATABASES reads (config/settings.py:70). The runner migrates the file DB, and the test asserts the path. The audit migration matches the model and depends on the existing tenancy 0004.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "lock_row is the first statement inside atomic() (tenancy/services.py:18-19), before recheck_caller and the Organization re-read. The change set is computed against `fresh`, so the losing thread of an identical race sees 14 already stored and writes no row. record_event runs inside the same atomic block. Snapshots are JSON-normalized. AuditLog FKs are PROTECT. The hook is called outside the transaction, as the spec requires.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.655,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "PatchUpdateMixin calls self.perform_update but neither defines it nor fails clearly when it is missing. A later viewset that adds the mixin and forgets perform_update gets an AttributeError, a 500, on every PATCH instead of a clear error at import or class-definition time.",
+      "severity": "Minor",
+      "confidence": 0.4,
+      "evidence": "tenancy/viewsets.py:98-102 `def partial_update(...): ... self.perform_update(serializer)`. The class has no `perform_update`, and none of its bases (TenantViewSetMixin, GenericViewSet) defines one; only DRF's UpdateModelMixin does. The implementer's own note says it 'depends on each viewset defining `perform_update`'.\nREJECTED: This restates rejected finding B02-R1-X1: same mixin, same line, same claim of an AttributeError at request time when perform_update is missing. It was rejected as a deliberate, documented contract. The spec says the mixin 'defines only `partial_update`', the docstring and the implementer's notes state the dependency, and OrganizationViewSet defines perform_update. Nothing new is shown in the diff.",
+      "dimension": "Code Architecture",
+      "file_path": "tenancy/viewsets.py",
+      "line": 101,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "implicit contract with no default",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates rejected finding B02-R1-X1: same mixin, same line, same claim of an AttributeError at request time when perform_update is missing. It was rejected as a deliberate, documented contract. The spec says the mixin 'defines only `partial_update`', the docstring and the implementer's notes state the dependency, and OrganizationViewSet defines perform_update. Nothing new is shown in the diff."
+    },
+    {
+      "claim": "The lock-order test finds the change's transaction by taking the first `SAVEPOINT` among all captured queries. If any earlier atomic block is added to the request path, for example in authentication or tenant resolution, the test starts reading from the wrong block. Its membership-read assertion also only checks that such a read exists; the ordering follows only from `block[0]` being the UPDATE.",
+      "severity": "Minor",
+      "confidence": 0.35,
+      "evidence": "tests/test_organization_settings.py:350-360: `start = next(i for i, sql in enumerate(sqls) if sql.startswith(\"SAVEPOINT\"))` ... `assert membership_reads, \"the caller's membership is re-read inside the transaction\"`. The test-writer note says it slices inline because tests.sql.block_statements arrives in Block 4.\nREJECTED: The test is correct for the code as it stands. Nothing on the request path opens an atomic block before update_settings: TokenAuthentication and tenant resolution use none, and no ATOMIC_REQUESTS setting is in the diff. So the first SAVEPOINT is the service's transaction. The worry about a future atomic block in authentication is speculative. The ordering claim is also covered: `block[0]` being the UPDATE means every later statement, including the membership re-read, comes after the lock, which is the property under test. The test-writer note records that the inline slicing is temporary until `tests.sql.block_statements` exists. This is a known, recorded choice, not a defect.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_organization_settings.py",
+      "line": 352,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "fragile SQL-slicing assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The test is correct for the code as it stands. Nothing on the request path opens an atomic block before update_settings: TokenAuthentication and tenant resolution use none, and no ATOMIC_REQUESTS setting is in the diff. So the first SAVEPOINT is the service's transaction. The worry about a future atomic block in authentication is speculative. The ordering claim is also covered: `block[0]` being the UPDATE means every later statement, including the membership re-read, comes after the lock, which is the property under test. The test-writer note records that the inline slicing is temporary until `tests.sql.block_statements` exists. This is a known, recorded choice, not a defect."
+    },
+    {
+      "claim": "The Organization re-read uses `select_for_update()`. On SQLite this takes no lock (the spec says row locks SHALL NOT be relied on), so the call is redundant after `lock_row` and may suggest to readers that it adds protection.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "tenancy/services.py:21 `fresh = Organization.objects.select_for_update().get(pk=organization.pk)`. The real serialization comes from line 19 `locking.lock_row(Organization, organization.pk)`.\nREJECTED: Django silently ignores select_for_update on SQLite, so the call does no harm, and the serialization comes from `lock_row`, as the reviewer says. The spec itself requires `select_for_update()` for the membership re-read in `recheck_caller` on the same SQLite backend. Using it for the organization re-read follows the same project convention. Removing it is a style preference the project's standards do not ask for, and it would not change behaviour.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "tenancy/services.py",
+      "line": 21,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "redundant no-op locking call",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Django silently ignores select_for_update on SQLite, so the call does no harm, and the serialization comes from `lock_row`, as the reviewer says. The spec itself requires `select_for_update()` for the membership re-read in `recheck_caller` on the same SQLite backend. Using it for the organization re-read follows the same project convention. Removing it is a style preference the project's standards do not ask for, and it would not change behaviour."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [
+    {
+      "finding_id": "B02-R1-F1",
+      "status": "resolved",
+      "evidence": "tests/concurrent_scenarios/__init__.py:39-55 now creates daemon threads, joins with `timeout=JOIN_TIMEOUT_SECONDS`, and raises `RuntimeError(f\"race: call(s) {hung} still running after {JOIN_TIMEOUT_SECONDS}s; a thread hung\")` for live threads. It raises `RuntimeError(f\"race: call(s) {missing} ended without recording a result\")` for None slots. The runner then exits non-zero, and tests/concurrency.py:31-34 reports the stderr in its assertion message instead of a TypeError on `r[\"status\"]`."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

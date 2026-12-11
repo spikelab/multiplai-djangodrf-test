@@ -1,0 +1,160 @@
+{
+  "generated_at": "2026-12-11T12:46:27.546854+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 5,
+    "name": "Members create, edit and list customers"
+  },
+  "round": 2,
+  "head_sha": "88764c8e70f683b272c7edc74156099af34e8c8c",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Services own every guarded write in the canonical order (customers/services.py:47-81). Views only call the service inside api_lock_conflict. Roles use Role.MEMBER, not literals. Imports stay within tenancy (hooks, locking, guard, models, roles, viewsets). Moving the constant ORGANIZATION_LOCKED into tenancy/locking.py is a tidy de-duplication. One leak: the view's `_lists_archived` reaches into the filterset's internals through `base_filters[...].field.clean` to re-parse a value the filter backend parses separately, and the two parses diverge.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "48 tests cover every acceptance bullet with exact bodies and DB-state assertions, including the AuditLog count unchanged on refusals and lock conflicts. The real hook seam is used with real mutations, the fault injection is genuine (OperationalError('database is locked')), and lock order is checked through block_statements. Gap: test_unparseable_archived_value_keeps_default_hiding covers only '' and 'maybe'. Nothing covers the values where the widget and field.clean disagree ('1', '0', '2', '3'), so the remaining divergence is untested. The added regression test is additive and weakens no existing assertion.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "Every Build item is present: settings order, model, migration, serializer fields, email_taken, both services with the hook names, filters, the viewset with min_roles, router registration and make_customer. Every acceptance criterion has a matching test, and the reported GREEN result is 193 passed. The only deviation is the edge case in ?archived= parsing, which this block owns ('Customer list hides archived customers and filters'): `?archived=1`/`0` exposes archived customers, and `?archived=2` hides all.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "INSTALLED_APPS puts 'customers' between 'tenancy' and 'audit' (config/settings.py:35). The router registration uses basename 'customers' on the single tenant_router (config/urls.py:12). The migration depends on tenancy 0004 and matches the model. The lock message names the organization, which is the row actually locked by lock_row(Organization, ...). The make_customer factory is a plain function that saves one row.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "lock_row(Organization) is the first statement inside atomic() for both create and update (customers/services.py:49, :69). recheck_caller re-reads with select_for_update, and the customer re-read and the email clash check run after the lock. The case-insensitive per-org constraint backs up the check, and the IntegrityError from a savepoint maps to the same 400. The PROTECT FK is tested by test_organization_with_a_customer_cannot_be_deleted. No audit rows are required for this block, and the tests assert none are written.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 4.4,
+  "gate": {
+    "passed": false,
+    "reason": "Spec-compliance verdict failed \u2014 misunderstood: [\"customers/filters.py:16 and customers/views.py:34 (confidence 0.85): this decides whether the archived exclusion is dropped. The docstring says the `archived` value is 'parsed as the filter parses it'. That holds only for 'true'/'false'/'True'/'False', ''/garbage and absent. The filter's form reads the value through NullBooleanSelect.value_from_datadict, but archived_value calls NullBooleanField.clean on the raw string, and the two disagree on '1', '0', '2' and '3'. As a result, `?archived=1` or `?archived=0` lists both active and archived customers, and `?archived=2` gives an empty list.\"]"
+  },
+  "missing": [],
+  "extra": [
+    "customers/filters.py:14-17: the `CustomerFilter.archived_value` classmethod is beyond the Build list. It exists so the view can decide whether to drop the default archived exclusion."
+  ],
+  "misunderstood": [
+    "customers/filters.py:16 and customers/views.py:34 (confidence 0.85): this decides whether the archived exclusion is dropped. The docstring says the `archived` value is 'parsed as the filter parses it'. That holds only for 'true'/'false'/'True'/'False', ''/garbage and absent. The filter's form reads the value through NullBooleanSelect.value_from_datadict, but archived_value calls NullBooleanField.clean on the raw string, and the two disagree on '1', '0', '2' and '3'. As a result, `?archived=1` or `?archived=0` lists both active and archived customers, and `?archived=2` gives an empty list."
+  ],
+  "accepted": [
+    {
+      "claim": "CustomerFilter.archived_value parses `archived` differently from the filter backend. `?archived=1` or `?archived=0` therefore lists archived customers alongside active ones (default hiding is dropped but no filter is applied), and `?archived=2` returns an empty list.",
+      "severity": "Minor",
+      "confidence": 0.85,
+      "evidence": "customers/filters.py:17 `return cls.base_filters[\"archived\"].field.clean(params.get(\"archived\"))` calls NullBooleanField.to_python, which maps '1' to True and '0' to False (django/forms/fields.py:864-869). The FilterSet form instead reads through NullBooleanSelect.value_from_datadict (django/forms/widgets.py:886-898), which maps only 'True'/'true'/'2' and 'False'/'false'/'3', and gives None for '1'/'0'. customers/views.py:34 `if CustomerFilter.archived_value(params) is not None: return True` then skips `queryset.exclude(archived_at__isnull=False)` while the filter does nothing.",
+      "dimension": "Spec Compliance",
+      "file_path": "customers/filters.py",
+      "line": 17,
+      "reviewers": [],
+      "finding_id": "B05-R2-F1",
+      "defect_class": "divergent duplicate parsing of a query parameter",
+      "other_locations": [
+        "customers/views.py:34"
+      ],
+      "duplicate_of": "B05-R1-F1",
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "The regression test for unparseable `archived` values covers only '' and 'maybe'. It does not cover the values where the widget and field.clean disagree ('1', '0', '2', '3'), so the remaining list-visibility bug is untested.",
+      "severity": "Minor",
+      "confidence": 0.7,
+      "evidence": "tests/test_customers.py: `@pytest.mark.parametrize(\"value\", [\"\", \"maybe\"])` on test_unparseable_archived_value_keeps_default_hiding",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_customers.py",
+      "line": 418,
+      "reviewers": [],
+      "finding_id": "B05-R2-F2",
+      "defect_class": "missing boundary case",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The removed `ORGANIZATION_LOCKED` constant in tenancy/views.py is fully re-established as `tenancy.locking.ORGANIZATION_LOCKED` with an identical string. All former call sites were updated, and no other module imported the old name.",
+      "severity": "Note",
+      "confidence": 0.95,
+      "evidence": "tenancy/locking.py:15 `ORGANIZATION_LOCKED = \"The organization is being changed by another request. Try again.\"`. Grep shows tenancy/views.py:26,58,71,78 and customers/views.py:39,47 all use `locking.ORGANIZATION_LOCKED`. There are no remaining references to the bare name in tests or source.\nREJECTED: This is a confirmation, not a defect. Moving `ORGANIZATION_LOCKED` from tenancy/views.py to tenancy/locking.py keeps the exact 409 string the spec requires, and every call site in the diff uses `locking.ORGANIZATION_LOCKED`. There is nothing to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "tenancy/locking.py",
+      "line": 15,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "moved constant (accounted for)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a confirmation, not a defect. Moving `ORGANIZATION_LOCKED` from tenancy/views.py to tenancy/locking.py keeps the exact 409 string the spec requires, and every call site in the diff uses `locking.ORGANIZATION_LOCKED`. There is nothing to fix."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "`?archived=` with an empty or non-boolean value (e.g. `?archived=` or `?archived=maybe`) skips the default exclusion of archived customers and also skips the archived filter, so the list includes archived customers. `_lists_archived` returns True whenever the key is present. django-filter's BooleanFilter (NullBooleanField) parses empty or unrecognised values to None, and FilterMethod returns the queryset unchanged for values in EMPTY_VALUES.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "customers/views.py:33-35: `params = self.request.query_params` / `return \"archived\" in params or params.get(\"include_archived\") == \"true\"`; customers/filters.py:8: `archived = django_filters.BooleanFilter(method=\"filter_archived\")`\nRESTATED: customers/filters.py:17 `return cls.base_filters[\"archived\"].field.clean(params.get(\"archived\"))` calls NullBooleanField.to_python, which maps '1' to True and '0' to False (django/forms/fields.py:864-869). The FilterSet form instead reads through NullBooleanSelect.value_from_datadict (django/forms/widgets.py:886-898), which maps only 'True'/'true'/'2' and 'False'/'false'/'3', and gives None for '1'/'0'. customers/views.py:34 `if CustomerFilter.archived_value(params) is not None: return True` then skips `queryset.exclude(archived_at__isnull=False)` while the filter does nothing.",
+      "dimension": "Spec Compliance",
+      "file_path": "customers/views.py",
+      "line": 35,
+      "reviewers": [],
+      "finding_id": "B05-R1-F1",
+      "defect_class": "default-hide bypassed by an unparseable filter value",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "The regression test for unparseable `archived` values covers only '' and 'maybe'. It does not cover the values where the widget and field.clean disagree ('1', '0', '2', '3'), so the remaining list-visibility bug is untested.",
+      "severity": "Minor",
+      "confidence": 0.7,
+      "evidence": "tests/test_customers.py: `@pytest.mark.parametrize(\"value\", [\"\", \"maybe\"])` on test_unparseable_archived_value_keeps_default_hiding",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_customers.py",
+      "line": 418,
+      "reviewers": [],
+      "finding_id": "B05-R2-F2",
+      "defect_class": "missing boundary case",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B05-R1-F1",
+      "status": "partially_resolved",
+      "evidence": "customers/views.py:31-36 now drops the default exclusion only when `CustomerFilter.archived_value(params) is not None`, and customers/filters.py:14-17 parses via NullBooleanField.clean. That fixes '' and 'maybe' (to None, so the default hiding is kept), and tests/test_customers.py parametrizes those two. The parse still differs from the filter's NullBooleanSelect widget for '1'/'0' (field gives True/False, widget gives None), so `?archived=1` or `?archived=0` still skips the exclusion with no filter applied, which is the same symptom as the original finding."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

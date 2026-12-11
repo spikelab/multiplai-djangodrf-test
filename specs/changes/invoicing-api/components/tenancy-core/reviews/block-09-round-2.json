@@ -1,0 +1,109 @@
+{
+  "generated_at": "2026-12-11T13:17:29.221093+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 9,
+    "name": "Admins read the audit log"
+  },
+  "round": 2,
+  "head_sha": "fa8a09c4ca80d56ff330ffa1020c029bf0c4dce8",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The view stays thin: it declares serializer_class, filterset_class, min_roles and get_queryset, and has no overrides. Tenant resolution and the role minimums come from TenantViewSetMixin, with no per-viewset special cases. `audit` imports only `tenancy.roles` and `tenancy.viewsets`, which tests/test_layering.py:20 allows (`\"audit\": {\"tenancy\", \"customers\", \"catalog\"}`). The filter holds no domain logic and only matches stored columns. Names match the spec's Produces interfaces.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Every acceptance bullet has a test that asserts the outcome: exact status and body, plus persisted state (`_rows_snapshot()` before and after the writes). The object_id junk values are parametrized and extended with the 2**63 and 2**63-1 boundaries, the 5000-digit value and the 5000-leading-zeros value. Pagination is tested at 51 rows, on page 2 and on page 3 (Invalid page). Nothing is mocked. The delete-snapshot test captures the real detail output before the delete and compares the audit row's `data` to it.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every acceptance scenario in Block 9 is implemented and tested: newest-first ordering, 403 for member and viewer, beta rows never shown, both filters, the deleted-id filter (count 2, deleted row then created row), empty 200 pages for a foreign, unused or junk id, 405 for owner and admin writes, 403 for member writes, paginated lists, route resolution, and the six-endpoint 404 sweep. The only departure from the Build text is that filter_object_id uses a bounded regex instead of `[0-9]+` followed by `int(value)`. It gives the same result for every value under 4300 digits and avoids a 500 above that.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The route sits on the shared router and `resolve()` gives `org_slug` for all six paths (tested). The list uses the global PageNumberPagination with PAGE_SIZE 50 and the DjangoFilterBackend from settings, with no local override. The audit rows written by the memberships API (Blocks 3/4) are read back through this API with the expected shape (`data` == the membership serializer output; from_state and to_state set). The implementer reports 355 tests passing.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "This block only reads, so it adds no guarded write. It cannot change AuditLog: no write mixins are mixed in, and the serializer marks every field read-only. `test_delete_row_keeps_the_deleted_id_and_the_state_before_the_delete` confirms from the API side that the delete row keeps the pk and data captured before `delete()`. Little in this block bears on this dimension, so confidence is moderate.",
+      "confidence": 0.6
+    }
+  ],
+  "weighted_average": 4.6850000000000005,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "filter_object_id departs from the Build text, which says `re.fullmatch(r\"[0-9]+\", value)` and `int(value) <= 2**63 - 1`, by using a bounded regex. No implementation-notes entry records this departure.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "audit/filters.py:10 `OBJECT_ID_PATTERN = re.compile(rf\"0*([0-9]{{1,{len(str(MAX_OBJECT_ID))}}})\")` and line 27 `if match is None or int(match[1]) > MAX_OBJECT_ID`. The Block 9 entries in implementation-notes.md only discuss NumberFilter vs CharFilter. The departure is correct: it accepts and rejects the same values as the Build text and avoids the 500 past 4300 digits. Recording it in the notes would keep the spec and the code from drifting apart.",
+      "dimension": "Spec Compliance",
+      "file_path": "audit/filters.py",
+      "line": 10,
+      "reviewers": [],
+      "finding_id": "B09-R2-F1",
+      "defect_class": "unrecorded deviation from the Build text",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [],
+  "open_findings": [
+    {
+      "claim": "filter_object_id departs from the Build text, which says `re.fullmatch(r\"[0-9]+\", value)` and `int(value) <= 2**63 - 1`, by using a bounded regex. No implementation-notes entry records this departure.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "audit/filters.py:10 `OBJECT_ID_PATTERN = re.compile(rf\"0*([0-9]{{1,{len(str(MAX_OBJECT_ID))}}})\")` and line 27 `if match is None or int(match[1]) > MAX_OBJECT_ID`. The Block 9 entries in implementation-notes.md only discuss NumberFilter vs CharFilter. The departure is correct: it accepts and rejects the same values as the Build text and avoids the 500 past 4300 digits. Recording it in the notes would keep the spec and the code from drifting apart.",
+      "dimension": "Spec Compliance",
+      "file_path": "audit/filters.py",
+      "line": 10,
+      "reviewers": [],
+      "finding_id": "B09-R2-F1",
+      "defect_class": "unrecorded deviation from the Build text",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B09-R1-F1",
+      "status": "resolved",
+      "evidence": "audit/filters.py:10 caps the captured group at 19 digits after any leading zeros, `0*([0-9]{1,19})`. A value of more than 4300 significant digits fails `fullmatch` and returns `queryset.none()` before `int()` runs (lines 26-28). `int(match[1])` only ever sees at most 19 digits."
+    },
+    {
+      "finding_id": "B09-R1-F2",
+      "status": "resolved",
+      "evidence": "tests/test_audit_log_api.py adds `test_object_id_longer_than_int_accepts_gives_an_empty_page`, which sends `'9' * 5000` and asserts 200 and EMPTY_PAGE, and `test_object_id_with_many_leading_zeros_is_applied`, which sends `'0' * 5000 + '1'` and asserts the matching row is returned. Both are additive, as the declared test changes say."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

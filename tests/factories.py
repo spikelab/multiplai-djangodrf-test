@@ -1,0 +1,62 @@
+"""Plain-function factories. Each call saves and returns one row, building missing parents."""
+
+import itertools
+
+from django.contrib.auth import get_user_model
+
+from tests.support import require
+
+_counter = itertools.count(1)
+
+
+def _tenancy_models():
+    return require("tenancy.models")
+
+
+def make_user(username=None, password="pw", **kw):
+    n = next(_counter)
+    return get_user_model().objects.create_user(
+        username=username or f"user{n}", password=password, **kw
+    )
+
+
+def make_org(name=None, slug=None, **kw):
+    n = next(_counter)
+    return _tenancy_models().Organization.objects.create(
+        name=name or f"Org {n}", slug=slug or f"org-{n}", **kw
+    )
+
+
+def make_membership(user=None, organization=None, role="member"):
+    return _tenancy_models().Membership.objects.create(
+        user=user or make_user(),
+        organization=organization or make_org(),
+        role=role,
+    )
+
+
+def make_customer(organization=None, **kw):
+    n = next(_counter)
+    kw.setdefault("name", f"Customer {n}")
+    kw.setdefault("email", f"customer{n}@example.com")
+    return require("customers.models").Customer.objects.create(
+        organization=organization or make_org(), **kw
+    )
+
+
+def make_product(organization=None, **kw):
+    n = next(_counter)
+    kw.setdefault("name", f"Product {n}")
+    return require("catalog.models").Product.objects.create(
+        organization=organization or make_org(), **kw
+    )
+
+
+def make_price(product=None, **kw):
+    product = product or make_product()
+    price_model = getattr(require("catalog.models"), "Price", None)
+    assert price_model is not None, "Implement catalog.models.Price"
+    kw.setdefault("currency", "USD")
+    kw.setdefault("unit_amount", 1000)
+    kw.setdefault("type", "one_off")
+    return price_model.objects.create(organization=product.organization, product=product, **kw)

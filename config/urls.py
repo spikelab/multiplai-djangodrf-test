@@ -1,9 +1,28 @@
 from django.contrib import admin
-from django.urls import path
+from django.urls import include, path
+from rest_framework.authtoken.views import obtain_auth_token
+from rest_framework.routers import SimpleRouter
 
+from audit.views import AuditLogViewSet
+from catalog.views import PriceViewSet, ProductViewSet
 from config.views import health
+from customers.views import CustomerViewSet
+from tenancy.views import MembershipViewSet, OrganizationViewSet
+
+tenant_router = SimpleRouter()
+tenant_router.register("memberships", MembershipViewSet, basename="memberships")
+tenant_router.register("customers", CustomerViewSet, basename="customers")
+tenant_router.register("products", ProductViewSet, basename="products")
+tenant_router.register("prices", PriceViewSet, basename="prices")
+tenant_router.register("audit-log", AuditLogViewSet, basename="audit-log")
+
+organization_settings = OrganizationViewSet.as_view({"get": "retrieve", "patch": "partial_update"})
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/health/", health, name="health"),
+    path("api/auth/token/", obtain_auth_token, name="auth-token"),
+    # Before the router include: both share the api/orgs/<slug>/ prefix.
+    path("api/orgs/<slug:org_slug>/", organization_settings, name="org-settings"),
+    path("api/orgs/<slug:org_slug>/", include(tenant_router.urls)),
 ]

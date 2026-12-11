@@ -79,7 +79,7 @@ They merge in that order, and `main` must stay green after each merge.
   - `"The webhook endpoint is being changed by another request. Try again."`
   - `"The delivery is being changed by another request. Try again."`
 - Locked-database detection: `isinstance(exc, django.db.OperationalError) and "database is locked" in str(exc)`.
-- Write-lock statement: `Model.objects.filter(pk=pk).update(pk=F("pk"))`, called only through `tenancy.locking.lock_row(model, pk)`.
+- Write-lock statement: `Model.objects.filter(pk=pk).update(**{Model._meta.pk.attname: F(Model._meta.pk.attname)})` (`update(pk=...)` raises `FieldDoesNotExist` in Django 5.2: `pk` is not a field name), called only through `tenancy.locking.lock_row(model, pk)`.
 - Invoice number format: `f"INV-{n:06d}"`, starting at `INV-000001`.
 - Money: integer minor units only. Percentages are `DecimalField(max_digits=5, decimal_places=2)`. Rounding uses `decimal.ROUND_HALF_UP`. The token `float` must not appear in money or percentage code in `invoicing/` or `payments/`.
 - Clock: application code calls `timezone.now()` through `from django.utils import timezone`. Never `from django.utils.timezone import now`, so tests can freeze the clock by monkeypatching `django.utils.timezone.now`.
@@ -130,7 +130,8 @@ The packages sit in the repository root because `[tool.uv] package = false` puts
 
 - `tenancy` ← `customers`, `catalog` ← `audit` ← `invoicing` ← `payments` ← `subscriptions` ← `webhooks`.
 - A module may import only modules to its left, plus `tenancy`.
-- One sanctioned exception: `audit.services` imports `webhooks.services` (see D7).
+- Sanctioned exception 1: any app may import `audit.services`, for the `record_event` calls of D7 (`from audit import services as audit_services`).
+- Sanctioned exception 2: `audit.services` imports `webhooks.services` (see D7).
 
 ### D2. Concurrency: take SQLite's write lock first, then re-read (the shared guarded-change rule)
 
@@ -352,7 +353,7 @@ A session cookie or Basic header alone gets 401 because neither authentication c
 | `tenancy.viewsets.TenantGenericViewSet` | `TenantViewSetMixin + GenericViewSet`, with `permission_classes = [TenantRolePermission]` | all |
 | `tenancy.viewsets.PatchUpdateMixin` | defines `partial_update` only | all PATCH viewsets |
 | `tenancy.fields.TenantPrimaryKeyRelatedField` | `TenantPrimaryKeyRelatedField(queryset=Model.objects.all())`; `get_queryset()` returns `super().get_queryset().filter(organization=self.context["organization"])` | all tenant serializers |
-| `tenancy.locking.lock_row` | `lock_row(model: type[Model], pk: int) -> int` runs `model.objects.filter(pk=pk).update(pk=F("pk"))` | all guarded services |
+| `tenancy.locking.lock_row` | `lock_row(model: type[Model], pk: int) -> int` runs `model.objects.filter(pk=pk).update(**{model._meta.pk.attname: F(model._meta.pk.attname)})` | all guarded services |
 | `tenancy.locking.is_database_locked` | `(exc: BaseException) -> bool` | views, `run_billing` |
 | `tenancy.locking.api_lock_conflict` | context manager `api_lock_conflict(detail: str)`; re-raises a locked-database `OperationalError` as `Conflict(detail)` | API views only |
 | `tenancy.guard.recheck_caller` | `recheck_caller(*, organization_id: int, user, min_role: str) -> Membership`. Re-reads with `select_for_update`. Raises `NotFound()` (no membership) or `PermissionDenied()` (rank too low). | all guarded API writes |
@@ -365,7 +366,7 @@ A session cookie or Basic header alone gets 401 because neither authentication c
 | `tests.factories` | `make_user(username=None, password="pw", **kw)`, `make_org(name=None, slug=None, **kw)`, `make_membership(user=None, organization=None, role="member")`, `make_customer(organization=None, **kw)`, `make_product(organization=None, **kw)`, `make_price(product=None, **kw)` (default one-off USD 1000). Each saves and returns one row and builds missing parents. | all tests |
 | `tests.api.client_for` | `(user) -> APIClient`, authenticated with `Authorization: Token <key>` | all tests |
 | `tests.concurrency.run_scenario` | see D10 | all race tests |
-| `tests.sql.block_statements` | `(ctx: CaptureQueriesContext) -> list[str]`; drops `SAVEPOINT`, `RELEASE SAVEPOINT` and `BEGIN` lines, because the pytest-django outer transaction turns service `atomic()` blocks into savepoints | lock-order tests |
+| `tests.sql.block_statements` | `(ctx: CaptureQueriesContext) -> list[str]`; returns the SQL of the statements after the first `SAVEPOINT` or `BEGIN` in `ctx.captured_queries`, up to that savepoint's matching `RELEASE SAVEPOINT` or, after a `BEGIN`, to the end, with every `SAVEPOINT`, `RELEASE SAVEPOINT` and `BEGIN` line inside the slice removed (the pytest-django outer transaction turns service `atomic()` blocks into savepoints; request reads before the service's `atomic()` fall outside the slice) | lock-order tests |
 | `tests.clock.freeze` | `(monkeypatch, at: datetime) -> None`; patches `django.utils.timezone.now` | all |
 
 ### Models
@@ -428,11 +429,13 @@ Each service follows D2. The row that takes the write lock, and the 409 body on 
 
 The three two-owner race scenarios follow from steps 1 → 4 → 7 on the fresh read: the first committed change decides whether the loser is a non-member (404), now an admin (403) or still an owner (400).
 
-**Price PATCH.** `update_price` compares each raw field except `active`:
+**Price PATCH.** `update_price` compares each raw field except `active`, `id` and `organization` with the fresh row, after parsing it with the field objects create uses (`PriceSerializer().fields`); a parse failure counts as a change. Never Python `int()`, which accepts `1999.5` and `true`:
 
-- `currency` is compared after `normalize_currency`. A value that fails normalization counts as a change.
-- `unit_amount` is compared after `int()`. A value that fails `int()` counts as a change.
-- `product` is compared as `int` with `price.product_id`, with no lookup.
+- `currency` with `fields["currency"].to_internal_value`.
+- `unit_amount` and `interval_count` with their DRF `IntegerField.to_internal_value` (`1999.5` and `true` fail, `"1999.0"` parses to 1999); `None` equals null for `interval_count`.
+- `type` and `interval` with the serializer's `ChoiceField.to_internal_value`; `None` equals null.
+- `product` with `serializers.IntegerField().to_internal_value`, compared with `price.product_id`, with no lookup.
+- `active` is parsed with the serializer's `BooleanField`; a failure is a 400 on `active`. `active` true on an inactive price is a change.
 - Any difference → `BadRequest("A price cannot be changed after creation; only active can be set to false.")`.
 
 **Customer email clash.** `create_customer` and `update_customer` check `Customer.objects.filter(organization_id=..., email__iexact=email).exclude(pk=...)`. They then save inside a nested `atomic()` and map `IntegrityError` to the same 400.
@@ -445,7 +448,7 @@ The three two-owner race scenarios follow from steps 1 → 4 → 7 on the fresh 
   - `email` → `CharFilter(lookup_expr="iexact")`;
   - `archived` → `BooleanFilter(method=...)`; when given, it alone decides the result;
   - `include_archived=true` is handled in `get_queryset`.
-- **Audit log:** `object_type` → `CharFilter`, `object_id` → `NumberFilter`, both exact on stored columns. `select_related("actor")`.
+- **Audit log:** `object_type` → `CharFilter`, exact on the stored column. `object_id` → `CharFilter(method="filter_object_id")`, not `NumberFilter`: `NumberFilter` makes `DjangoFilterBackend` answer 400 for a non-numeric value, which the spec forbids. The method returns `queryset.none()` unless the value is all digits and at most `2**63 - 1`, else filters `object_id=int(value)`. `select_related("actor")`.
 
 ### Migrations (spec `migrations-and-checks`)
 
@@ -805,7 +808,7 @@ The `socket.socket.connect` patch test covers "Nothing is sent".
 
 - **SQLite serializes all writers.** Every guarded change takes a database-wide write lock. Throughput is one writer at a time, and a long `run_billing` period can push API writes to the 409 "being changed" responses after the `sqlite3` default busy timeout of 5 seconds. Each billing period is one short transaction, which limits this. It is accepted because R9 fixes SQLite.
 - **No-op UPDATEs have side effects.** `UPDATE t SET id = id` does not change `auto_now` fields, because `QuerySet.update` skips them. It does, however, count as a write for SQLite change counters. No triggers exist, so nothing observes it.
-- **Savepoints in tests.** Lock-order tests run inside pytest-django's outer transaction, so the "first statement" is `SAVEPOINT` followed by the `UPDATE`. `tests.sql.block_statements` filters savepoint statements. A test that forgets the helper will fail misleadingly.
+- **Savepoints in tests.** Lock-order tests run inside pytest-django's outer transaction, so the service's `atomic()` block starts with a `SAVEPOINT`, and the token lookup, membership read and `get_object()` run before it. `tests.sql.block_statements` slices from that first `SAVEPOINT` to its `RELEASE SAVEPOINT` and drops the savepoint lines, so its first statement is the lock `UPDATE`. A test that forgets the helper will fail misleadingly.
 - **Stored money counters can drift** if a future code path writes `Invoice` outside the services. Admin is view-only, and `assert_invoice_consistent` runs in money tests. Code that writes through the shell is not protected.
 - **Case-insensitive email is ASCII-only.** SQLite's `LOWER()` and `LIKE` (used by `iexact`) fold ASCII only. Two emails that differ only in non-ASCII case are treated as distinct by both the check and the constraint. They agree with each other, so there is never a 500.
 - **`audit` → `webhooks` import** breaks the layering in one documented place (D7). The alternative, a registry or signal, hides the fan-out.

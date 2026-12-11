@@ -1,0 +1,179 @@
+{
+  "generated_at": "2026-12-11T12:18:32.560036+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 1,
+    "name": "Token login reaches organization settings (walking skeleton)"
+  },
+  "round": 2,
+  "head_sha": "4403c78b3cac9593f97d844e4c5467dac4b714b0",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Tenant resolution, required_role, write_min_role, the get_object Http404\u2192NotFound conversion and the serializer context all live once, in TenantViewSetMixin (tenancy/viewsets.py). Role comparisons go only through ROLE_RANK and role_at_least (tenancy/roles.py, tenancy/permissions.py:14). OrganizationViewSet is thin (tenancy/views.py:7-14). Imports run views \u2192 viewsets \u2192 permissions/roles/models with no cycle. Names match the spec's interfaces. There are no writes yet, so there is no service layer to judge.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Assertions check exact bodies and DB state throughout. The 404 bodies are compared byte for byte. The backfill is tested forward and reverse through MigrationExecutor under transaction=True, with a finally block that migrates back to the leaf nodes. migrate and makemigrations --check run in subprocesses with a temporary DJANGO_DB_PATH. Gaps: nothing checks the per-request caching in resolve_tenant, and the Http404\u2192NotFound conversion in get_object and the 'organization' key in get_serializer_context are not tested in this block. Both have a consumer only from Block 3 on.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every acceptance criterion of Block 1 has a matching test, and each test hits its matching code: the settings keys and exact dict (tests/test_settings.py:21-40); token login, 400, 405 and 401 bodies; createsuperuser login; no signup routes; session cookie or Basic alone \u2192 401 + WWW-Authenticate; browser Accept \u2192 JSON and text/html \u2192 406 JSON; viewer read; default terms 30; identical 404 bodies; ownerless organization \u2192 404; POST /api/orgs/ \u2192 404; IntegrityError and ProtectedError; migrate on an empty file; makemigrations check; slug backfill; unique slug. The write_min_role read fallback over offered reads only is a documented clarification (implementation-notes.md), not a defect.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The settings route resolves with url_name 'org-settings' and kwargs {'org_slug': 'acme'} (tested). The router include sits after it on the same prefix. The models and the hand-written 0004 agree: SlugField's default max_length is 50, and test_models_and_migrations_agree runs makemigrations --check. config/views.py health keeps AllowAny and still returns JSON under the JSON-only renderer (tested). The test-file changes keep each test's assertion: `--no-imports` only removes the Django 5.2 auto-import banner from stdout, and the exact-dict check is stricter than before.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Block 1 has no guarded writes, so locking and rechecking do not apply yet. The database backstops are in place and tested: the payment_terms_days CheckConstraint, membership_unique_user_org (IntegrityError test), the unique slug (IntegrityError test) and PROTECT FKs (ProtectedError tests for user and organization). The backfill is deterministic (order_by id) and reversible. The score is 4 rather than 5 because the block has no lock paths to show.",
+      "confidence": 0.7
+    }
+  ],
+  "weighted_average": 4.5025,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.5"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "Nothing tests that resolve_tenant runs only once per request; the spec requires that it 'caches the result, so it runs once per request'. The code does it, but a regression would not fail any test.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "tenancy/viewsets.py:30-31 `if self.membership is not None: return` is the caching. No test calls resolve_tenant twice or counts its queries (for example, django_assert_num_queries around a GET /api/orgs/acme/).",
+      "dimension": "Test Quality",
+      "file_path": "tenancy/viewsets.py",
+      "line": 30,
+      "reviewers": [],
+      "finding_id": "B01-R2-F1",
+      "defect_class": "untested spec invariant",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "write_min_role's read fallback covers only the list/retrieve actions the class defines, not literally 'list and retrieve'. This narrows the spec text on purpose, and the implementation notes record it as SPEC_IMPACT: clarify.",
+      "severity": "Note",
+      "confidence": 0.75,
+      "evidence": "tenancy/viewsets.py:60-61 `reads = self._offered(READ_ACTIONS); return _lowest([self.min_roles.get(a, Role.VIEWER) for a in reads] or [Role.VIEWER])`. specs.md:299 says 'the minimum role of its reads'. Read literally, the tasks text ('over list and retrieve') would let an undefined list pull an admin-only retrieve viewset down to viewer. The implementer's reading matches the requirement's intent, and Block 9's AuditLogViewSet (both reads admin) gets 'admin' either way.\nREJECTED: Same deviation at the same place (tenancy/viewsets.py:60-61, the read fallback over only the list/retrieve actions the class offers) as B01-R1-X1, which was rejected earlier. It is deliberate, recorded as SPEC_IMPACT: clarify in implementation-notes item (3), and better than the literal text. The reviewer agrees the implementer's reading matches the intent. The fix belongs in the spec wording at respec, not in the code.",
+      "dimension": "Spec Compliance",
+      "file_path": "tenancy/viewsets.py",
+      "line": 60,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "documented spec clarification",
+      "other_locations": [
+        "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md:17"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Same deviation at the same place (tenancy/viewsets.py:60-61, the read fallback over only the list/retrieve actions the class offers) as B01-R1-X1, which was rejected earlier. It is deliberate, recorded as SPEC_IMPACT: clarify in implementation-notes item (3), and better than the literal text. The reviewer agrees the implementer's reading matches the intent. The fix belongs in the spec wording at respec, not in the code."
+    },
+    {
+      "claim": "Until Block 2 lands, OrganizationViewSet offers no unsafe action, so its write minimum is viewer. A viewer, member or admin sending DELETE or PUT to /api/orgs/<slug>/ therefore gets 405, while specs.md:403 says non-owners get 403. Block 2 adds partial_update with min_roles owner, its acceptance criteria cover this, and nothing in Block 1 claims the behaviour.",
+      "severity": "Note",
+      "confidence": 0.8,
+      "evidence": "tenancy/views.py:7-11 `class OrganizationViewSet(mixins.RetrieveModelMixin, TenantGenericViewSet): ... min_roles = {}`. The write_min_role path at tenancy/viewsets.py:57-61 finds no unsafe actions and returns viewer.\nREJECTED: Handled elsewhere in the build. In this block OrganizationViewSet offers only retrieve, so write_min_role returns viewer and an unsupported DELETE/PUT gets 405. That is correct for the routes this block defines, and none of its acceptance criteria claim 403 for writes. Block 2 adds partial_update with min_roles owner, which makes write_min_role return owner and gives non-owners 403 for unoffered methods. Block 2's acceptance criteria cover that. Nothing in this diff needs to change.",
+      "dimension": "Spec Compliance",
+      "file_path": "tenancy/views.py",
+      "line": 7,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "interim behaviour completed by a later block",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Handled elsewhere in the build. In this block OrganizationViewSet offers only retrieve, so write_min_role returns viewer and an unsupported DELETE/PUT gets 405. That is correct for the routes this block defines, and none of its acceptance criteria claim 403 for writes. Block 2 adds partial_update with min_roles owner, which makes write_min_role return owner and gives non-owners 403 for unoffered methods. Block 2's acceptance criteria cover that. Nothing in this diff needs to change."
+    },
+    {
+      "claim": "The backfill cuts a slugified name at 50 characters before checking for clashes, so a long name can end in a trailing hyphen (for example 'a'*49 + ' b' \u2192 'aaa\u2026a-'). The result is still a valid SlugField value, and the spec does not cover names this long.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "tenancy/migrations/0003_fill_organization_slug.py:8-9 `base = slugify(name) or \"org\"; candidate, n = base[:SLUG_MAX_LENGTH], 2`. Adding `.rstrip(\"-\")` after each slice would avoid it.\nREJECTED: The trailing-hyphen case can happen in principle (slugify of 'a'*49 + ' b' cut to 50 characters ends in '-'), but it has no practical effect and is not a spec deviation. 0001-0004 ship together in this new app, so the backfill only ever runs on rows inserted between 0002 and 0003, which in practice means the test. The result is still a valid, unique SlugField value. The spec does not cover names over 50 characters, and the truncation is declared in implementation-notes item (5). Adding rstrip('-') is a cosmetic preference.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "tenancy/migrations/0003_fill_organization_slug.py",
+      "line": 9,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "cosmetic edge case in data migration",
+      "other_locations": [
+        "tenancy/migrations/0003_fill_organization_slug.py:12"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The trailing-hyphen case can happen in principle (slugify of 'a'*49 + ' b' cut to 50 characters ends in '-'), but it has no practical effect and is not a spec deviation. 0001-0004 ship together in this new app, so the backfill only ever runs on rows inserted between 0002 and 0003, which in practice means the test. The result is still a valid, unique SlugField value. The spec does not cover names over 50 characters, and the truncation is declared in implementation-notes item (5). Adding rstrip('-') is a cosmetic preference."
+    },
+    {
+      "claim": "The declared test changes keep the original bar. Adding `--no-imports` to the shell subprocess only removes Django 5.2's auto-import banner and still asserts stdout == \"40\". The settings test now asserts TEST_REQUEST_DEFAULT_FORMAT and the exact seven-key dict, which is stricter than before.",
+      "severity": "Note",
+      "confidence": 0.85,
+      "evidence": "tests/test_migrations.py:39-50 `\"shell\", \"--no-imports\", \"-c\", ...; assert created.stdout.strip() == \"40\"`; tests/test_settings.py:31-40 `assert rf[\"TEST_REQUEST_DEFAULT_FORMAT\"] == \"json\"; assert rf == {...seven keys...}`\nREJECTED: This is a confirmation, not a defect. The reviewer checks that `--no-imports` (tests/test_migrations.py:42) keeps the stdout == '40' assertion, which restates B01-R1-X3. Its second point, that tests/test_settings.py:31-40 now asserts TEST_REQUEST_DEFAULT_FORMAT and the exact seven-key dict, shows the open finding B01-R1-F1 is already fixed in this diff. There is nothing new to fix.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_migrations.py",
+      "line": 42,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "verified declared test change",
+      "other_locations": [
+        "tests/test_settings.py:31"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a confirmation, not a defect. The reviewer checks that `--no-imports` (tests/test_migrations.py:42) keeps the stdout == '40' assertion, which restates B01-R1-X3. Its second point, that tests/test_settings.py:31-40 now asserts TEST_REQUEST_DEFAULT_FORMAT and the exact seven-key dict, shows the open finding B01-R1-F1 is already fixed in this diff. There is nothing new to fix."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "Nothing tests that resolve_tenant runs only once per request; the spec requires that it 'caches the result, so it runs once per request'. The code does it, but a regression would not fail any test.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "tenancy/viewsets.py:30-31 `if self.membership is not None: return` is the caching. No test calls resolve_tenant twice or counts its queries (for example, django_assert_num_queries around a GET /api/orgs/acme/).",
+      "dimension": "Test Quality",
+      "file_path": "tenancy/viewsets.py",
+      "line": 30,
+      "reviewers": [],
+      "finding_id": "B01-R2-F1",
+      "defect_class": "untested spec invariant",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B01-R1-F1",
+      "status": "resolved",
+      "evidence": "tests/test_settings.py:31-40 now asserts `rf[\"TEST_REQUEST_DEFAULT_FORMAT\"] == \"json\"` and `assert rf == {\"DEFAULT_PERMISSION_CLASSES\": [...], \"DEFAULT_FILTER_BACKENDS\": [...], \"DEFAULT_AUTHENTICATION_CLASSES\": [...], \"DEFAULT_RENDERER_CLASSES\": [...], \"DEFAULT_PAGINATION_CLASS\": ..., \"PAGE_SIZE\": 50, \"TEST_REQUEST_DEFAULT_FORMAT\": \"json\"}`. An extra key, or a missing TEST_REQUEST_DEFAULT_FORMAT, now fails the test."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

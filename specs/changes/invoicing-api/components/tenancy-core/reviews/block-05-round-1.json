@@ -1,0 +1,145 @@
+{
+  "generated_at": "2026-12-11T12:44:21.043285+00:00",
+  "kind": "review",
+  "block": {
+    "number": 5,
+    "name": "Members create, edit and list customers"
+  },
+  "round": 1,
+  "head_sha": "d8b8917c48741a5fd9a778ca2ac28571fd3aa02d",
+  "reviewed_sha": "d8b8917c48741a5fd9a778ca2ac28571fd3aa02d",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "All business rules (clash check, IntegrityError mapping, fresh re-read, role recheck) are in customers/services.py, in the same order as tenancy/services.py. Views only call services inside api_lock_conflict. Role comparisons go through Role and recheck_caller. customers imports only tenancy plus django/DRF. Names match the spec's interfaces (email_taken, create_customer, update_customer, CustomerViewSet, make_customer). No dead code or test-only production methods.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "tests/test_customers.py has 48 tests covering every acceptance criterion. Each checks exact status and body plus DB state. Fault injection goes through the real seams (hooks.before_transaction with real DB mutations, lock_row raising OperationalError(\"database is locked\"), email_taken -> False), and every injection also asserts the HTTP result and persisted state. Pagination boundaries (51 items, page 3, page 99) and lock order through block_statements are covered. There are small weak spots: `assert str(customer)` only checks truthiness, and no test covers `?archived=` with an empty value.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 5 Build item and acceptance criterion is in the diff: INSTALLED_APPS order, model fields and constraint, serializer fields and read_only_fields, service sequence and messages, CustomerFilter (iexact email, method-based archived), get_queryset with the list-only archived exclusion, router registration, make_customer. The 409 detail string matches the spec exactly. archived_at and organization in the body are ignored because of read_only_fields and the field list.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "config/urls.py registers customers on the single tenant_router with basename \"customers\". settings puts \"customers\" between tenancy and audit, which leaves room for Block 7's catalog. The migration matches the model. PROTECT on Customer.organization makes an organization delete raise ProtectedError, which test_organization_with_a_customer_cannot_be_deleted checks. The lock message is the organization one, matching the row actually locked.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Both writes call lock_row(Organization) inside atomic() before any re-read. recheck_caller re-reads the membership. The customer is re-read under the lock with a missing-row 404, and the clash is checked on post-lock data. The DB constraint backs up the check, and IntegrityError maps to the same 400 in a savepoint. The concurrency harness has no Block 5 scenario, but the block does not ask for one. The hook-based race (a clashing customer created before the transaction) is tested and gets 400.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 5.0,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 5.0"
+  },
+  "missing": [],
+  "extra": [
+    "tenancy/locking.py:15 now holds the ORGANIZATION_LOCKED constant, moved from tenancy/views.py. This refactor goes beyond the block's Build list, but it is harmless and every reference was updated."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "`?archived=` with an empty or non-boolean value (e.g. `?archived=` or `?archived=maybe`) skips the default exclusion of archived customers and also skips the archived filter, so the list includes archived customers. `_lists_archived` returns True whenever the key is present. django-filter's BooleanFilter (NullBooleanField) parses empty or unrecognised values to None, and FilterMethod returns the queryset unchanged for values in EMPTY_VALUES.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "customers/views.py:33-35: `params = self.request.query_params` / `return \"archived\" in params or params.get(\"include_archived\") == \"true\"`; customers/filters.py:8: `archived = django_filters.BooleanFilter(method=\"filter_archived\")`",
+      "dimension": "Spec Compliance",
+      "file_path": "customers/views.py",
+      "line": 35,
+      "reviewers": [],
+      "finding_id": "B05-R1-F1",
+      "defect_class": "default-hide bypassed by an unparseable filter value",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`_save` maps every IntegrityError to the email-clash 400, not just violations of customer_email_ci_per_org. The spec asks for this mapping, and other IntegrityErrors are currently unreachable: the serializer enforces non-null fields, and the organization is guaranteed to exist through the PROTECT membership that recheck_caller confirmed. A future column or constraint on Customer would still be misreported as an email clash.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "customers/services.py:39-43: `try: with transaction.atomic(): customer.save(**save_kwargs) except IntegrityError as exc: raise _clash() from exc`\nREJECTED: This restates the spec rather than finding a deviation from it. Build step 6 says: 'Save inside a nested `atomic()`. An `IntegrityError` there maps to the same 400.' The reviewer agrees that no other IntegrityError can be reached today: the serializer rejects null and blank fields, and the organization exists under the lock. The concern is about a hypothetical future column, not a defect in this diff.",
+      "dimension": "removed-behavior",
+      "file_path": "customers/services.py",
+      "line": 42,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "over-broad exception mapping",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates the spec rather than finding a deviation from it. Build step 6 says: 'Save inside a nested `atomic()`. An `IntegrityError` there maps to the same 400.' The reviewer agrees that no other IntegrityError can be reached today: the serializer rejects null and blank fields, and the organization exists under the lock. The concern is about a hypothetical future column, not a defect in this diff."
+    },
+    {
+      "claim": "test_customer_model_stores_required_non_blank_fields only checks that `str(customer)` is truthy, so it would not catch a wrong `__str__` format.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "tests/test_customers.py: `customer = make_customer(name=\"Acme Buyer\", email=\"buyer@example.com\")` / `assert str(customer)`\nREJECTED: The spec requires only that `Customer` defines `__str__`, which ruff DJ008 also enforces. It sets no output format, so there is no format for a stronger assertion to check. Asking for a more specific test of unspecified behaviour is a style preference, not a gap against the spec.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_customers.py",
+      "line": 77,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "weak assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec requires only that `Customer` defines `__str__`, which ruff DJ008 also enforces. It sets no output format, so there is no format for a stronger assertion to check. Asking for a more specific test of unspecified behaviour is a style preference, not a gap against the spec."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "`?archived=` with an empty or non-boolean value (e.g. `?archived=` or `?archived=maybe`) skips the default exclusion of archived customers and also skips the archived filter, so the list includes archived customers. `_lists_archived` returns True whenever the key is present. django-filter's BooleanFilter (NullBooleanField) parses empty or unrecognised values to None, and FilterMethod returns the queryset unchanged for values in EMPTY_VALUES.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "customers/views.py:33-35: `params = self.request.query_params` / `return \"archived\" in params or params.get(\"include_archived\") == \"true\"`; customers/filters.py:8: `archived = django_filters.BooleanFilter(method=\"filter_archived\")`",
+      "dimension": "Spec Compliance",
+      "file_path": "customers/views.py",
+      "line": 35,
+      "reviewers": [],
+      "finding_id": "B05-R1-F1",
+      "defect_class": "default-hide bypassed by an unparseable filter value",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: The block passed review. The judge accepted these findings and they are still open: fix them, and change nothing else.\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Minor] `?archived=` with an empty or non-boolean value (e.g. `?archived=` or `?archived=maybe`) skips the default exclusion of archived customers and also skips the archived filter, so the list includes archived customers. `_lists_archived` returns True whenever the key is present. django-filter's BooleanFilter (NullBooleanField) parses empty or unrecognised values to None, and FilterMethod returns the queryset unchanged for values in EMPTY_VALUES. (customers/views.py:35)\n  evidence: customers/views.py:33-35: `params = self.request.query_params` / `return \"archived\" in params or params.get(\"include_archived\") == \"true\"`; customers/filters.py:8: `archived = django_filters.BooleanFilter(method=\"filter_archived\")`\n  class: default-hide bypassed by an unparseable filter value\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "Now the fix: parse `archived` with the filter's own field, so the view and the filter agree on what counts as \"given\".Checking for the same mistake elsewhere in the code, then reviewing the diff.I fixed the finding: an empty or unreadable `?archived=` value no longer shows archived customers in the customer list. The block's tests pass (60 passed), and ruff check and format are clean.\n\n**Cause:** the view counted `archived` as given whenever the key was in the URL. The filter turns an empty value or one like `maybe` into \"no value\" and does nothing with it. So with `?archived=` or `?archived=maybe`, the view skipped hiding archived customers and the filter didn't filter either, and archived customers appeared.\n\n**Fix:**\n- `customers/filters.py` now has `CustomerFilter.archived_value(params)`. It reads the `archived` value with the same rules the filter uses, giving `True`, `False`, or `None` when the value is missing or not a yes/no value.\n- In `customers/views.py`, `_lists_archived` only treats `archived` as given when that returns `True` or `False`. Otherwise it falls back to the default: archived customers stay hidden unless `?include_archived=true` is set.\n\nBecause the view and the filter now read the value with the same rules, they can't disagree about whether `archived` was given.\n\n**Test:** I added `test_unparseable_archived_value_keeps_default_hiding` to `tests/test_customers.py`, run once with `\"\"` and once with `\"maybe\"`. With the bad value alone, the list shows only the active customer. With `include_archived=true` added, it shows both.\n\nThe diff also shows a change in `specs/.../reviews/block-05-round-1.json` (the `fix_brief` field). I didn't make it; it looks like the pipeline's own record.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_customers.py tests/test_locking.py tests/test_settings.py\nGREEN: 60 passed in 0.39s\nFILES: customers/filters.py, customers/views.py, tests/test_customers.py\nSURPRISES: none\nSPEC_IMPACT: none\n\nSEARCHED:\n- `?archived=` with an empty or unreadable value skipped hiding archived customers: I checked both branches of `CustomerViewSet._lists_archived` and `get_queryset` in `customers/views.py`. The `include_archived` branch requires exactly `\"true\"`, which matches the spec. I also checked `CustomerFilter.filter_archived` in `customers/filters.py` and searched the repo for other `query_params` / `in params` / `BooleanFilter` uses; there are none outside these two files.\n\nTEST CHANGE REQUIRED: tests/test_customers.py gains a parametrized regression test for requirement \"Customer list hides archived customers and filters\" (empty or unreadable `archived` keeps the default hiding)",
+    "success": true,
+    "timed_out": false,
+    "commit": null,
+    "searched": [
+      "`?archived=` with an empty or unreadable value skipped hiding archived customers: I checked both branches of `CustomerViewSet._lists_archived` and `get_queryset` in `customers/views.py`. The `include_archived` branch requires exactly `\"true\"`, which matches the spec. I also checked `CustomerFilter.filter_archived` in `customers/filters.py` and searched the repo for other `query_params` / `in params` / `BooleanFilter` uses; there are none outside these two files."
+    ],
+    "pass_kind": "fix_on_pass",
+    "kept": false,
+    "not_kept_reason": "the block no longer passes review: Spec-compliance verdict failed \u2014 misunderstood: [\"customers/filters.py:16 and customers/views.py:34 (confidence 0.85): this decides whether the archived exclusion is dropped. The docstring says the `archived` value is 'parsed as the filter parses it'. That holds only for 'true'/'false'/'True'/'False', ''/garbage and absent. The filter's form reads the value through NullBooleanSelect.value_from_datadict, but archived_value calls NullBooleanField.clean on the raw string, and the two disagree on '1', '0', '2' and '3'. As a result, `?archived=1` or `?archived=0` lists both active and archived customers, and `?archived=2` gives an empty list.\"]"
+  }
+}

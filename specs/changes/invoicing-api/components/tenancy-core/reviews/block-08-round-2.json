@@ -1,0 +1,230 @@
+{
+  "generated_at": "2026-12-11T13:08:05.100310+00:00",
+  "kind": "review",
+  "block": {
+    "number": 8,
+    "name": "Admins create prices that can only be deactivated"
+  },
+  "round": 2,
+  "head_sha": "0876f12003f467f40839e65ad30cc56bab682a12",
+  "reviewed_sha": "0876f12003f467f40839e65ad30cc56bab682a12",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Views only call services inside api_lock_conflict (catalog/views.py:67-80). Both price services follow hook, atomic, lock_row, recheck_caller, re-read, validate, save, audit. Price rules live only in catalog/validation.py and tenant FK scoping only in tenancy/fields.py. Roles are compared only through Role.ADMIN. catalog imports only tenancy and `from audit import services` (the sanctioned edge in tests/test_layering.py:13-21). _reread is generalized for both Product and Price instead of being duplicated, and its only callers (catalog/services.py:52,125) were updated.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Exact bodies and statuses are asserted throughout tests/test_prices.py. The 404 bodies for foreign and unknown ids are compared byte-for-byte (foreign.content == unknown.content). Refusals check that _fields and the AuditLog count are unchanged. The lock_row patch raises OperationalError('database is locked') and the test asserts the 409 bodies and persisted state. The re-checks mutate the DB through the real hook seam. The PATCH parse cases cover 1999.5, true and \"1999.0\". Lock order is checked through block_statements, and concurrency runs on the file-DB Barrier harness. One gap: no DB-level test covers a recurring row with interval_count NULL, which the constraint still allows.",
+      "confidence": 0.7
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "Every acceptance scenario has code and a test: create rules, currency upper-casing, Invalid pk for foreign or unknown products, tenant scoping, PATCH immutability after parsing, active parse error, refusal of reactivation, DELETE 405/403, the audit row, re-checks, 409s, concurrency, factories and viewer access. Points off because the Build section is not followed literally: the CheckConstraint adds interval__in, the integer fields gain max_value bounds the spec does not declare, and the implementation notes wrongly say the constraint is 'exactly as written'. Unknown PATCH keys are silently ignored, which is one reading of 'compare each other key of raw_data'.",
+      "confidence": 0.7
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 4,
+      "evidence": "The router registration (config/urls.py), the regenerated single catalog/migrations/0001_initial.py that matches the model constraint, and the 409 messages naming the row actually locked (organization for create, price for PATCH) all fit together. One seam: MAX_UNIT_AMOUNT=2**31-1 is narrower than the column range Django enforces on SQLite (django/db/backends/sqlite3/operations.py:386-391 returns (0, 9223372036854775807) for PositiveIntegerField). Block 11's PriceAddForm ModelForm will therefore accept unit_amount values the API refuses.",
+      "confidence": 0.65
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 4,
+      "evidence": "lock_row runs before every re-read: Organization on create, Price on PATCH. The test asserts UPDATE \"tenancy_organization\" and UPDATE \"catalog_price\" come first. Immutability and the active state are decided on the fresh read, two concurrent deactivations produce exactly one audit row, and PROTECT FKs plus the CheckConstraint back up the checks. One gap: the CHECK still lets a recurring row with interval_count NULL through, because `NULL >= 1` is unknown and a CHECK accepts unknown. The implementer fixed the analogous NULL problem for interval (models.py:38-40 comment) but not this one.",
+      "confidence": 0.7
+    }
+  ],
+  "weighted_average": 4.07,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.1"
+  },
+  "missing": [],
+  "extra": [
+    "catalog/models.py:41 adds `interval__in=[\"month\", \"year\"]` to the recurring branch of the CheckConstraint. The Build section says the constraint is `Q(type=\"recurring\", interval__isnull=False, interval_count__gte=1)`. The migration differs from the spec as a result.",
+    "catalog/serializers.py:16-29 adds `max_value` bounds (MAX_UNIT_AMOUNT=2_147_483_647, MAX_INTERVAL_COUNT=32_767) to unit_amount and interval_count. The spec declares `IntegerField(min_value=0)` and `IntegerField(allow_null=True, required=False)`.",
+    "catalog/serializers.py:46 adds `extra_kwargs = {\"interval\": {\"allow_blank\": False}}`, which the Build section does not list. This closes B08-R1-F1.",
+    "catalog/services.py:112-119 adds a Mapping guard that returns a non_field_errors 400 for PATCH bodies that are not objects. This closes B08-R1-F2."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The implementation notes say the CheckConstraint was implemented exactly as the spec wrote it, but the model and migration add an `interval__in` term the spec does not have.",
+      "severity": "Minor",
+      "confidence": 0.8,
+      "evidence": "implementation-notes.md: 'I implemented the constraint exactly as written.' vs catalog/models.py: `interval__isnull=False, interval__in=[\"month\", \"year\"], interval_count__gte=1,` and the migration's `('interval__in', ['month', 'year'])`",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md",
+      "line": 82,
+      "reviewers": [],
+      "finding_id": "B08-R2-F1",
+      "defect_class": "inaccurate self-report of a spec deviation",
+      "other_locations": [
+        "catalog/models.py:41",
+        "catalog/migrations/0001_initial.py:38"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": true,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "MAX_UNIT_AMOUNT = 2_147_483_647 is described as the column's upper bound for avoiding SQLite overflow. Django on SQLite allows PositiveIntegerField up to 2**63-1, so the API refuses values that the database and Block 11's admin ModelForm will accept.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "catalog/serializers.py: `# Upper bounds of the columns (PositiveIntegerField, PositiveSmallIntegerField), so an oversized integer gets a 400 instead of overflowing SQLite's INTEGER on insert.` / `MAX_UNIT_AMOUNT = 2_147_483_647`. .venv django/db/backends/sqlite3/operations.py:386-391 returns (0, 9223372036854775807) for PositiveIntegerField and PositiveSmallIntegerField.",
+      "dimension": "Integration Coherence",
+      "file_path": "catalog/serializers.py",
+      "line": 18,
+      "reviewers": [],
+      "finding_id": "B08-R2-F2",
+      "defect_class": "API/admin validation bound divergence; inaccurate comment",
+      "other_locations": [
+        "catalog/serializers.py:19"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": true,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The price_interval_matches_type CHECK still accepts a recurring row with interval_count NULL. The implementer added an explicit NULL guard for interval but not for interval_count, so the database alone does not enforce that recurring prices have an interval_count.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "catalog/models.py: `# \\`in\\` refuses a blank interval; \\`isnull\\` is still needed because a CHECK passes when \\`NULL IN (...)\\` is unknown.` followed by `interval_count__gte=1,` with no `interval_count__isnull=False`. The implementer's own note confirms that recurring with a null interval_count passes. tests/test_prices.py bad_rows has no {type: recurring, interval: month, interval_count: None} case.\nREJECTED: This is the same defect at the same place as B08-R1-X2: the spec's recurring branch lets a NULL interval_count through the CHECK. That gap comes from the spec, the implementer disclosed it in implementation-notes.md, and the serializer (`validate_price_fields`) and the service both still refuse such a price. The fix added an `interval__in` term for the blank-interval bug, but that does not turn the spec's interval_count gap into a new defect in this diff.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "catalog/models.py",
+      "line": 42,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "CHECK constraint NULL hole",
+      "other_locations": [
+        "catalog/migrations/0001_initial.py:38"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is the same defect at the same place as B08-R1-X2: the spec's recurring branch lets a NULL interval_count through the CHECK. That gap comes from the spec, the implementer disclosed it in implementation-notes.md, and the serializer (`validate_price_fields`) and the service both still refuse such a price. The fix added an `interval__in` term for the blank-interval bug, but that does not turn the spec's interval_count gap into a new defect in this diff."
+    },
+    {
+      "claim": "A price PATCH silently ignores unknown keys (for example {\"foo\": 1}), returning 200. The spec says to compare each other key of raw_data except id and organization.",
+      "severity": "Minor",
+      "confidence": 0.4,
+      "evidence": "catalog/services.py:_changes_other_field iterates only `comparisons` (PRICE_COMPARED_FIELDS + product) `if key in raw_data`. Keys outside that set are never inspected. The implementer declared this in SURPRISES.\nREJECTED: This restates B08-R1-X3, which was already rejected. Spec step 6 names a parser for each compared field. An unknown key has no parser and no column, so ignoring it is a reasonable reading, and the implementer disclosed it. The scope diff did not change `_changes_other_field`.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/services.py",
+      "line": 158,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "ambiguous spec reading",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B08-R1-X3, which was already rejected. Spec step 6 names a parser for each compared field. An unknown key has no parser and no column, so ignoring it is a reasonable reading, and the implementer disclosed it. The scope diff did not change `_changes_other_field`."
+    },
+    {
+      "claim": "create_price sets organization=product.organization on a product loaded without select_related. This issues an extra lazy SELECT on tenancy_organization while holding the write lock, when the already-loaded `organization` argument has the same pk because of the filter.",
+      "severity": "Note",
+      "confidence": 0.55,
+      "evidence": "catalog/services.py: `product = Product.objects.filter(pk=product_id, organization=organization).first()` then `organization=product.organization,`\nREJECTED: The Build section says organization 'is set from `product.organization`', and the code does exactly that. The single extra SELECT, made inside an already-short transaction on SQLite, is a negligible style or performance preference, not a defect. create_price was also not touched by the scope diff.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "catalog/services.py",
+      "line": 103,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unnecessary query inside lock",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The Build section says organization 'is set from `product.organization`', and the code does exactly that. The single extra SELECT, made inside an already-short transaction on SQLite, is a negligible style or performance preference, not a defect. create_price was also not touched by the scope diff."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The implementation notes say the CheckConstraint was implemented exactly as the spec wrote it, but the model and migration add an `interval__in` term the spec does not have.",
+      "severity": "Minor",
+      "confidence": 0.8,
+      "evidence": "implementation-notes.md: 'I implemented the constraint exactly as written.' vs catalog/models.py: `interval__isnull=False, interval__in=[\"month\", \"year\"], interval_count__gte=1,` and the migration's `('interval__in', ['month', 'year'])`",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md",
+      "line": 82,
+      "reviewers": [],
+      "finding_id": "B08-R2-F1",
+      "defect_class": "inaccurate self-report of a spec deviation",
+      "other_locations": [
+        "catalog/models.py:41",
+        "catalog/migrations/0001_initial.py:38"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": true,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "MAX_UNIT_AMOUNT = 2_147_483_647 is described as the column's upper bound for avoiding SQLite overflow. Django on SQLite allows PositiveIntegerField up to 2**63-1, so the API refuses values that the database and Block 11's admin ModelForm will accept.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "catalog/serializers.py: `# Upper bounds of the columns (PositiveIntegerField, PositiveSmallIntegerField), so an oversized integer gets a 400 instead of overflowing SQLite's INTEGER on insert.` / `MAX_UNIT_AMOUNT = 2_147_483_647`. .venv django/db/backends/sqlite3/operations.py:386-391 returns (0, 9223372036854775807) for PositiveIntegerField and PositiveSmallIntegerField.",
+      "dimension": "Integration Coherence",
+      "file_path": "catalog/serializers.py",
+      "line": 18,
+      "reviewers": [],
+      "finding_id": "B08-R2-F2",
+      "defect_class": "API/admin validation bound divergence; inaccurate comment",
+      "other_locations": [
+        "catalog/serializers.py:19"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": true,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B08-R1-F1",
+      "status": "resolved",
+      "evidence": "catalog/serializers.py: `extra_kwargs = {\"interval\": {\"allow_blank\": False}}` makes the ChoiceField reject ''. The CHECK adds `interval__in=[\"month\", \"year\"]`. Tests cover create with {interval: ''} for both types, expecting '\"\" is not a valid choice.', and DB bad_rows with interval ''."
+    },
+    {
+      "finding_id": "B08-R1-F2",
+      "status": "resolved",
+      "evidence": "catalog/services.py:112-119: `if not isinstance(raw_data, Mapping): raise ValidationError({\"non_field_errors\": [f\"Invalid data. Expected a dictionary, but got {type(raw_data).__name__}.\"]})`. Tested by test_patch_body_that_is_not_an_object_is_refused for int, str and list."
+    },
+    {
+      "finding_id": "B08-R1-F3",
+      "status": "resolved",
+      "evidence": "catalog/serializers.py: `unit_amount = serializers.IntegerField(min_value=0, max_value=MAX_UNIT_AMOUNT)` and `interval_count = serializers.IntegerField(allow_null=True, required=False, max_value=MAX_INTERVAL_COUNT)`. Tests post 2**63 and expect 400s. The bound chosen (2**31-1) is narrower than SQLite's range; that is raised as a separate finding."
+    },
+    {
+      "finding_id": "B08-R1-F4",
+      "status": "resolved",
+      "evidence": "tests/test_prices.py test_invalid_create_is_refused_with_the_field_error adds `({\"type\": \"recurring\", \"interval\": \"\", \"interval_count\": 1}, {\"interval\": ['\"\" is not a valid choice.']})` and `({\"interval\": \"\"}, ...)`."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: The block passed review. The judge accepted these findings and they are still open: fix them, and change nothing else.\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Minor] The implementation notes say the CheckConstraint was implemented exactly as the spec wrote it, but the model and migration add an `interval__in` term the spec does not have. (specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md:82)\n  evidence: implementation-notes.md: 'I implemented the constraint exactly as written.' vs catalog/models.py: `interval__isnull=False, interval__in=[\"month\", \"year\"], interval_count__gte=1,` and the migration's `('interval__in', ['month', 'year'])`\n  class: inaccurate self-report of a spec deviation; also at: catalog/models.py:41, catalog/migrations/0001_initial.py:38\n- [Minor] MAX_UNIT_AMOUNT = 2_147_483_647 is described as the column's upper bound for avoiding SQLite overflow. Django on SQLite allows PositiveIntegerField up to 2**63-1, so the API refuses values that the database and Block 11's admin ModelForm will accept. (catalog/serializers.py:18)\n  evidence: catalog/serializers.py: `# Upper bounds of the columns (PositiveIntegerField, PositiveSmallIntegerField), so an oversized integer gets a 400 instead of overflowing SQLite's INTEGER on insert.` / `MAX_UNIT_AMOUNT = 2_147_483_647`. .venv django/db/backends/sqlite3/operations.py:386-391 returns (0, 9223372036854775807) for PositiveIntegerField and PositiveSmallIntegerField.\n  class: API/admin validation bound divergence; inaccurate comment; also at: catalog/serializers.py:19\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "I've fixed the bound in the serializer. Next I'm adding a test that the largest value the column holds is accepted, then I'll fix the notes.Now the implementation notes.Both findings are fixed, and the block's three test files pass (82 tests).\n\n**Finding 1: the notes misreported the constraint.** In `implementation-notes.md`, the Block 8 implementer entry now says the recurring branch of the check constraint has an extra `interval__in=[\"month\", \"year\"]` term that the spec doesn't have, so the database refuses a blank or unknown `interval`. The note about a recurring row with a null `interval_count` passing the constraint is still there. The constraint itself (in the model and the migration) is unchanged.\n\n**Finding 2: the API's upper bounds didn't match the database.** `catalog/serializers.py` no longer hardcodes `2_147_483_647` and `32_767`. `MAX_UNIT_AMOUNT` and `MAX_INTERVAL_COUNT` now come from `_column_max(field_name)`, which reads the limit from the model field's own maximum-value validator. Django sets that limit from the database backend, and the admin form applies the same validator, so the API and admin now accept the same values. On SQLite both limits are 9223372036854775807 (2**63-1). Anything larger still gets a 400 instead of crashing SQLite on insert. The comment now states this correctly.\n\n**Test changes in `tests/test_prices.py`:**\n- The two oversized-value cases that send 2**63 still expect a 400, but the message now gives the new limit, 9223372036854775807.\n- New test `test_create_accepts_the_largest_values_the_columns_hold`: creating a price with `unit_amount` and `interval_count` both at 2**63-1 gets 201, and the values are saved.\n\n`ruff check` and `makemigrations --check` are clean. The unrelated change already present in `reviews/block-08-round-2.json` is not mine and I left it alone.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_factories.py tests/test_prices.py tests/test_viewer_access.py\nGREEN: 82 passed in 1.32s\nFILES: catalog/serializers.py, tests/test_prices.py, specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md\nSURPRISES: The PATCH comparison in `update_price` parses values with `to_internal_value`, which does not apply the maximum, so changing the bound does not affect PATCH. A value too big to parse still counts as a change.\nSPEC_IMPACT: none\n\nSEARCHED:\n- Notes misreporting the constraint: the rest of the Block 8 entries in `implementation-notes.md` (looked for \"exactly as\" and \"as written\"), the constraint in `catalog/models.py` and in `catalog/migrations/0001_initial.py`.\n- Hardcoded bounds: both constants and both serializer fields in `catalog/serializers.py`, a search of all project `.py` and `.md` files for `2147`, `32767`, `MAX_UNIT`, `max_value` and `overflow`, the PATCH parsing in `catalog/services.py` `update_price`, and the backend's integer range for these column types in the `.venv` Django source.\n\nTEST CHANGE REQUIRED: tests/test_prices.py, for requirement \"Price creation and validation\": the two oversized-value cases in test_invalid_create_is_refused_with_the_field_error expected limits of 2147483647 and 32767, which refused values the database and the admin form accept (the accepted finding). They now expect 9223372036854775807. Also added test_create_accepts_the_largest_values_the_columns_hold.",
+    "success": true,
+    "timed_out": false,
+    "commit": "f66ef88b906b133fe2cb32afb0caf9f719c38789",
+    "searched": [
+      "Notes misreporting the constraint: the rest of the Block 8 entries in `implementation-notes.md` (looked for \"exactly as\" and \"as written\"), the constraint in `catalog/models.py` and in `catalog/migrations/0001_initial.py`.",
+      "Hardcoded bounds: both constants and both serializer fields in `catalog/serializers.py`, a search of all project `.py` and `.md` files for `2147`, `32767`, `MAX_UNIT`, `max_value` and `overflow`, the PATCH parsing in `catalog/services.py` `update_price`, and the backend's integer range for these column types in the `.venv` Django source."
+    ],
+    "pass_kind": "fix_on_pass",
+    "kept": true
+  }
+}
