@@ -25,3 +25,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   (1) The line serializers' `description` has a 500-character limit taken from the model field; the spec said only `CharField()`, and without the limit an over-long description would be stored and the saved line would then fail `full_clean()`. (2) The `update_line`/`delete_line` signatures carry no organization, so the services read `line.invoice.organization_id` before the hook point to pass to `lock_invoice`. (3) `update_draft` now writes `discount_percent` only when it actually changes, so a no-op discount `PATCH` no longer bumps `updated_at`. (4) `InvoiceViewSet.get_queryset` now preloads lines (`prefetch_related("lines")`), since every invoice read includes them.
+
+## Block 2 — Invoice lines with half-up money arithmetic (refactorer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The new mixin has to come first in the bases, ahead of DRF's `CreateModelMixin` and the project's `PatchUpdateMixin`, because both define `create`/`partial_update`. The spec's base list for `LineItemViewSet` stays intact after it.

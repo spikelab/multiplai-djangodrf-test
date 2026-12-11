@@ -51,10 +51,11 @@ def _require_draft(invoice: Invoice) -> None:
         raise Conflict(DRAFT_ONLY)
 
 
-def _lock_draft(invoice: Invoice, actor) -> Invoice:
+def _lock_draft(invoice: Invoice, actor, *, not_found: Exception) -> Invoice:
+    """`lock_invoice` for a member's draft change; the fresh invoice must be a draft."""
     fresh = lock_invoice(
         invoice.pk,
-        not_found=NotFound(),
+        not_found=not_found,
         actor=actor,
         organization_id=invoice.organization_id,
         min_role=Role.MEMBER,
@@ -105,7 +106,7 @@ def update_draft(*, invoice: Invoice, data: dict, actor) -> Invoice:
     """Change a draft's `customer` and `discount_percent`; other keys in `data` are ignored."""
     hooks.before_transaction("invoicing.update_draft", invoice_id=invoice.pk)
     with transaction.atomic():
-        fresh = _lock_draft(invoice, actor)
+        fresh = _lock_draft(invoice, actor, not_found=NotFound())
         changed = []
         customer = data.get("customer")
         # Sending back the current customer does not set it, so it is not checked.
@@ -129,7 +130,7 @@ def delete_draft(*, invoice: Invoice, actor) -> None:
     """Delete a draft; its lines go with it."""
     hooks.before_transaction("invoicing.delete_draft", invoice_id=invoice.pk)
     with transaction.atomic():
-        _lock_draft(invoice, actor).delete()
+        _lock_draft(invoice, actor, not_found=NotFound()).delete()
 
 
 def _linkable_price(price_id: int, *, invoice: Invoice) -> Price:
@@ -155,14 +156,11 @@ def add_line(*, invoice: Invoice, data: dict, actor) -> LineItem:
     `data["unit_amount"]` is used only when no price is linked."""
     hooks.before_transaction("invoicing.add_line", invoice_id=invoice.pk)
     with transaction.atomic():
-        fresh = lock_invoice(
-            invoice.pk,
+        fresh = _lock_draft(
+            invoice,
+            actor,
             not_found=ValidationError({"invoice": [INVALID_PK.format(pk=invoice.pk)]}),
-            actor=actor,
-            organization_id=invoice.organization_id,
-            min_role=Role.MEMBER,
         )
-        _require_draft(fresh)
         price = data.get("price")
         unit_amount = data.get("unit_amount")
         if price is not None:
