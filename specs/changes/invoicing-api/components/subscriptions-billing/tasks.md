@@ -155,7 +155,7 @@ Refusals, each leaving subscription and invoice counts unchanged:
 - A member's create and a viewer's create each get 403 `{"detail": "You do not have permission to perform this action."}`.
 
 Rollback and lock handling:
-- With `invoicing.services.finalize_invoice` patched to raise `RuntimeError`, the request raises. The subscription and invoice counts are unchanged.
+- With `invoicing.services.finalize_invoice` patched to raise `InvoiceStateConflict("Cannot finalize an invoice with status 'open'.")` (a real finalize refusal, not a locked-database error), the response is 409 `{"detail": "Cannot finalize an invoice with status 'open'."}`. The subscription and invoice counts, the `InvoiceSequence` row and the audit count are unchanged.
 - With `invoicing.services.bump_sequence` patched to raise `OperationalError("database is locked")`, the response is 409 `{"detail": "The subscription is being changed by another request. Try again."}`. The subscription and invoice counts, the `InvoiceSequence` row and the audit count are unchanged.
 - Under `CaptureQueriesContext`, `tests.sql.block_statements` shows the first statement is an `UPDATE` of `tenancy_organization`. Every `SELECT` of the membership, customer, price and product comes after it.
 
@@ -202,7 +202,7 @@ This block adds `PATCH /api/orgs/<slug>/subscriptions/<id>/` for admins and owne
 4. Re-read the subscription with its price.
 5. If `price_id` is given, re-read that price with `select_related("product")` in the organization. A missing row raises `{"price": [INVALID_PK…]}`.
 6. If `price_id` is `None` or equals `fresh.price_id`, return `fresh` with nothing written and no audit row.
-7. If status is `canceled`, raise `Conflict(ALREADY_CANCELED)`.
+7. If `fresh.status == SubscriptionStatus.CANCELED`, raise `Conflict(ALREADY_CANCELED)`.
 8. Call `check_price_rules(new_price)`.
 9. If currency, `interval` or `interval_count` differ from the current price, raise `ValidationError({"price": [PRICE_MISMATCH]})`.
 10. Set `fresh.price = new_price`, call `save_fields(fresh, ["price"])`, and record `subscription.price_changed` with `str(old_price_id)` and `str(new_price_id)`.
@@ -268,11 +268,11 @@ This block adds `POST /api/orgs/<slug>/subscriptions/<id>/cancel/` for admins an
 2. Open `atomic()` and call `lock_row(Subscription, pk)`.
 3. When `require_role` is not `None`, call `recheck_caller(organization_id=subscription.organization_id, user=actor, min_role=require_role)`.
 4. Re-read the subscription.
-5. If it is `canceled`, raise `Conflict(ALREADY_CANCELED)`.
+5. If `fresh.status == SubscriptionStatus.CANCELED`, raise `Conflict(ALREADY_CANCELED)`.
 6. With `at_period_end` true:
    - if `cancel_at_period_end` is already set, raise `Conflict(ALREADY_SCHEDULED)`;
    - otherwise set it, call `save_fields(fresh, ["cancel_at_period_end"])`, and record `subscription.cancel_scheduled` (`active` → `active`).
-7. With `at_period_end` false: set status `canceled`, call `save_fields(fresh, ["status"])`, and record `subscription.canceled` (`active` → `canceled`).
+7. With `at_period_end` false: set `fresh.status = SubscriptionStatus.CANCELED`, call `save_fields(fresh, ["status"])`, and record `subscription.canceled` (`active` → `canceled`).
 
 It never writes the period fields and never touches invoices.
 
@@ -332,7 +332,7 @@ This block adds `manage.py run_billing [--now <ISO datetime>]`. It bills each du
 - `handle` calls `billing.run(now=..., stdout=self.stdout, stderr=self.stderr)` and writes `summary.line()` once with `self.stdout.write`.
 
 **`run` loop.**
-- It lists `Subscription.objects.filter(status="active", current_period_end__lte=now).order_by("id").values_list("id", "current_period_end")`.
+- It lists `Subscription.objects.filter(status=SubscriptionStatus.ACTIVE, current_period_end__lte=now).order_by("id").values_list("id", "current_period_end")`.
 - For each `(sid, expected)`, it loops:
   1. Call `hooks.before_transaction("subscriptions.billing_period", subscription_id=sid)`.
   2. Call `outcome = bill_next_period(...)`.
@@ -345,10 +345,10 @@ This block adds `manage.py run_billing [--now <ISO datetime>]`. It bills each du
 
 **`bill_next_period`.** It runs in one `transaction.atomic()`:
 1. `locking.lock_row(Subscription, sid)`, then re-read the subscription with `select_related("price", "price__product", "customer", "organization")` and no `select_for_update`.
-2. Status not `active` → `NOT_ACTIVE`.
+2. `fresh.status != SubscriptionStatus.ACTIVE` → `NOT_ACTIVE`.
 3. `current_period_start >= expected_start` → `SKIPPED_ALREADY_BILLED`, carrying the re-read `current_period_end`.
 4. `current_period_end > now` → `NOT_DUE`.
-5. If `cancel_at_period_end` is set: set status `canceled` with `save_fields(fresh, ["status"])`, record `subscription.canceled` (`active` → `canceled`, actor `None`), and return `CANCELED`. The period fields are left as they are.
+5. If `cancel_at_period_end` is set: set `fresh.status = SubscriptionStatus.CANCELED` with `save_fields(fresh, ["status"])`, record `subscription.canceled` (`active` → `canceled`, actor `None`), and return `CANCELED`. The period fields are left as they are.
 6. If `refusal_reason(fresh)` returns a reason → `REFUSED(reason)`.
 7. Otherwise bill the period:
    - set `start = current_period_end` and `end = period_end(start, …anchor)`;
@@ -409,7 +409,7 @@ Fresh read and transaction scope:
 - `block_statements` on a one-period run shows the first statement is an `UPDATE` of `subscriptions_subscription`. Every subscription `SELECT` for the checks comes after it.
 - A hook at `"subscriptions.billing_period"` that cancels the subscription through `cancel_subscription(at_period_end=False)` gives no invoice and no `subscription.renewed` row. Exactly one `subscription.canceled` row exists, and the summary shows `subscriptions_billed=0` and `periods_skipped=0`.
 - A hook that calls `bill_next_period` itself for the listed period gives `periods_skipped=1`, one invoice and one `subscription.renewed` row for that period, and a single advance.
-- With `finalize_invoice` patched to raise on the second of two due periods, the first period's invoice, its `invoice.finalized` row, its `subscription.renewed` row and its advance are committed. The second period has none of these.
+- With `finalize_invoice` patched to raise `InvoiceStateConflict("Cannot finalize an invoice with status 'open'.")` on the second of two due periods (the run ends with that error), the first period's invoice, its `invoice.finalized` row, its `subscription.renewed` row and its advance are committed. The second period has none of these.
 - With `finalize_invoice` patched to raise `InvoiceStateConflict("Cannot finalize an invoice with status 'open'.")`, the run raises that error. The period has nothing written, and the periods are unchanged.
 
 Timestamps and summary:
@@ -420,7 +420,7 @@ Invoice link tails from Block 1: after the client-sent and admin-posted link att
 
 Stop and resume:
 - `test_S1_killed_run_resumes`: the hook raises `RuntimeError` before the second of three subscriptions. The rerun bills only the other two, and `(subscription, period_start, issued_at, total)` equals `reference_run`.
-- `test_S2_error_inside_period_leaves_nothing`: `finalize_invoice` raises once. After the first run that period has no invoice, no `invoice.finalized` row, no `subscription.renewed` row and no advance. After the rerun, `(subscription, period_start, period_end, issued_at, due_at, total)` equals the reference.
+- `test_S2_error_inside_period_leaves_nothing`: `finalize_invoice` raises `InvoiceStateConflict("Cannot finalize an invoice with status 'open'.")` once, which ends the first run (not a locked-database error, so Block 6 does not turn it into a skip). After the first run that period has no invoice, no `invoice.finalized` row, no `subscription.renewed` row and no advance. After the rerun, `(subscription, period_start, period_end, issued_at, due_at, total)` equals the reference.
 - `test_S3_second_run_does_nothing`: the second run reports `subscriptions_billed=0 invoices_created=0`. The invoice count is unchanged, and both the invoice and subscription value sets equal the reference.
 - `test_S5_price_change_applies_forward_only`:
   - after a PATCH from the 1000 price to a compatible 1500 price, two runs (one at each period end) give the first invoice its total of 1000 and its original line;
@@ -460,9 +460,9 @@ This block makes `run_billing` survive a locked database and a period that somet
 - A locked database inside `resolve_conflict` stops the subscription with no extra count.
 
 **`resolve_conflict`.** It runs in a new `atomic()` and first calls `lock_row(Subscription, sid)`. It then re-reads the subscription and the existing `Invoice` for `(sid, period_start)`. The first matching case decides the outcome:
-1. `canceled` → `NOT_ACTIVE`.
+1. `fresh.status == SubscriptionStatus.CANCELED` → `NOT_ACTIVE`.
 2. `current_period_start >= period_start` → `ADVANCED` with the re-read end.
-3. `cancel_at_period_end` → set `canceled` with `save_fields(fresh, ["status"])`, record `subscription.canceled` with a null actor, and return `CANCELED`. The periods are unchanged.
+3. `cancel_at_period_end` → set `fresh.status = SubscriptionStatus.CANCELED` with `save_fields(fresh, ["status"])`, record `subscription.canceled` with a null actor, and return `CANCELED`. The periods are unchanged.
 4. `refusal_reason(fresh)` returns a reason → `REFUSED(reason)`.
 5. `not is_accepted_period_invoice(invoice, fresh)` → `REFUSED(f"invoice {invoice.pk} for period {period_start.isoformat()} cannot be used")`.
 6. Otherwise advance both period fields to `[period_start, period_end(period_start, …))` without touching any invoice, record `subscription.renewed` (old start → new start ISO, null actor), and return `ADVANCED` with the new end.
@@ -472,7 +472,7 @@ The loop treats `ADVANCED` as: set `expected = outcome.current_period_end`, cont
 **`is_accepted_period_invoice`** returns true when all of these hold:
 - the invoice's organization and customer match the subscription's;
 - `invoice.currency == subscription.price.currency`;
-- `invoice.status` is in `{"open", "paid", "uncollectible"}`.
+- `invoice.status` is in `{InvoiceStatus.OPEN, InvoiceStatus.PAID, InvoiceStatus.UNCOLLECTIBLE}` (`invoicing.models.InvoiceStatus`).
 
 **Acceptance criteria** (`tests/test_billing_overlap.py`)
 
