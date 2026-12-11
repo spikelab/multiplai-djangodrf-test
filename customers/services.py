@@ -1,10 +1,14 @@
 """Guarded writes of the customers app."""
 
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
+from audit import services as audit_services
 from customers.models import Customer
+from customers.serializers import CustomerSerializer
 from tenancy import hooks, locking
+from tenancy.exceptions import BadRequest
 from tenancy.guard import recheck_caller
 from tenancy.models import Organization
 from tenancy.roles import Role
@@ -78,4 +82,34 @@ def update_customer(*, customer: Customer, actor, data: dict) -> Customer:
             setattr(fresh, field, data[field])
         if sent:
             _save(fresh, update_fields=sent)
+    return fresh
+
+
+def archive_customer(*, customer: Customer, actor) -> Customer:
+    """Archive a customer, locking its row and checking against the fresh read."""
+    hooks.before_transaction("customers.archive_customer", customer_id=customer.pk)
+    with transaction.atomic():
+        locking.lock_row(Customer, customer.pk)
+        recheck_caller(organization_id=customer.organization_id, user=actor, min_role=Role.MEMBER)
+        fresh = (
+            Customer.objects.select_for_update()
+            .select_related("organization")
+            .filter(pk=customer.pk, organization_id=customer.organization_id)
+            .first()
+        )
+        if fresh is None:
+            raise NotFound()
+        if fresh.archived_at is not None:
+            raise BadRequest("Customer is already archived.")
+        fresh.archived_at = timezone.now()
+        fresh.save(update_fields=["archived_at"])
+        audit_services.record_event(
+            fresh.organization,
+            actor,
+            "customer.archived",
+            fresh,
+            "active",
+            "archived",
+            CustomerSerializer(fresh).data,
+        )
     return fresh
