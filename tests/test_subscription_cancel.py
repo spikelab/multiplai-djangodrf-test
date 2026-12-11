@@ -456,3 +456,31 @@ def test_cancel_with_a_stale_instance_keeps_an_advanced_period(sub):
     rows = list(_rows(sub, "subscription.canceled"))
     assert len(rows) == 1
     assert rows[0].actor_id is None
+
+
+def test_scheduled_cancel_with_a_stale_instance_keeps_an_advanced_period(sub):
+    services = require("subscriptions.services")
+    assert callable(getattr(services, "cancel_subscription", None)), "Implement cancel_subscription"
+    stale = _subscription_model().objects.get(pk=sub.pk)
+    advanced_start = sub.current_period_end
+    advanced_end = advanced_start + timedelta(days=28)
+    _subscription_model().objects.filter(pk=sub.pk).update(
+        current_period_start=advanced_start, current_period_end=advanced_end
+    )
+
+    result = services.cancel_subscription(
+        subscription=stale, at_period_end=True, actor=None, require_role=None
+    )
+
+    assert isinstance(result, _subscription_model())
+    assert (result.status, result.cancel_at_period_end) == ("active", True)
+    after = _state(sub)
+    assert (after["status"], after["cancel_at_period_end"]) == ("active", True)
+    assert (after["current_period_start"], after["current_period_end"]) == (
+        advanced_start,
+        advanced_end,
+    )
+    rows = list(_rows(sub, "subscription.cancel_scheduled"))
+    assert len(rows) == 1
+    assert rows[0].actor_id is None
+    assert not _rows(sub, "subscription.canceled").exists()
