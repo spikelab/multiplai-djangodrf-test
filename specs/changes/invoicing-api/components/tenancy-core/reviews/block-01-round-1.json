@@ -169,10 +169,11 @@
     "report": "I fixed the one accepted finding, and the block's tests pass (45 passed).\n\nThe REST_FRAMEWORK setting in `config/settings.py` was already correct, so the only change is to the settings test. In `tests/test_settings.py` I added two assertions after the existing six checks:\n- `TEST_REQUEST_DEFAULT_FORMAT` must equal `\"json\"`.\n- `REST_FRAMEWORK` must equal exactly the seven required keys and values, so an extra key or a dropped key now fails the test.\n\nI only added lines to the test file; no existing line changed. `git diff` also lists a change to a review file (`block-01-round-1.json`) that I didn't make \u2014 the pipeline wrote it.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_auth.py tests/test_migrations.py tests/test_organization_settings.py tests/test_settings.py tests/test_tenancy_models.py tests/test_tenant_viewsets.py\nGREEN: 45 passed in 1.23s\nFILES: tests/test_settings.py\nSURPRISES: none\nSPEC_IMPACT: none\n\nSEARCHED:\n- incomplete settings assertion: I checked every settings test in `tests/test_settings.py` (REST_FRAMEWORK, INSTALLED_APPS, MIDDLEWARE, AUTH_USER_MODEL, DATABASES engine and path) and searched `tests/` and `config/` for any other REST_FRAMEWORK or TEST_REQUEST_DEFAULT_FORMAT assertions. The REST_FRAMEWORK test was the only one that checked a subset of keys; MIDDLEWARE was already compared as the whole list.\n\nTEST CHANGE REQUIRED: tests/test_settings.py adds assertions that REST_FRAMEWORK holds TEST_REQUEST_DEFAULT_FORMAT \"json\" and exactly its seven keys, for requirement \"Page-number pagination at 50 per page\" (adjudicated finding: incomplete settings assertion)",
     "success": true,
     "timed_out": false,
-    "commit": null,
+    "commit": "34e9f6d8e9e0be2f249f9bf9d733e32fe04e6e5c",
     "searched": [
       "incomplete settings assertion: I checked every settings test in `tests/test_settings.py` (REST_FRAMEWORK, INSTALLED_APPS, MIDDLEWARE, AUTH_USER_MODEL, DATABASES engine and path) and searched `tests/` and `config/` for any other REST_FRAMEWORK or TEST_REQUEST_DEFAULT_FORMAT assertions. The REST_FRAMEWORK test was the only one that checked a subset of keys; MIDDLEWARE was already compared as the whole list."
     ],
-    "pass_kind": "fix_on_pass"
+    "pass_kind": "fix_on_pass",
+    "kept": true
   }
 }
