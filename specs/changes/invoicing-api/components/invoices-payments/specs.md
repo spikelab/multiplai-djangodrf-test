@@ -176,7 +176,7 @@ An invoice's `currency` SHALL be writable only on create. A `currency` sent on u
 - **AND** no invoice is created
 
 ### Requirement: Archived customers cannot be invoiced
-Setting an invoice's customer through the invoice API to a customer whose `archived_at` is set SHALL be refused, both on create and on a draft `PATCH`. The check is made only when the invoice API sets the customer, and it is made against the fresh read of the customer described in "Balance and state changes are serialized and checked against a fresh read". Finalizing a draft whose customer was archived after the draft was created SHALL be allowed. The finalize service does not check whether the customer is archived. What `run_billing` does for a subscription whose customer is archived is specified by `subscriptions-billing`.
+Setting an invoice's customer through the invoice API to a customer whose `archived_at` is set SHALL be refused, both on create and on a draft `PATCH`. The check is made only when the invoice API sets the customer, and it is made against the fresh read of the customer described in "Balance and state changes are serialized and checked against a fresh read". A draft `PATCH` sets the customer only when the `customer` it sends differs from the draft's `customer` on the fresh read of the draft. A draft `PATCH` that sends the draft's current customer, for example from a client that sends back the full invoice with a changed `discount_percent`, does not set the customer: the value is treated as unchanged and is not checked, even if that customer has since been archived. Finalizing a draft whose customer was archived after the draft was created SHALL be allowed. The finalize service does not check whether the customer is archived. What `run_billing` does for a subscription whose customer is archived is specified by `subscriptions-billing`.
 
 #### Scenario: Archived customer refused
 - **WHEN** a member of `acme` creates an invoice for an archived `acme` customer
@@ -187,6 +187,11 @@ Setting an invoice's customer through the invoice API to a customer whose `archi
 - **WHEN** a member sends `PATCH` with `{"customer": <archived acme customer id>}` to a draft
 - **THEN** the response is 400 with body `{"customer": ["Customer is archived."]}`
 - **AND** the draft's `customer` is the one the test read before the request
+
+#### Scenario: Draft PATCH sending its current, since archived, customer
+- **WHEN** a draft with one line of quantity 1, `unit_amount` 1000 and `tax_rate` 0 exists for an active customer, the customer is then archived, and a member sends `PATCH` with `{"customer": <that customer's id>, "discount_percent": "10"}` to the draft
+- **THEN** the response is 200 and shows the same `customer`, `discount_percent` `"10.00"`, `discount` 100 and `total` 900
+- **AND** a fresh read from the database shows the same values
 
 #### Scenario: Draft finalized after its customer is archived
 - **WHEN** a draft with one line exists for an active customer, the customer is then archived, and an admin posts to `finalize/` for the draft
@@ -217,6 +222,7 @@ Setting an invoice's customer, on create or on a draft `PATCH`, to a customer of
 
 On line edit, `price` and `unit_amount` SHALL follow these rules:
 - On a line that links a price, a `unit_amount` sent without `price` SHALL be ignored, without an error. The line keeps the amount copied from its price, and the link stays.
+- A `price` equal to the line's current `price` on the fresh read of the line does not set `price`. The request is handled as if no `price` were sent: the price is not checked, even if it has since been deactivated, the link stays, and a `unit_amount` sent in the same request is ignored under the rule above. A client that sends back the full line with a changed `quantity` therefore gets the response it would get without `price`.
 - A `price` set to another price SHALL be checked as on create, and the line's `unit_amount` SHALL be copied from the new price. Any `unit_amount` sent in the same request is ignored.
 - A `price` set to null SHALL be allowed. It removes the link. The line's `unit_amount` becomes the value sent in the same request, or keeps its current value when none is sent.
 - On a line with no price, a `unit_amount` sent without `price` SHALL be applied.
@@ -277,6 +283,11 @@ A line read SHALL show `id`, `invoice`, `description`, `quantity`, `unit_amount`
 - **WHEN** a draft has a line linked to an active `EUR` price whose `unit_amount` is 1999, and a member sends `PATCH` with `{"unit_amount": 1}` to that line
 - **THEN** the response is 200 and shows `unit_amount` 1999 and `price` the same price id
 - **AND** the invoice's totals match what the test read before the request
+
+#### Scenario: Line PATCH sending its current, since deactivated, price
+- **WHEN** a draft with `discount_percent` 0 has a line of quantity 1 and `tax_rate` 0 linked to a `EUR` price whose `unit_amount` is 1999, an admin then deactivates that price, and a member sends `PATCH` with `{"price": <that price's id>, "quantity": 3, "unit_amount": 1}` to that line
+- **THEN** the response is 200 and shows `price` the same price id, `quantity` 3, `unit_amount` 1999 and `total` 5997
+- **AND** a fresh read from the database shows the same values
 
 #### Scenario: Line switched to another price
 - **WHEN** a draft has a line linked to an active `EUR` price whose `unit_amount` is 1999, and a member sends `PATCH` with `{"price": <another active EUR price of acme with unit_amount 500>, "unit_amount": 1}` to that line
@@ -578,6 +589,8 @@ The other foreign keys of this component SHALL use these `on_delete` rules:
 
 Deleting a price, payment or invoice that one of these records points at is therefore refused with `django.db.models.ProtectedError`, including in Django admin, and nothing is deleted.
 
+Django admin SHALL be view-only for adding and changing `Invoice`, `LineItem`, `Payment`, `Refund`, `CreditNote` and `InvoiceSequence`, as it is for `AuditLog`. Staff can open the changelist and change page of each of these models, but Django admin's add and change permissions SHALL be false for all six, whatever the invoice's status, so their add pages and a posted change form return 403 and change nothing. This covers every field of `Invoice`, including `number`, `status`, the totals and amounts, and the `subscription`, `period_start` and `period_end` fields that `subscriptions-billing` adds. No admin page of another model SHALL offer an inline that adds or changes rows of these six models. Admin therefore cannot create an invoice or a money record, change an invoice's number, status, amounts or lines, or change an `InvoiceSequence` row, and the numbering, draft-only and amount-limit rules of this component hold for every record admin shows. Invoices and money records are created and changed only through this component's API and services and through `subscriptions-billing`.
+
 Issued invoices and money records SHALL not be deleted in Django admin. For an invoice whose status is not `draft`, a line of such an invoice, and every `Payment`, `Refund`, `CreditNote` and `InvoiceSequence` row, Django admin's delete permission SHALL be false, so its delete page returns 403. Django admin SHALL offer no bulk delete action for `Invoice`, `LineItem`, `Payment`, `Refund`, `CreditNote` or `InvoiceSequence`. A draft invoice, with its lines, can still be deleted from its own admin delete page.
 
 An organization's `InvoiceSequence` `last_number` is never lowered, and deleting an invoice never changes it. A number used by an invoice that is later deleted, by any means, is therefore still never issued again while the organization's `InvoiceSequence` row exists.
@@ -600,6 +613,12 @@ An organization's `InvoiceSequence` `last_number` is never lowered, and deleting
 - **WHEN** a superuser sends `GET` and then `POST` to the Django admin delete page of an open invoice, a line of that invoice, a payment, a refund, a credit note and `acme`'s `InvoiceSequence` row
 - **THEN** each response is 403
 - **AND** every one of those rows still exists, and the changelist of each of the six models offers no `delete_selected` action
+
+#### Scenario: Django admin refuses adding and changing invoicing records
+- **WHEN** a superuser sends `GET` to the Django admin add page of each of `Invoice`, `LineItem`, `Payment`, `Refund`, `CreditNote` and `InvoiceSequence`, and posts the change form of an open invoice with a different `number` and `status`, of a draft invoice with a different `discount_percent`, of a line of the open invoice with a different `quantity`, of a payment with a larger `amount`, and of `acme`'s `InvoiceSequence` row with a lower `last_number`
+- **THEN** each response is 403
+- **AND** the row counts of the six models and every field of the posted rows match what the test read before the requests
+- **AND** `GET` on the change page of the open invoice returns 200
 
 #### Scenario: Draft deleted in Django admin
 - **WHEN** a superuser posts the Django admin delete confirmation for a draft invoice with one line

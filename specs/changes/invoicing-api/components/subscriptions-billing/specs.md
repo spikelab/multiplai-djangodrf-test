@@ -78,7 +78,7 @@ The `subscriptions` app SHALL provide a `Subscription` model with these fields: 
 
 The `subscription` foreign key SHALL use `on_delete=PROTECT`. A subscription that has invoices therefore cannot be deleted, including from Django admin, and its invoices, their numbers and their money records stay as they are.
 
-Only this component sets these three fields. The invoice API SHALL show `subscription` (an id), `period_start` and `period_end` on every invoice read, null for invoices not made by this component. On the invoice API they SHALL be read-only, like the other server-set invoice fields: values a client sends for them on create or on a draft PATCH are ignored, without an error. This component defines these fields and owns the tests of this read-only rule, because `invoices-payments` is built before this component and its PR has no `Subscription` model, no subscription link on invoices and no `run_billing`.
+Only this component sets these three fields, through subscription create and `run_billing`. The invoice API SHALL show `subscription` (an id), `period_start` and `period_end` on every invoice read, null for invoices not made by this component. On the invoice API they SHALL be read-only, like the other server-set invoice fields: values a client sends for them on create or on a draft PATCH are ignored, without an error. In Django admin, the `Invoice` add and change pages SHALL show these three fields read-only, so an operator cannot set or change them there; values posted for them are not applied. This component defines these fields and owns the tests of this read-only rule, because `invoices-payments` is built before this component and its PR has no `Subscription` model, no subscription link on invoices and no `run_billing`.
 
 #### Scenario: Second invoice for the same period is refused by the database
 - **WHEN** an invoice already exists for subscription S with `period_start` P, and a second invoice with subscription S and `period_start` P is inserted
@@ -106,6 +106,12 @@ Only this component sets these three fields. The invoice API SHALL show `subscri
 - **WHEN** a member creates an invoice sending `subscription` set to subscription S's id and `period_start` and `period_end` set to S's next period, and separately sends a PATCH with those values to a draft
 - **THEN** the create response is 201 and the PATCH response is 200, and both show `subscription`, `period_start` and `period_end` null
 - **AND** a fresh read from the database shows the same null values
+- **AND** a later `run_billing` past S's `current_period_end` bills S's next period and reports `periods_skipped=0`
+
+#### Scenario: Subscription link read-only in Django admin
+- **WHEN** a superuser posts the Django admin change form of a draft invoice with `subscription` set to subscription S's id and `period_start` and `period_end` set to S's next period, and posts the Invoice add form with the same values
+- **THEN** a fresh read of the draft, and of any invoice the add form created, shows `subscription`, `period_start` and `period_end` null
+- **AND** the Invoice change page shows the three fields without an input for them
 - **AND** a later `run_billing` past S's `current_period_end` bills S's next period and reports `periods_skipped=0`
 
 ### Requirement: Subscription factories
@@ -267,6 +273,12 @@ Create, price PATCH and cancel SHALL each run inside one `transaction.atomic` bl
 - Create SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged. Only then does it re-read the customer, the price and the price's product, and check them against that fresh read, never against an instance read earlier. A create that races with a customer archive or a price or product deactivation waits until that change commits, and then gets the 400 its fresh read calls for under "Create refuses invalid customers and prices", such as `{"customer": ["Customer is archived."]}`. It creates no subscription, no invoice and no audit row, and makes no `InvoiceSequence` change.
 - Each request SHALL write only the fields it changes: PATCH writes `price`, cancel writes `status` or `cancel_at_period_end`. None of them writes the period fields, so a period that `run_billing` has advanced is never overwritten.
 
+After taking the write lock, create, PATCH and cancel SHALL also re-read the requesting user's membership in the organization, and check the caller against that fresh read, never against a role or membership read earlier in the request. These caller checks come before every other check of the request, in this order, and the first that fails decides the response:
+1. The caller no longer has a membership in the organization: 404 with body `{"detail": "Not found."}`.
+2. The caller's current role is below `admin`: 403 with body `{"detail": "You do not have permission to perform this action."}`.
+
+A request refused by these checks changes nothing: no subscription row or field, no invoice, no `InvoiceSequence` change and no audit row. For create, the finalize service of `invoices-payments` is called only after these checks pass, with the requesting user as the acting user; this is how this component checks its own caller for that service.
+
 On SQLite only one writer can commit at a time. If the database reports that it is locked (`django.db.OperationalError` whose message contains `database is locked`) anywhere in the request's transaction, including when the write lock cannot be taken within SQLite's busy timeout and inside the `invoices-payments` finalize service during create, the transaction SHALL be rolled back and the response SHALL be 409 with body `{"detail": "The subscription is being changed by another request. Try again."}`. Such a request changes nothing: no subscription row or field, no invoice, no `InvoiceSequence` change and no audit row. It SHALL never get 500. A request that waits for the lock and then finds a changed state gets the response that state calls for, such as 409 `Subscription is already canceled.`
 
 #### Scenario: Locked database on cancel
@@ -287,7 +299,22 @@ On SQLite only one writer can commit at a time. If the database reports that it 
 #### Scenario: Create takes the write lock before the re-read
 - **WHEN** a test captures the SQL of an admin's subscription create with `CaptureQueriesContext`
 - **THEN** the first statement after the create's transaction begins is an `UPDATE` of the organization's row
-- **AND** every `SELECT` of the customer, the price and the product made for the create's checks comes after that `UPDATE`
+- **AND** every `SELECT` of the caller's membership, the customer, the price and the product made for the create's checks comes after that `UPDATE`
+
+#### Scenario: Caller demoted before the create's transaction
+- **WHEN** an admin POSTs an active customer and a valid price, and a hook the test installs in the subscription service changes that admin's membership to `member` after the request's first role check and before its transaction starts
+- **THEN** the response is 403 with `{"detail": "You do not have permission to perform this action."}`
+- **AND** the subscription and invoice counts, the organization's `InvoiceSequence` row and the audit row count match what the test read before the hook ran, and no `invoice.finalized` row names that admin
+
+#### Scenario: Caller demoted before a price change or cancel
+- **WHEN** an admin PATCHes `price` to a compatible price on one subscription, and separately POSTs `cancel/` with `{"at_period_end": false}` on another, and for each request a hook the test installs in the subscription service changes that admin's membership to `viewer` after the request's first role check and before its transaction starts
+- **THEN** each response is 403 with `{"detail": "You do not have permission to perform this action."}`
+- **AND** both subscriptions keep the `price_id`, status and `cancel_at_period_end` the test read before the requests, and the audit row count matches what the test counted before the hooks ran
+
+#### Scenario: Caller removed before a cancel
+- **WHEN** an admin POSTs `cancel/` with an empty body on an `active` subscription, and a hook the test installs in the subscription service deletes that admin's membership after the request's first role check and before its transaction starts
+- **THEN** the response is 404 with `{"detail": "Not found."}`
+- **AND** the subscription keeps status `active` and `cancel_at_period_end` false, and no `subscription.cancel_scheduled` row exists for it
 
 #### Scenario: Customer archived before the create's transaction
 - **WHEN** an admin POSTs an active customer and a valid price, and a hook the test installs in the subscription service archives that customer after the request's first validation and before its transaction starts
@@ -472,15 +499,23 @@ The write lock serializes each period with API changes to the subscription and w
 - **AND** that period has no invoice, no `invoice.finalized` row and no `subscription.renewed` row, and the subscription keeps the period fields the test read before the run
 
 ### Requirement: Uniqueness conflict counted as skipped
-If inserting a period's invoice raises `IntegrityError` on the (`subscription`, `period_start`) constraint, the run SHALL roll back that period's transaction and count the period as skipped. In a new transaction, it SHALL then take SQLite's write lock with an update to the subscription's row that leaves its values unchanged, and only then re-read the subscription:
+If inserting a period's invoice raises `IntegrityError` on the (`subscription`, `period_start`) constraint, the run SHALL roll back that period's transaction and count the period as skipped. In a new transaction, it SHALL then take SQLite's write lock with an update to the subscription's row that leaves its values unchanged, and only then re-read the subscription and the existing invoice for that period. This re-read follows the same fresh-read rules as a period under "One transaction per subscription period", never acting on an instance read earlier in the run. The period stays counted as skipped once in every case below, and the first case that applies decides what the run does:
 
+- If the subscription is now `canceled`, the run writes nothing for it and goes on with the next subscription.
 - If the subscription's `current_period_start` is already at or past that period's start, the run continues from the re-read period.
-- Otherwise an invoice for that period already exists, but the subscription has not advanced. This state can only come from an invoice written outside `run_billing`, for example through the unscoped Django admin, because `run_billing` commits each invoice together with its period advance. The run SHALL take the existing invoice as that period's invoice. It advances `current_period_start` and `current_period_end` to that period without creating or changing any invoice, and records `subscription.renewed`.
+- If the subscription's `cancel_at_period_end` is now set, the run cancels it under "Cancel at period end during the run": it sets status `canceled`, records `subscription.canceled`, counts it in `subscriptions_canceled`, and leaves its period fields as they were. It does not advance the period.
+- If the subscription fails a check in "Renew due subscriptions", the run writes nothing for it, writes the stderr line that requirement gives, does not advance it, and goes on with the next subscription.
+- If the existing invoice is not an accepted period invoice (defined below), the run writes nothing for the subscription and does not advance it. It writes one line to stderr, `run_billing: subscription <id> not billed: invoice <invoice id> for period <period_start> cannot be used`, and goes on with the next subscription. Later runs meet the same conflict and report it the same way until an operator resolves it.
+- Otherwise the run SHALL take the existing invoice as that period's invoice. It advances `current_period_start` and `current_period_end` to that period without creating or changing any invoice, and records `subscription.renewed`.
 
-The run then goes on repeating for that subscription until `current_period_end` > now, so later due periods are billed and `cancel_at_period_end` applies. Later runs therefore never meet the same conflict again. Any other error, apart from a locked database, rolls back the current period and ends the run with that error; periods already committed stay committed.
+An accepted period invoice belongs to the subscription's organization and customer, has the currency of the subscription's current price, and has status `open`, `paid` or `uncollectible`. A draft or a void invoice is not accepted, because a draft can still be deleted and a void invoice bills nothing.
+
+An invoice for a period whose subscription has not advanced can only come from code outside `run_billing`, the API and Django admin, such as the Django shell: `run_billing` commits each invoice together with its period advance, the invoice API ignores the subscription link fields, and Django admin shows them read-only (see "Invoices link to a subscription period").
+
+When the run continues from the re-read period or advances past the existing invoice, it then goes on repeating for that subscription until `current_period_end` > now, so later due periods are billed and `cancel_at_period_end` applies. Later runs therefore never meet the same conflict again for a period the run has advanced past. Any other error, apart from a locked database, rolls back the current period and ends the run with that error; periods already committed stay committed.
 
 #### Scenario: Period already invoiced elsewhere
-- **WHEN** subscription S is two periods behind, an invoice for S's next period has been inserted outside `run_billing` while S's period has not advanced, and the run reaches S
+- **WHEN** subscription S is two periods behind, an `open` invoice of S's organization, customer and currency for S's next period has been inserted outside `run_billing` while S's period has not advanced, and the run reaches S
 - **THEN** the run completes and reports 1 period skipped
 - **AND** that period still has exactly one invoice, the one inserted before the run, with the number and total the test read before the run
 - **AND** S's period has advanced past that period, S's second due period has one new invoice, and other due subscriptions in the same run are billed
@@ -488,6 +523,22 @@ The run then goes on repeating for that subscription until `current_period_end` 
 #### Scenario: Later runs are not stuck
 - **WHEN** after that run, `run_billing` runs again at a `--now` one period later
 - **THEN** it bills exactly S's next period with one new invoice and reports `periods_skipped=0`
+
+#### Scenario: Unusable existing invoice is not taken
+- **WHEN** four subscriptions are each one period behind, and through the ORM the test inserts for each one's next period, without advancing it, a draft invoice, a void invoice, an `open` invoice of another customer of the same organization, and an `open` invoice in another currency, and then `run_billing` runs
+- **THEN** the run completes without raising and reports `periods_skipped=4`
+- **AND** each of the four subscriptions keeps the period fields the test read before the run, has no new invoice and no new `subscription.renewed` row, and each inserted invoice keeps the status, number and total the test read before the run
+- **AND** stderr contains one line beginning `run_billing: subscription <id> not billed: invoice` for each of the four subscriptions
+
+#### Scenario: Subscription canceled between the conflict and the re-read
+- **WHEN** subscription S is one period behind, an `open` invoice of S's organization, customer and currency for S's next period has been inserted without advancing S, and a hook the test installs in `run_billing` cancels S through the cancel service with `at_period_end` false after the period's transaction rolls back and before the re-read transaction starts
+- **THEN** the run completes and reports `periods_skipped=1`
+- **AND** S reads `canceled` with the period fields the test read before the run, and no `subscription.renewed` row exists for S
+
+#### Scenario: Cancel scheduled between the conflict and the re-read
+- **WHEN** subscription S is one period behind, an `open` invoice of S's organization, customer and currency for S's next period has been inserted without advancing S, and a hook the test installs in `run_billing` cancels S through the cancel service with `at_period_end` true after the period's transaction rolls back and before the re-read transaction starts
+- **THEN** the run completes and reports `periods_skipped=1` and `subscriptions_canceled=1`
+- **AND** S reads `canceled` with the period fields the test read before the run, one `subscription.canceled` row with a null actor exists for S, and no `subscription.renewed` row exists for S
 
 ### Requirement: Summary line
 The run SHALL write exactly one summary line to stdout in this form:
@@ -536,12 +587,12 @@ After a price change, periods billed later SHALL use the new price, and invoices
 - **AND** the set of compared values equals the reference
 
 ### Requirement: S4 – overlapping runs bill once
-Overlapping runs SHALL bill each period at most once. When a period has already been invoiced elsewhere, the run SHALL count it as skipped, keep exactly one invoice for it, and move the subscription on to its later periods. When the database is locked by another run, the run SHALL count the period as skipped and a later run bills it. On SQLite only one writer can commit at a time, so the test shows both cases without two real processes: it inserts the period's invoice before the run, or patches the invoice insert to report a locked database. The test is named `test_S4_…`.
+Overlapping runs SHALL bill each period at most once. When a period has already been invoiced elsewhere by an accepted period invoice (see "Uniqueness conflict counted as skipped"), the run SHALL count it as skipped, keep exactly one invoice for it, and move the subscription on to its later periods. When the database is locked by another run, the run SHALL count the period as skipped and a later run bills it. On SQLite only one writer can commit at a time, so the test shows both cases without two real processes: it inserts an `open` invoice of the subscription's organization, customer and currency for the period before the run, or patches the invoice insert to report a locked database. The test is named `test_S4_…`.
 
 The reference is a database billed by one uninterrupted run of the same data at the same `--now`, with no inserted invoice and no patch. The compared values are the set of (subscription, period_start, issued_at, total) of every invoice, leaving out the skipped (subscription, period_start) pair in the inserted-invoice case. Invoice numbers and `created_at` are not compared.
 
 #### Scenario: Losing run skips an invoiced period
-- **WHEN** an invoice for a due subscription's next period is inserted, without advancing the subscription, and then `run_billing` runs
+- **WHEN** an `open` invoice of a due subscription's organization, customer and currency for its next period is inserted, without advancing the subscription, and then `run_billing` runs
 - **THEN** the summary reports `periods_skipped=1`
 - **AND** the (subscription, period_start) pair has exactly one invoice, the inserted one
 - **AND** all other invoices equal the reference on the compared values, including the skipped subscription's later periods

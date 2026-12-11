@@ -75,6 +75,16 @@ An admin or owner SHALL change `url`, `event_types` and `active` with PATCH or P
 
 Outside the API, deliveries SHALL be kept too. The foreign key from `WebhookDelivery` to `WebhookEndpoint` SHALL use `on_delete=PROTECT`. Deleting an endpoint that has at least one delivery SHALL therefore be refused, whether a staff user deletes it in Django admin, or a staff user deletes its organization in Django admin and the delete would reach the endpoint. Nothing is deleted in that case: the organization, the endpoint and its deliveries all stay. An endpoint with no deliveries MAY be deleted in Django admin.
 
+Endpoint create, PUT and PATCH through the API are guarded changes under the shared rule in "SQLite stays the database" (tenancy-core). Each SHALL run with its audit row in one `transaction.atomic` block. The first statement inside that block SHALL take SQLite's write lock with an update that leaves the stored values unchanged: for create, an update to the organization's row; for PUT and PATCH, an update to the endpoint's row. Only then SHALL it re-read the caller's membership in the organization and, for PUT and PATCH, the endpoint's row. Every check SHALL be made against that fresh read, never against a role, membership or endpoint read earlier in the request. The checks run in this order, and the first that fails decides the response:
+1. The caller no longer has a membership in the organization: 404 with body `{"detail": "Not found."}`.
+2. The caller's current role is below `admin`: 403 with body `{"detail": "You do not have permission to perform this action."}`.
+3. For PUT and PATCH, the endpoint no longer exists: 404 with body `{"detail": "Not found."}`.
+4. For PUT and PATCH, the values sent are compared with the endpoint's freshly read values. When all are equal, the response is 200 and no audit row is written. Otherwise the change is applied, and the `webhook_endpoint.updated` row's from_state is taken from the freshly read `active`.
+
+A concurrent create, PUT or PATCH therefore waits until the first one commits and then is checked against the committed state. A request whose caller was removed by a membership change that commits first gets the step 1 response, and one whose caller was demoted below `admin` gets the step 2 response. A PATCH or PUT whose values already equal the stored ones once the other request has committed gets 200 and writes no audit row. A refused request writes no change and no audit row, and no request SHALL get a 500 or a raw database-locked error.
+
+If the write lock still cannot be taken when SQLite's busy timeout expires, the request SHALL be rolled back, change nothing and write no audit row. A create SHALL then get 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and a PUT or PATCH SHALL get 409 with body `{"detail": "The webhook endpoint is being changed by another request. Try again."}`.
+
 #### Scenario: Deactivating keeps existing deliveries
 - **WHEN** the test records the ids of the deliveries listed for an endpoint, then an admin PATCHes the endpoint with `{"active": false}`
 - **THEN** `GET /api/orgs/<slug>/webhook-deliveries/` still lists every recorded id with the same status and attempts as before
@@ -101,8 +111,28 @@ Outside the API, deliveries SHALL be kept too. The foreign key from `WebhookDeli
 - **WHEN** an endpoint has no deliveries, and a superuser posts the confirmation of its delete page in Django admin
 - **THEN** the endpoint no longer exists
 
+#### Scenario: Endpoint writes take the write lock first
+- **WHEN** a test captures the SQL that an admin's endpoint create and an admin's endpoint PATCH each run, with `CaptureQueriesContext`
+- **THEN** for the create, the first statement run inside the atomic block is an `UPDATE` of the organization's row, and for the PATCH an `UPDATE` of the endpoint's row
+- **AND** every `SELECT` of the caller's membership and of the endpoint made for the checks comes after that `UPDATE`
+
+#### Scenario: Two deactivations at the same time
+- **WHEN** an active endpoint on a file-based SQLite database is PATCHed by two threads that a transactional test releases together, each sending `{"active": false}` as an admin
+- **THEN** both responses are 200 with `active` false, and neither is 500
+- **AND** exactly one new `webhook_endpoint.updated` audit row exists for the endpoint, with from_state `active` and to_state `inactive`
+
+#### Scenario: Caller demoted or removed before the change is made
+- **WHEN** an admin PATCHes an endpoint with `{"active": false}`, and a hook the test installs in the endpoint service changes that admin's membership to `member` after the request's first role check and before its transaction starts; and separately an admin creates an endpoint, and such a hook deletes that admin's membership
+- **THEN** the PATCH response is 403 with body `{"detail": "You do not have permission to perform this action."}`, and the create response is 404 with body `{"detail": "Not found."}`
+- **AND** the endpoint is still active, no new endpoint exists, and the audit table row count matches what the test counted before the requests
+
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the unchanged-values updates inside endpoint create and endpoint PATCH to raise `django.db.OperationalError("database is locked")`, and an admin creates an endpoint and PATCHes an existing one with `{"active": false}`
+- **THEN** the create response is 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and the PATCH response is 409 with body `{"detail": "The webhook endpoint is being changed by another request. Try again."}`, and neither is 500
+- **AND** the endpoint count, the existing endpoint's fields and the audit table row count match what the test read before the requests
+
 ### Requirement: Webhook state changes are audited
-Every state change of a webhook endpoint or delivery made through the API, by redeliver or by `record_attempt` SHALL write one audit row through `record_event`, in the same transaction as the change, with the endpoint or delivery as the audited object. The actions SHALL be: `webhook_endpoint.created` on create; `webhook_endpoint.updated` on a PUT or PATCH that changes at least one stored value, including a change of `active`; `webhook_delivery.redelivered` on redeliver; `webhook_delivery.succeeded` when `record_attempt` sets `status = succeeded`; and `webhook_delivery.failed` when `record_attempt` sets `status = failed`. A PUT or PATCH whose values all equal the stored ones SHALL return 200 and write no audit row. API changes SHALL record the requesting user as actor; `record_attempt` SHALL record no actor. A failed attempt that leaves the delivery `pending` SHALL write no audit row. Refused requests and refused attempts SHALL write no audit row. No audit row SHALL contain the endpoint's `signing_secret`. These actions are not webhook event types and SHALL create no delivery.
+Every state change of a webhook endpoint or delivery made through the API, by redeliver or by `record_attempt` SHALL write one audit row through `record_event`, in the same transaction as the change, with the endpoint or delivery as the audited object. The actions SHALL be: `webhook_endpoint.created` on create; `webhook_endpoint.updated` on a PUT or PATCH that changes at least one stored value, including a change of `active`; `webhook_delivery.redelivered` on redeliver; `webhook_delivery.succeeded` when `record_attempt` sets `status = succeeded`; and `webhook_delivery.failed` when `record_attempt` sets `status = failed`. A PUT or PATCH whose values all equal the stored ones SHALL return 200 and write no audit row. API changes SHALL record the requesting user as actor; `record_attempt` SHALL record no actor. A failed attempt that leaves the delivery `pending` SHALL write no audit row. Refused requests and refused attempts SHALL write no audit row. No audit row SHALL contain the endpoint's `signing_secret`. These actions are not webhook event types and SHALL create no delivery. Whether a PUT or PATCH changes a stored value, and the `active` value before the change, are taken from the fresh read described in "Edit and deactivate an endpoint without touching existing deliveries".
 
 Each row SHALL carry these states:
 
@@ -281,7 +311,13 @@ When the write lock cannot be taken before SQLite's lock wait ends, for example 
 ### Requirement: Only failed deliveries can be redelivered
 Redelivering a delivery whose status is `pending` or `succeeded` SHALL return 409 with body `{"detail": "Only failed deliveries can be redelivered."}` and SHALL leave the delivery unchanged. This is a default; the inputs do not cover this case.
 
-The redeliver SHALL make its change and its audit row in one transaction. SQLite has no row locks, so the check SHALL NOT rely on `select_for_update` or on the delivery read before the transaction. That transaction SHALL first take SQLite's write lock with an update to the delivery's row that leaves its values unchanged, and only then re-read the delivery's row and check its `status` against that fresh read. A concurrent redeliver of the same delivery therefore waits until the first one commits and then checks against the committed state, where the delivery is `pending`. The losing request SHALL get 409 with the body above, and it SHALL write no change and no audit row. When the only other writer is another redeliver of the same delivery, the losing request SHALL NOT get a 500 or a database-locked error.
+The redeliver SHALL make its change and its audit row in one transaction. SQLite has no row locks, so the check SHALL NOT rely on `select_for_update` or on the delivery read before the transaction. That transaction SHALL first take SQLite's write lock with an update to the delivery's row that leaves its values unchanged, and only then re-read the caller's membership in the organization and the delivery's row, and make every check against that fresh read, never against a role, membership or delivery read earlier in the request. The checks run in this order, and the first that fails decides the response:
+1. The caller no longer has a membership in the organization: 404 with body `{"detail": "Not found."}`.
+2. The caller's current role is below `admin`: 403 with body `{"detail": "You do not have permission to perform this action."}`.
+3. The delivery no longer exists: 404 with body `{"detail": "Not found."}`.
+4. The delivery's status is not `failed`: 409 with the body above.
+
+A request refused by any of these checks SHALL change nothing and write no audit row. A concurrent redeliver of the same delivery therefore waits until the first one commits and then checks against the committed state, where the delivery is `pending`. The losing request SHALL get 409 with the body above, and it SHALL write no change and no audit row. A redeliver whose caller was removed or demoted by a membership change that commits first gets the step 1 or step 2 response. When the only other writer is another redeliver of the same delivery, the losing request SHALL NOT get a 500 or a database-locked error.
 
 When the write lock cannot be taken before SQLite's lock wait ends, for example because another writer such as a `run_billing` period or a payment holds it longer, the redeliver SHALL roll back, change nothing and write no audit row. The API SHALL respond 409 with body `{"detail": "The delivery is being changed by another request. Try again."}`.
 
@@ -297,6 +333,16 @@ When the write lock cannot be taken before SQLite's lock wait ends, for example 
 - **WHEN** a delivery on a file-based SQLite database is `failed` with `attempts = 5`, and a transactional test releases two threads together, each sending `POST .../webhook-deliveries/<id>/redeliver/` as an admin
 - **THEN** one response is 200 and the other is 409 with body `{"detail": "Only failed deliveries can be redelivered."}`, and neither is 500
 - **AND** the stored delivery is `pending` with `attempts = 0`, and exactly one new `webhook_delivery.redelivered` audit row exists for it
+
+#### Scenario: Caller's role is re-checked on the fresh read
+- **WHEN** an admin redelivers a `failed` delivery, and a hook the test installs in the redeliver service changes that admin's membership to `member` after the request's first role check and before its transaction starts
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** the delivery is still `failed` with the `attempts`, `next_attempt_at` and `last_error` the test read before the request, and the audit table row count is unchanged
+
+#### Scenario: Caller removed before the redeliver is made
+- **WHEN** an admin redelivers a `failed` delivery, and a hook the test installs in the redeliver service deletes that admin's membership after the request's first role check and before its transaction starts
+- **THEN** the response is 404 with body `{"detail": "Not found."}`
+- **AND** the delivery is still `failed` with the `attempts`, `next_attempt_at` and `last_error` the test read before the request, and the audit table row count is unchanged
 
 #### Scenario: Write lock not taken in time
 - **WHEN** a test patches the unchanged-values update inside the redeliver to raise `django.db.OperationalError("database is locked")`, and an admin redelivers a `failed` delivery

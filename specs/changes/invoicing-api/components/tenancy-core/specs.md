@@ -99,10 +99,17 @@ HTTP Basic credentials SHALL NOT authenticate any API request (R6 changes, defau
 ### Requirement: SQLite stays the database
 `DATABASES` in `config/settings.py` SHALL stay a single SQLite database whose path comes from `DJANGO_DB_PATH` or defaults to `db.sqlite3` in the repository root (R9 unchanged). The baseline is the setting on `main` at the bootstrap merge; a test written by this component asserts it.
 
-SQLite has no row locks, so `select_for_update` takes no lock on it and SHALL NOT be relied on to keep concurrent requests apart. With `DATABASES` unchanged, SQLite starts each transaction without taking the write lock, and a transaction that reads first and writes later can be refused at once with `database is locked` instead of waiting. The following rule therefore applies to every change, in this and later components, that is guarded by a check on stored state, such as a limit, a uniqueness rule, a status or a role:
+SQLite has no row locks, so `select_for_update` takes no lock on it and SHALL NOT be relied on to keep concurrent requests apart. With `DATABASES` unchanged, SQLite starts each transaction without taking the write lock, and a transaction that reads first and writes later can be refused at once with `database is locked` instead of waiting. The following rule therefore applies to every change, in this and later components, that is guarded by a check on stored state, such as a limit, a uniqueness rule, a status or a role. Every write through a tenant endpoint of this and later components is checked against the caller's role, which is stored in `Membership`, so every such write is a guarded change, whether or not it also checks other stored state:
 - The change SHALL run in one transaction.
 - Before reading the state it checks, that transaction SHALL take SQLite's database write lock with an update that leaves the stored values unchanged, such as an update of the organization's or the target's row to its own values.
 - Only then SHALL it re-read the rows it checks, and make every check against that fresh read, never against a value or instance read earlier in the request.
+- For a write through a tenant endpoint, the rows re-read SHALL include the caller's membership in the organization. The checks SHALL run in this order, and the first that fails decides the response:
+  1. The caller no longer has a membership in the organization: 404 with body `{"detail": "Not found."}`.
+  2. The caller's current role no longer meets the action's minimum role: 403 with body `{"detail": "You do not have permission to perform this action."}`.
+  3. A record the write acts on no longer exists: 404 with body `{"detail": "Not found."}` for a record named in the URL, or 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}` for a record named in the body.
+  4. The write's own checks, as its component states.
+
+Each component SHALL state, for each of its guarded changes, which row's update takes the write lock and the 409 body a request gets when the lock cannot be taken in time.
 
 Concurrent guarded changes are thereby serialized. The second waits, within SQLite's busy timeout (the driver default, since `DATABASES` is unchanged), until the first commits, and then checks against the committed state. A request that loses the race gets the refusal that the fresh read calls for, as its component states, and it writes no change and no audit row. It SHALL NOT get a 500 or a raw database-locked error. If the lock still cannot be taken when the busy timeout expires, the request is rolled back, writes nothing, and gets the conflict response its component states. This serialized write is what "runs under a row lock" means for this project. Each component that guards a change SHALL state what a request that loses the race receives.
 
@@ -120,6 +127,19 @@ Tests of concurrent writers SHALL run against a file-based SQLite database, beca
 - **WHEN** a test captures the SQL of an owner's membership `PATCH` with `CaptureQueriesContext`
 - **THEN** the first statement after the change's transaction begins is an `UPDATE` of the organization's row
 - **AND** every `SELECT` of memberships made for the change's checks comes after that `UPDATE`
+
+#### Scenario: Caller's role is re-checked on the fresh read for every write of this component
+- **WHEN** for each of these requests a hook the test installs in the service lowers the caller's membership after the request's first role check and before its transaction starts:
+  - an owner's organization settings `PATCH`, with the owner changed to `admin`
+  - an admin's product create, product `PATCH` with `{"active": false}`, price create and price `PATCH` with `{"active": false}`, with the admin changed to `member`
+  - a member's customer create, customer `PATCH` and customer archive, with the member changed to `viewer`
+- **THEN** each response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** the organization, product, price and customer rows and the AuditLog row count match what the test read before the requests
+
+#### Scenario: Caller removed before a write of this component
+- **WHEN** a member posts a new customer, and a hook the test installs in the customer service deletes that member's membership after the request's first role check and before its transaction starts
+- **THEN** the response is 404 with body `{"detail": "Not found."}`
+- **AND** the customer count and the AuditLog row count match what the test read before the request
 
 #### Scenario: Concurrency tests use a file-based database
 - **WHEN** the concurrency tests of this component run under `uv run pytest -q`
@@ -243,7 +263,7 @@ A request from an authenticated user who has no membership in the organization, 
 - **THEN** every response is 404 with body `{"detail": "Not found."}`
 
 ### Requirement: Tenant querysets are filtered by the organization
-Every tenant queryset SHALL be filtered by the resolved organization. An object id that belongs to another organization SHALL be treated as not found. A related-object id sent in a request body that belongs to another organization SHALL be refused exactly like an id that does not exist: 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}`. This applies to every related field of every tenant serializer in this and later components, whenever the request sets that field. A related field that a component makes write-once, so that a value sent for it on update is not applied, is not set by an update request; that component states what an id sent there on update receives.
+Every tenant queryset SHALL be filtered by the resolved organization. An object id that belongs to another organization SHALL be treated as not found. A related-object id sent in a request body that belongs to another organization SHALL be refused exactly like an id that does not exist: 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}`. This applies to every related field of every tenant serializer in this and later components, whenever the request sets that field. A related field that a component makes write-once, so that a value sent for it on update is not applied, whether the value is ignored or the request is refused, is not set by an update request and its value is not looked up; that component states what an id sent there on update receives. The price `product` field is such a field (see "A price can only be deactivated after creation").
 
 Every 404 from a tenant endpoint of this and later components that comes from a failed lookup SHALL have the body `{"detail": "Not found."}`. A failed lookup is an unknown or foreign slug, a caller who is not a member, an object id of another organization, or an id in the caller's own organization that does not exist. This replaces the framework's default lookup message, such as `No Customer matches the given query.`, which the tenant base viewset SHALL NOT pass on. The one exception is a page number past the end of a list: that 404 keeps the pagination body `{"detail": "Invalid page."}` (see "Page-number pagination at 50 per page"), and the tenant base viewset SHALL NOT rewrite it.
 
@@ -338,6 +358,8 @@ Fields that the server sets (organization, slug, timestamps, archived_at, audit 
 ### Requirement: Only the owner changes settings
 `PATCH /api/orgs/<slug>/` SHALL change `name` and `payment_terms_days` for an owner only. Admin, member and viewer SHALL get 403.
 
+Settings PATCH is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged. Only then SHALL it re-read the caller's membership and the organization, and make the checks in the shared order against that fresh read. The PATCH writes the `organization.updated` row only when it changes `name` or `payment_terms_days` from the values of that fresh read. Of two concurrent settings PATCHes, each gets the response it would get had it run after the other: each is applied in turn, each that changes a value writes one row, and one whose values equal the committed ones gets 200 and writes no row. If the write lock still cannot be taken when SQLite's busy timeout expires, the PATCH SHALL be rolled back and SHALL get 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, changing nothing and writing no audit row.
+
 #### Scenario: Owner changes settings
 - **WHEN** an owner sends `PATCH /api/orgs/acme/` with `{"name": "Acme Ltd", "payment_terms_days": 14}`
 - **THEN** the response is 200 showing `name` "Acme Ltd" and `payment_terms_days` 14, and a following GET returns the same values
@@ -353,6 +375,16 @@ Fields that the server sets (organization, slug, timestamps, archived_at, audit 
 #### Scenario: Zero payment terms are allowed
 - **WHEN** an owner sends `PATCH` with `{"payment_terms_days": 0}`
 - **THEN** the response is 200 with `payment_terms_days` 0
+
+#### Scenario: Two identical settings changes at the same time
+- **WHEN** an organization on a file-based SQLite database has `payment_terms_days` 30, and a transactional test releases two threads together, each sending `PATCH` with `{"payment_terms_days": 14}` as an owner
+- **THEN** both responses are 200 with `payment_terms_days` 14, and neither is 500
+- **AND** exactly one new `organization.updated` AuditLog row exists
+
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the organization-row update inside settings PATCH to raise `django.db.OperationalError("database is locked")`, and an owner sends `PATCH` with `{"payment_terms_days": 14}`
+- **THEN** the response is 409 with body `{"detail": "The organization is being changed by another request. Try again."}`
+- **AND** the organization's `name` and `payment_terms_days` and the AuditLog row count match what the test read before the request
 
 ### Requirement: Slug cannot be changed through the API
 `slug` SHALL be read-only on `PATCH /api/orgs/<slug>/`.
@@ -633,7 +665,7 @@ Creating, updating and deleting a membership SHALL each write exactly one audit 
 ### Requirement: Customer email is unique per organization, ignoring case
 Two customers of one organization SHALL NOT share an email when compared case-insensitively. A clash SHALL get 400 with body `{"email": ["A customer with this email already exists in this organization."]}`. The same email in another organization SHALL be allowed. Because every customer has a non-blank email (see Customer CRUD for members and above), the rule covers every customer of the organization, archived or not, and there are no empty emails to exempt.
 
-The rule SHALL hold under concurrent creates and edits. Customer create and PATCH follow the shared rule for guarded changes in "SQLite stays the database": the transaction first takes SQLite's write lock with an update to the organization's row that leaves its values unchanged, and makes the clash check against the fresh read. A database constraint, `UniqueConstraint(Lower("email"), "organization")`, SHALL also hold the rule. A create or PATCH that loses a race with a concurrent clashing write, or whose clash is caught only by the database constraint, SHALL get the same 400 body and change nothing. It SHALL NOT get a 500. If the write lock still cannot be taken when SQLite's busy timeout expires, the create or PATCH SHALL be rolled back and SHALL get 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and it changes no customer.
+The rule SHALL hold under concurrent creates and edits. Customer create and PATCH follow the shared rule for guarded changes in "SQLite stays the database": the transaction first takes SQLite's write lock with an update to the organization's row that leaves its values unchanged, then re-reads the caller's membership and, for PATCH, the customer, and makes the checks in the shared order, ending with the clash check, against that fresh read. A database constraint, `UniqueConstraint(Lower("email"), "organization")`, SHALL also hold the rule. A create or PATCH that loses a race with a concurrent clashing write, or whose clash is caught only by the database constraint, SHALL get the same 400 body and change nothing. It SHALL NOT get a 500. If the write lock still cannot be taken when SQLite's busy timeout expires, the create or PATCH SHALL be rolled back and SHALL get 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and it changes no customer.
 
 #### Scenario: Same email in different case
 - **WHEN** a customer `buyer@example.com` exists and a member posts a customer with `Buyer@Example.COM`
@@ -664,7 +696,7 @@ The rule SHALL hold under concurrent creates and edits. Customer create and PATC
 ### Requirement: Archive a customer
 `POST /api/orgs/<slug>/customers/<id>/archive/` SHALL set `archived_at` to the current time for member and above. `archived_at` SHALL be read-only on create and PATCH. Archiving an already archived customer SHALL get 400 with body `{"detail": "Customer is already archived."}`. The archive request itself SHALL change only `archived_at`; it changes no existing invoice or subscription of the customer. Refusing new invoices and subscriptions for archived customers, including draft edits and finalize of drafts whose customer has since been archived, and what `run_billing` does with subscriptions of archived customers, are specified by `invoices-payments` and `subscriptions-billing`.
 
-Archive is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the customer's row that leaves its values unchanged, then re-read the customer and check `archived_at` against that fresh read. Of two concurrent archives of the same customer, the loser gets 400 with body `{"detail": "Customer is already archived."}`, changes nothing and writes no audit row. If the write lock still cannot be taken when SQLite's busy timeout expires, the archive SHALL be rolled back and SHALL get 409 with body `{"detail": "The customer is being changed by another request. Try again."}`, leaving `archived_at` unchanged and writing no audit row.
+Archive is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the customer's row that leaves its values unchanged, then re-read the caller's membership and the customer, and make the checks in the shared order, ending with the `archived_at` check, against that fresh read. Of two concurrent archives of the same customer, the loser gets 400 with body `{"detail": "Customer is already archived."}`, changes nothing and writes no audit row. If the write lock still cannot be taken when SQLite's busy timeout expires, the archive SHALL be rolled back and SHALL get 409 with body `{"detail": "The customer is being changed by another request. Try again."}`, leaving `archived_at` unchanged and writing no audit row.
 
 #### Scenario: Member archives
 - **WHEN** a member posts to the archive route of an active customer
@@ -722,6 +754,8 @@ The customer list SHALL leave out archived customers unless `?include_archived=t
 ### Requirement: Products are managed by admins and owners
 `/api/orgs/<slug>/products/` SHALL let admin and owner create (POST) and edit (PATCH) products with `name` and `active` (default true). Every member can list and retrieve. Member and viewer writes SHALL get 403. DELETE and PUT SHALL not be offered: under the tenant-access rule for methods not offered (write minimum `admin`), an admin or owner gets 405 with body `{"detail": "Method \"<METHOD>\" not allowed."}`, and a member or viewer gets 403. Deactivating a product SHALL change only its `active` flag; it does not deactivate its prices. Its effect on new subscriptions and renewals is specified by `subscriptions-billing`.
 
+Product create and PATCH are guarded changes under the shared rule in "SQLite stays the database". Product create SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged, then re-read the caller's membership and make the checks in the shared order against that fresh read. Product PATCH SHALL first take the write lock with an update to the product's row that leaves its values unchanged, then re-read the caller's membership and the product and make the checks in the shared order against that fresh read. A PATCH writes the `product.deactivated` or `product.activated` row only when it changes `active` from the value of that fresh read. Of two concurrent PATCHes that set `active` to the same value on the same product, both get 200 showing that value, and only the one that changes `active` writes a row. If the write lock still cannot be taken when SQLite's busy timeout expires, the request SHALL be rolled back, change nothing and write no audit row: a create gets 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and a PATCH gets 409 with body `{"detail": "The product is being changed by another request. Try again."}`.
+
 #### Scenario: Admin creates a product
 - **WHEN** an admin posts `{"name": "Hosting"}`
 - **THEN** the response is 201 with `name` "Hosting" and `active` true
@@ -738,6 +772,16 @@ The customer list SHALL leave out archived customers unless `?include_archived=t
 - **WHEN** an admin sends `DELETE /products/<id>/`, and then a member sends the same request
 - **THEN** the admin gets 405 with body `{"detail": "Method \"DELETE\" not allowed."}`, the member gets 403 with body `{"detail": "You do not have permission to perform this action."}`, and the product still exists
 
+#### Scenario: Two product deactivations at the same time
+- **WHEN** an active product on a file-based SQLite database is deactivated by two threads that a transactional test releases together, each sending `PATCH` with `{"active": false}` as an admin
+- **THEN** both responses are 200 with `active` false, and neither is 500
+- **AND** exactly one `product.deactivated` AuditLog row exists for the product
+
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the organization-row update inside product create and the product-row update inside product PATCH to raise `django.db.OperationalError("database is locked")`, and an admin posts `{"name": "Hosting"}` and sends `PATCH` with `{"active": false}` on an active product
+- **THEN** the create response is 409 with body `{"detail": "The organization is being changed by another request. Try again."}` and the PATCH response is 409 with body `{"detail": "The product is being changed by another request. Try again."}`, and neither is 500
+- **AND** the product count, the existing product's `active` and the AuditLog row count match what the test read before the requests
+
 ### Requirement: Price creation and validation
 `/api/orgs/<slug>/prices/` SHALL let admin and owner create prices with `product`, `currency`, `unit_amount`, `type` and, for recurring prices, `interval` and `interval_count`. `active` defaults to true. Every member can list and retrieve. Member and viewer writes SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`.
 - `currency` SHALL be three letters and stored upper case. Any other value gets 400 with body `{"currency": ["Currency must be a 3-letter code."]}`.
@@ -745,6 +789,8 @@ The customer list SHALL leave out archived customers unless `?include_archived=t
 - `type` SHALL be `one_off` or `recurring`.
 - A recurring price SHALL need `interval` (`month` or `year`) and `interval_count` ≥ 1. A one-off price SHALL have both null.
 - `product` SHALL be a product of the same organization.
+
+Price create is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged, then re-read the caller's membership and the product, and make the checks in the shared order against that fresh read. A product that no longer exists gets the related-field 400 on `product`. If the write lock still cannot be taken when SQLite's busy timeout expires, the create SHALL be rolled back and SHALL get 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, and no price is created.
 
 #### Scenario: One-off price with lower-case currency
 - **WHEN** an admin posts `{"product": <id>, "currency": "usd", "unit_amount": 1999, "type": "one_off"}`
@@ -786,10 +832,17 @@ The customer list SHALL leave out archived customers unless `?include_archived=t
 - **WHEN** a member posts a valid price
 - **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
 
+#### Scenario: Write lock not taken in time
+- **WHEN** a test patches the organization-row update inside price create to raise `django.db.OperationalError("database is locked")`, and an admin posts a valid price
+- **THEN** the response is 409 with body `{"detail": "The organization is being changed by another request. Try again."}`, not 500
+- **AND** the price count matches what the test read before the request
+
 ### Requirement: A price can only be deactivated after creation
 After creation, the only allowed change to a price SHALL be `PATCH` with `{"active": false}`. Any PATCH that changes another field, or that sets `active` to true, SHALL get 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}` and leave the price unchanged. PUT and DELETE SHALL not be offered: under the tenant-access rule for methods not offered (write minimum `admin`), an admin or owner gets 405, and a member or viewer gets 403.
 
-Price PATCH is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the price's row that leaves its values unchanged, then re-read the price and make the checks above against that fresh read. Of two concurrent `{"active": false}` PATCHes of the same active price, both get 200 with `active` false, and only the one that changes `active` writes the `price.deactivated` row. If the write lock still cannot be taken when SQLite's busy timeout expires, the PATCH SHALL be rolled back and SHALL get 409 with body `{"detail": "The price is being changed by another request. Try again."}`, leaving the price unchanged and writing no audit row.
+`product` is a write-once related field under "Tenant querysets are filtered by the organization". On PATCH its value is not looked up. A `product` equal to the price's current product id is not a change. Any other value, whether the id of another product of the same organization, the id of another organization's product or an id that no product has, is a change to another field and gets the 400 above. Such a request never gets the related-field `Invalid pk` body.
+
+Price PATCH is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the price's row that leaves its values unchanged, then re-read the caller's membership and the price and make the checks in the shared order, ending with the checks above, against that fresh read. Of two concurrent `{"active": false}` PATCHes of the same active price, both get 200 with `active` false, and only the one that changes `active` writes the `price.deactivated` row. If the write lock still cannot be taken when SQLite's busy timeout expires, the PATCH SHALL be rolled back and SHALL get 409 with body `{"detail": "The price is being changed by another request. Try again."}`, leaving the price unchanged and writing no audit row.
 
 #### Scenario: Deactivate
 - **WHEN** an admin sends `PATCH /prices/<id>/` with `{"active": false}`
@@ -798,6 +851,11 @@ Price PATCH is a guarded change under the shared rule in "SQLite stays the datab
 #### Scenario: Edit the amount
 - **WHEN** an admin sends `PATCH` with `{"unit_amount": 2500}`
 - **THEN** the response is 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}` and `unit_amount` is unchanged
+
+#### Scenario: Product sent on PATCH
+- **WHEN** an admin of `acme` sends `PATCH /prices/<id>/` with `{"product": <id of another acme product>}`, then with `{"product": <id of a beta product>}`, then with `{"product": <an id that no product has>}`
+- **THEN** each response is 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}`
+- **AND** the price's `product` and `active` are unchanged
 
 #### Scenario: Reactivate
 - **WHEN** an admin sends `PATCH` with `{"active": true}` on an inactive price
@@ -865,7 +923,7 @@ Besides the membership changes in "Membership changes write audit rows", this co
 | `product.activated` | a PATCH changes a product's `active` from false to true | the product | `inactive` | `active` |
 | `price.deactivated` | a PATCH changes a price's `active` from true to false | the price | `active` | `inactive` |
 
-No other change of this component is audited. Creating or editing customers, creating products and prices, and editing a product's `name` write no audit row. A PATCH that changes none of the values in the table writes no row. Refused requests write no row. These actions are not webhook event types.
+No other change of this component is audited. Creating or editing customers, creating products and prices, and editing a product's `name` write no audit row. A PATCH that changes none of the values in the table writes no row. Whether a PATCH changes a value is decided against the fresh read made under the write lock, as each change's requirement states, so concurrent PATCHes that set the same value write one row between them. Refused requests write no row. These actions are not webhook event types.
 
 #### Scenario: Archive writes one row
 - **WHEN** a member archives a customer
@@ -927,7 +985,7 @@ Deletes in admin are bound by the foreign keys' `on_delete` rules:
 - Every foreign key, in this and later components, that points at `Organization`, `Customer`, `Product` or `Price` SHALL use `on_delete=PROTECT`.
 - The foreign keys from `Membership` and `AuditLog` to `User` SHALL use `on_delete=PROTECT`.
 
-Deleting an organization, customer, product, price or user is therefore refused, in admin and in code, while any of those records references it. An operator who wants to stop a user signing in sets `is_active` to false instead. Memberships and audit rows are never deleted, cleared or reassigned by deleting a user or an organization. `AuditLog` SHALL be read-only in admin: staff can view its changelist and rows but cannot add, change or delete them. Each later component states the delete rule for its own models.
+Deleting an organization, customer, product, price or user is therefore refused, in admin and in code, while any of those records references it. An operator who wants to stop a user signing in sets `is_active` to false instead. Memberships and audit rows are never deleted, cleared or reassigned by deleting a user or an organization. `AuditLog` SHALL be read-only in admin: staff can view its changelist and rows but cannot add, change or delete them. Staff can add and change rows of the other five models of this component in admin; those edits are held to the database constraints and the `on_delete` rules, not to this component's API rules, and write no audit row. Each later component states, for each of its own models, whether Django admin may add, change or delete it, and whether admin edits are held to that component's rules.
 
 The `Organization` add and change pages SHALL offer an inline for memberships. The operator adds an organization's first owner through it, or through the `Membership` add page.
 
