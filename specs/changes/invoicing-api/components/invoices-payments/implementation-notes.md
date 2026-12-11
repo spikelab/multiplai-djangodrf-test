@@ -85,3 +85,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   `payments/admin.py` doesn't exist, so `Payment`, `Refund` and `CreditNote` aren't registered in Django admin, which the invoicing-wiring spec requires; this block's tests don't check it.
+
+## Block 8 — Django admin: view-only invoicing records and the guarded draft delete (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The hook installed by a test also receives finalize_invoice's own "invoicing.finalize_invoice" point, so each test hook acts only on "invoicing.admin_delete". The write-lock test accepts the invoice pk in the UPDATE either quoted or bare, because lock_row may be given the URL's string object_id rather than an int. The draft delete GET test checks the `perms_lacking` and `protected` context keys of Django 5.2's delete_view.
