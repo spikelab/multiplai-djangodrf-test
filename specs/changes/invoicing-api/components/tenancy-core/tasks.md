@@ -294,6 +294,8 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - `tenancy/serializers.py`:
   - `MembershipSerializer`: `Meta.fields = ("id", "username", "role")`, where `username = CharField(source="user.username", read_only=True)`.
   - `MembershipCreateSerializer`: `username = CharField()`, `role = ChoiceField(choices=Role.choices)`. It does no database lookup.
+- `tenancy/roles.py`: add `may_manage_membership(caller_role: str, *roles: str | None) -> bool`. It is the one membership-scope rule, and create, update and delete all call it. It returns `True` when `role_at_least(caller_role, Role.OWNER)`. Otherwise it returns `True` only when `role_at_least(caller_role, Role.ADMIN)` and `not role_at_least(r, Role.ADMIN)` holds for every `r` in `roles` that is not `None`. It spells out no role string: every comparison goes through `Role`, `ROLE_RANK` and `role_at_least`.
+- `tenancy/services.py`: `audit_membership_created(membership, actor) -> AuditLog` calls `audit_services.record_event(membership.organization, actor, "membership.created", membership, None, membership.role, MembershipSerializer(membership).data)` in the caller's transaction. It is the only code that writes this row. The API service and the admin hooks (Block 10) both call it.
 - `tenancy/services.py`: `create_membership` runs these steps:
   1. `hooks.before_transaction("tenancy.create_membership", organization_id=organization.pk, username=username)`.
   2. `atomic()`.
@@ -301,12 +303,10 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
   4. `recheck_caller(min_role="admin")`.
   5. Re-read the user by username. Missing → `ValidationError({"username": ["No user with this username."]})`.
   6. Read the existing membership, if any.
-  7. Admin scope. When the caller is an admin, both of these must hold, or the request gets `PermissionDenied()`:
-     - the requested role is in `{"member", "viewer"}`;
-     - there is no existing membership, or its role is in `{"member", "viewer"}`.
+  7. Admin scope: if `may_manage_membership(caller.role, role, existing.role if existing else None)` is false → `PermissionDenied()`. Here `caller` is the membership that `recheck_caller` returned.
   8. Existing membership → `ValidationError({"username": ["This user is already a member of this organization."]})`.
   9. Create the membership.
-  10. `record_event(..., "membership.created", m, None, role, MembershipSerializer(m).data)`.
+  10. `audit_membership_created(m, actor)`.
 - `tenancy/views.py`: `MembershipViewSet(ListModelMixin, RetrieveModelMixin, CreateModelMixin, TenantGenericViewSet)`:
   - `min_roles = {"create": "admin"}`;
   - queryset `Membership.objects.filter(organization=self.organization).select_related("user").order_by("id")`;
@@ -350,6 +350,11 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - A non-member gets 404 on the list.
 - A member sends `GET /memberships/<id>/` with an id that no row has, and gets 404 `{"detail": "Not found."}`.
 
+*Scope helper*
+- `may_manage_membership(Role.OWNER, Role.OWNER, Role.ADMIN)` is true.
+- `may_manage_membership(Role.ADMIN, Role.MEMBER, Role.VIEWER)` and `may_manage_membership(Role.ADMIN, Role.MEMBER, None)` are true.
+- `may_manage_membership(Role.ADMIN, Role.ADMIN)`, `may_manage_membership(Role.ADMIN, Role.MEMBER, Role.OWNER)` and `may_manage_membership(Role.MEMBER, Role.VIEWER)` are false.
+
 **Interfaces:**
 - Consumes: Block 1: `tenancy.roles.Role(models.TextChoices)` with `OWNER = "owner"`, `ADMIN = "admin"`, `MEMBER = "member"`, `VIEWER = "viewer"`
 - Consumes: Block 1: `tenancy.models.Membership` (`user`, `organization` with `related_name="memberships"`, `role`)
@@ -360,6 +365,9 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - Consumes: Block 2: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership`
 - Consumes: Block 2: `tenancy.hooks.before_transaction(point: str, **context) -> None`
 - Consumes: Block 2: `audit.services.record_event(organization, actor, action: str, obj, from_state: str | None, to_state: str | None, data: dict, *, object_id: int | None = None) -> AuditLog`
+- Consumes: Block 1: `tenancy.roles.role_at_least(role: str, minimum: str) -> bool`
+- Produces: `tenancy.roles.may_manage_membership(caller_role: str, *roles: str | None) -> bool`
+- Produces: `tenancy.services.audit_membership_created(membership, actor) -> AuditLog`
 - Produces: `tenancy.serializers.MembershipSerializer` with `Meta.fields = ("id", "username", "role")`
 - Produces: `tenancy.services.create_membership(*, organization, actor, username: str, role: str) -> Membership`
 - Produces: `tenancy.views.MembershipViewSet`, registered as `tenant_router.register("memberships", MembershipViewSet, basename="memberships")`
@@ -383,28 +391,30 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 
 **Build:**
 - `tenancy/serializers.py`: `MembershipUpdateSerializer` with `role = ChoiceField(choices=Role.choices, required=False)`. `username` is not a field, so a value sent for it is ignored.
+- `tenancy/services.py`, shared membership audit recorders. Each one runs in the caller's transaction and opens none. The API services and the admin hooks (Block 10) call them, and nothing else writes these rows:
+  - `audit_membership_updated(membership, actor, *, old_role: str) -> AuditLog` calls `audit_services.record_event(membership.organization, actor, "membership.updated", membership, old_role, membership.role, MembershipSerializer(membership).data)`.
+  - `audit_membership_deleted(membership, actor) -> AuditLog` works in this order:
+    1. Capture `organization = membership.organization`, `data = MembershipSerializer(membership).data`, `pk = membership.pk` and `role = membership.role`.
+    2. Call `membership.delete()`.
+    3. Call `audit_services.record_event(organization, actor, "membership.deleted", membership, role, None, data, object_id=pk)`.
 - `tenancy/services.py`, `update_membership`:
   1. `hooks.before_transaction("tenancy.update_membership", organization_id=..., membership_id=membership.pk)`.
   2. `atomic()`.
   3. `lock_row(Organization, organization_id)`.
   4. `recheck_caller(min_role="admin")`.
   5. Re-read the target. Missing → `NotFound()`.
-  6. Scope check. An admin needs the target's current role and the requested role (default: current) both in `{"member", "viewer"}`. Otherwise → `PermissionDenied()`.
+  6. Scope check: if `may_manage_membership(caller.role, target.role, requested)` is false → `PermissionDenied()`. Here `caller` is the membership that `recheck_caller` returned, and `requested` defaults to the target's current role.
   7. If the requested role equals the current role, return the membership with no write and no audit row.
-  8. Last-owner check: target role `owner`, requested role not `owner`, and `Membership.objects.filter(organization_id=..., role="owner").count() == 1` → `BadRequest("The organization must keep at least one owner.")`.
-  9. Save with `update_fields=["role"]`, then `record_event(..., "membership.updated", m, old_role, new_role, MembershipSerializer(m).data)`.
+  8. Last-owner check: target role `Role.OWNER`, requested role not `Role.OWNER`, and `Membership.objects.filter(organization_id=..., role=Role.OWNER).count() == 1` → `BadRequest("The organization must keep at least one owner.")`.
+  9. Save with `update_fields=["role"]`, then `audit_membership_updated(m, actor, old_role=old_role)`.
 - `tenancy/services.py`, `delete_membership`:
   1. `hooks.before_transaction("tenancy.delete_membership", organization_id=..., membership_id=membership.pk)`.
   2. `atomic()`, then `lock_row(Organization, ...)`.
   3. `recheck_caller(min_role="viewer")`.
   4. Re-read the target. Missing → `NotFound()`.
-  5. Scope check. The caller's own membership is always allowed. Otherwise:
-     - an admin may delete only targets in `{"member", "viewer"}`;
-     - a member or viewer is always refused.
-     A refused delete → `PermissionDenied()`.
-  6. Last-owner check: target role `owner` and owner count `== 1` → the same `BadRequest`.
-  7. Capture `data = MembershipSerializer(m).data`, `pk = m.pk` and `role = m.role`, then `m.delete()`.
-  8. `record_event(..., "membership.deleted", m, role, None, data, object_id=pk)`.
+  5. Scope check. The caller's own membership is always allowed. Otherwise, if `may_manage_membership(caller.role, target.role)` is false → `PermissionDenied()`. The helper is false for every target when the caller ranks below admin.
+  6. Last-owner check: target role `Role.OWNER` and owner count (`role=Role.OWNER`) `== 1` → the same `BadRequest`.
+  7. `audit_membership_deleted(m, actor)`. It captures the pre-delete data and pk, deletes the row and writes the `membership.deleted` row with `object_id=pk`.
 - `tenancy/views.py`, `MembershipViewSet`:
   - adds `PatchUpdateMixin` and `DestroyModelMixin`;
   - `min_roles = {"create": "admin", "partial_update": "admin", "destroy": "viewer"}`, so the write minimum is `viewer`;
@@ -485,6 +495,9 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - Consumes: Block 2: `tests.concurrency.run_scenario(name: str, tmp_path: Path, **params) -> dict`
 - Consumes: Block 3: `tenancy.serializers.MembershipSerializer` with `Meta.fields = ("id", "username", "role")`
 - Consumes: Block 3: `tenancy.views.MembershipViewSet`, registered as `tenant_router.register("memberships", MembershipViewSet, basename="memberships")`
+- Consumes: Block 3: `tenancy.roles.may_manage_membership(caller_role: str, *roles: str | None) -> bool`
+- Produces: `tenancy.services.audit_membership_updated(membership, actor, *, old_role: str) -> AuditLog`
+- Produces: `tenancy.services.audit_membership_deleted(membership, actor) -> AuditLog`
 - Produces: `tenancy.services.update_membership(*, membership, actor, data) -> Membership`
 - Produces: `tenancy.services.delete_membership(*, membership, actor) -> None`
 - Produces: `PATCH /api/orgs/<slug:org_slug>/memberships/<pk>/` and `DELETE /api/orgs/<slug:org_slug>/memberships/<pk>/`
@@ -712,6 +725,7 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
     6. If `active` changed from true to false, `record_event(..., "product.deactivated", p, "active", "inactive", ProductSerializer(p).data)`. If it changed from false to true, record `"product.activated"` with `"inactive"` → `"active"`.
 - `catalog/views.py`: `ProductViewSet(ListModelMixin, RetrieveModelMixin, CreateModelMixin, PatchUpdateMixin, TenantGenericViewSet)`:
   - `min_roles = {"create": "admin", "partial_update": "admin"}`;
+  - `get_queryset` returns `Product.objects.filter(organization=self.organization).order_by("id")`, so a product id of another organization is not found;
   - create is wrapped in `api_lock_conflict("The organization is being changed by another request. Try again.")`;
   - PATCH is wrapped in `api_lock_conflict("The product is being changed by another request. Try again.")`.
 - `config/urls.py`: `tenant_router.register("products", ProductViewSet, basename="products")`.
@@ -737,6 +751,8 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - An admin's PUT gets 405, and a member's PUT gets 403. The product is unchanged.
 - A non-member gets 404, and `no-such-org` gets 404.
 - An unknown product id gets 404 `{"detail": "Not found."}`.
+- A member of both `acme` and `beta` sends `GET /api/orgs/acme/products/<beta product id>/` and gets 404 `{"detail": "Not found."}`, byte-identical to the unknown-id body. An admin of both sends a PATCH `{"active": false}` on that id under `acme` and gets the same 404, and the `beta` product stays active.
+- When `acme` and `beta` each have one product, a member of both who lists `/api/orgs/acme/products/` gets `count` 1, and the only result is the `acme` product.
 
 *Audit rows*
 - Deactivating writes one `product.deactivated` row (`active` → `inactive`).
@@ -774,7 +790,7 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 **Satisfies:**
 - catalog: "Products are managed by admins and owners" (all scenarios)
 - api-platform-settings: "Installed apps for the tenant foundation" (New apps are installed); "SQLite stays the database" (Caller's role is re-checked, product parts)
-- tenant-access: "Role ranks and per-action minimum role" (Method not offered, product parts; PUT is not offered, product parts); "Tenant querysets are filtered by the organization" (Unknown id, products part)
+- tenant-access: "Role ranks and per-action minimum role" (Method not offered, product parts; PUT is not offered, product parts); "Tenant querysets are filtered by the organization" (Unknown id, products part; Object of another organization through a member's own slug, products part; List never mixes organizations, products part)
 - audit-log: "Other audited changes of this component" (product.deactivated / product.activated rows)
 
 ## 8. Admins create prices that can only be deactivated
@@ -808,7 +824,9 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
     - recurring with no `interval` → `{"interval": ["Required for recurring prices."]}`;
     - recurring with no `interval_count` → `{"interval_count": ["Required for recurring prices."]}`;
     - one-off with an `interval` → `{"interval": ["Must be empty for one-off prices."]}`;
-    - one-off with an `interval_count` → `{"interval_count": ["Must be empty for one-off prices."]}`.
+    - one-off with an `interval_count` → `{"interval_count": ["Must be empty for one-off prices."]}`;
+    - recurring with an `interval_count` below 1 → `{"interval_count": ["Ensure this value is greater than or equal to 1."]}`.
+  - The ≥ 1 rule for `interval_count` lives only here. The API serializer and the admin add form (Block 11) both get it from this function.
 - `catalog/fields.py`: `CurrencyField(serializers.CharField)`. Its `to_internal_value` calls `normalize_currency` and re-raises as `serializers.ValidationError("Currency must be a 3-letter code.")`.
 - `tenancy/fields.py`: `TenantPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField)`. `get_queryset()` returns `super().get_queryset().filter(organization=self.context["organization"])`.
 - `catalog/serializers.py`:
@@ -816,7 +834,7 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
     - `product = TenantPrimaryKeyRelatedField(queryset=Product.objects.all())`
     - `currency = CurrencyField()`
     - `unit_amount = IntegerField(min_value=0)`
-    - `interval_count = IntegerField(min_value=1, allow_null=True, required=False)`
+    - `interval_count = IntegerField(allow_null=True, required=False)`, with no `min_value`: the ≥ 1 rule comes from `validate_price_fields`. DRF's `run_validation` turns the Django `ValidationError` dict that `validate()` raises into the same field-keyed 400.
     - `validate()` calls `validate_price_fields`.
   - Read output uses the same serializer.
 - `catalog/services.py`:
@@ -831,15 +849,18 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
     2. `lock_row(Price, price.pk)`.
     3. `recheck_caller(min_role="admin")`.
     4. Re-read the price. Missing → `NotFound()`.
-    5. Compare each key of `raw_data` other than `active`, `id` and `organization` with the fresh row:
-       - `currency` after `normalize_currency`; a failure counts as a change;
-       - `unit_amount` and `interval_count` after `int()`; a failure counts as a change;
-       - `product` as `int` against `product_id`, with no lookup;
-       - `type` and `interval` as strings, with `None` equal to null.
-    6. Any difference, or `active` true while the stored value is false → `BadRequest("A price cannot be changed after creation; only active can be set to false.")`. `active` true on an active price is not a change.
-    7. `active` false on an active price → save and `record_event(..., "price.deactivated", p, "active", "inactive", PriceSerializer(p).data)`.
+    5. If `active` is sent, parse it with `PriceSerializer().fields["active"].run_validation` (a DRF `BooleanField`). A failure re-raises as `ValidationError({"active": exc.detail})`, so `{"active": "maybe"}` gets 400 `{"active": ["Must be a valid boolean."]}`.
+    6. Compare each other key of `raw_data`, except `id` and `organization`, with the fresh row. Parse each value first with the same field objects create uses, `fields = PriceSerializer().fields`. A parse failure (`serializers.ValidationError`) counts as a change. Never use Python `int()`:
+       - `currency` with `fields["currency"].to_internal_value` (`CurrencyField`).
+       - `unit_amount` with `fields["unit_amount"].to_internal_value` (`IntegerField(min_value=0)`). So `1999.5` and `true` fail, which counts as a change, and `"1999.0"` parses to 1999.
+       - `interval_count` with `fields["interval_count"].to_internal_value`, with `None` equal to null.
+       - `type` and `interval` with the `to_internal_value` of the `ChoiceField`s that the serializer builds from the model choices, with `None` equal to null.
+       - `product` with `serializers.IntegerField().to_internal_value`, compared against `product_id`, with no lookup.
+    7. Any difference, or `active` true while the stored value is false → `BadRequest("A price cannot be changed after creation; only active can be set to false.")`. `active` true on an active price is not a change.
+    8. `active` false on an active price → save and `record_event(..., "price.deactivated", p, "active", "inactive", PriceSerializer(p).data)`.
 - `catalog/views.py`: `PriceViewSet(ListModelMixin, RetrieveModelMixin, CreateModelMixin, PatchUpdateMixin, TenantGenericViewSet)`:
   - `min_roles = {"create": "admin", "partial_update": "admin"}`;
+  - `get_queryset` returns `Price.objects.filter(organization=self.organization).select_related("product").order_by("id")`, so a price id of another organization is not found;
   - `partial_update` passes `request.data` to `update_price` unvalidated and responds with `PriceSerializer`;
   - create is wrapped in `api_lock_conflict("The organization is being changed by another request. Try again.")`;
   - PATCH is wrapped in `api_lock_conflict("The price is being changed by another request. Try again.")`.
@@ -857,14 +878,22 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - -1 gets 400 `{"unit_amount": ["Ensure this value is greater than or equal to 0."]}`.
 - A recurring price with no interval gets 400 `{"interval": ["Required for recurring prices."]}`.
 - `interval_count` 0 gets 400 `{"interval_count": ["Ensure this value is greater than or equal to 1."]}`.
+- `validate_price_fields("recurring", "month", 0)` raises a `ValidationError` with that same message under `interval_count`.
 - A one-off price with `interval` gets 400 `{"interval": ["Must be empty for one-off prices."]}`.
 - A `beta` product id from an admin of both organizations gets 400 `{"product": ["Invalid pk \"<id>\" - object does not exist."]}`, and nothing is created.
 - A member's POST gets 403.
+
+*Tenant scoping*
+- A member of both `acme` and `beta` sends `GET /api/orgs/acme/prices/<beta price id>/` and gets 404 `{"detail": "Not found."}`, byte-identical to the body for an unknown price id. An admin of both sends a PATCH `{"active": false}` on that id under `acme` and gets the same 404, and the `beta` price stays active.
+- When `acme` and `beta` each have one price, a member of both who lists `/api/orgs/acme/prices/` gets `count` 1, and the only result is the `acme` price.
 
 *PATCH*
 - `{"active": false}` gets 200.
 - `{"unit_amount": 2500}`, `{"unit_amount": -1}`, `{"currency": "US1"}` and `{"interval_count": 0}` each get 400 `{"detail": "A price cannot be changed after creation; only active can be set to false."}`, and the fields are unchanged.
 - `{"currency": "usd", "unit_amount": 1999, "active": false}` on `USD`/1999 gets 200.
+- On an active `USD`/1999 price, `{"unit_amount": 1999.5}`, `{"unit_amount": 1999.5, "active": false}` and `{"unit_amount": true, "active": false}` each get the fixed 400 `{"detail": "A price cannot be changed after creation; only active can be set to false."}`. The price stays active with `unit_amount` 1999.
+- `{"unit_amount": "1999.0", "active": false}` on the same price gets 200 with `active` false.
+- `{"active": "maybe"}` gets 400 `{"active": ["Must be a valid boolean."]}`, and the price stays active.
 - `product` set to another `acme` product, a `beta` product or an unknown id each gets the same 400, never `Invalid pk`.
 - `{"active": true}` on an inactive price gets 400 and stays false.
 - An owner's DELETE gets 405, and a member's DELETE gets 403. The price still exists.
@@ -916,7 +945,7 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 
 **Satisfies:**
 - catalog: "Price creation and validation" (all scenarios); "A price can only be deactivated after creation" (all scenarios)
-- tenant-access: "Tenant querysets are filtered by the organization" (Related id of another organization in a body); "Viewer reads this component's tenant data" (Viewer reads; Viewer writes are refused)
+- tenant-access: "Tenant querysets are filtered by the organization" (Related id of another organization in a body; Object of another organization through a member's own slug, prices part; List never mixes organizations, prices part); "Viewer reads this component's tenant data" (Viewer reads; Viewer writes are refused)
 - api-platform-settings: "SQLite stays the database" (Caller's role is re-checked, price parts)
 - audit-log: "Other audited changes of this component" (Deactivations write one row each; Unaudited and refused changes write nothing)
 - migrations-and-checks: "Pytest configuration unchanged" (Factories are plain functions)
@@ -936,7 +965,10 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - `audit/serializers.py`: `AuditLogSerializer`:
   - `Meta.fields = ("id", "actor", "action", "object_type", "object_id", "from_state", "to_state", "data", "created_at")`;
   - `actor = serializers.CharField(source="actor.username", default=None, read_only=True)`.
-- `audit/filters.py`: `AuditLogFilter`, with `object_type = CharFilter(field_name="object_type")` and `object_id = NumberFilter(field_name="object_id")`.
+- `audit/filters.py`: `AuditLogFilter`:
+  - `object_type = CharFilter(field_name="object_type")`.
+  - `object_id = CharFilter(method="filter_object_id")`, not `NumberFilter`. `NumberFilter` makes `DjangoFilterBackend` answer 400 for a non-numeric value, which the spec forbids.
+  - `filter_object_id` returns `queryset.none()` unless the value is a non-negative integer that fits in `2**63 - 1`, checked with `re.fullmatch(r"[0-9]+", value)` and `int(value) <= 2**63 - 1`. Otherwise it returns `queryset.filter(object_id=int(value))`.
 - `audit/views.py`: `AuditLogViewSet(ListModelMixin, RetrieveModelMixin, TenantGenericViewSet)`:
   - `min_roles = {"list": "admin", "retrieve": "admin"}`, so the write minimum is `admin`;
   - queryset `AuditLog.objects.filter(organization=self.organization).select_related("actor").order_by("-created_at", "-id")`.
@@ -954,6 +986,7 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 - An admin adds a viewer and deletes that membership. The filter by the deleted id gets 200 with `count` 2: `membership.deleted` first, then `membership.created`.
 - A filter by a `beta` membership id, or by an id no `acme` row names, from an owner of `acme` only gets 200 with `count` 0, null `next` and `previous`, and `results` `[]`.
 - `?object_type=customer&object_id=<unused id>` gets the same empty page.
+- `?object_id=abc`, `?object_id=-1`, `?object_id=1.5` and `?object_id=99999999999999999999` each get 200 with `count` 0, null `next` and `previous`, and `results` `[]`. None of them gets 400.
 
 *Delete snapshot through the API*
 - The test captures a viewer's membership detail output, then an admin deletes the membership.
@@ -1005,16 +1038,20 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
   - `MembershipInline(admin.TabularInline)`: `model = Membership`, `form = MembershipInlineForm`, `extra = 1`.
   - `OrganizationAdmin`:
     - `fields = ("name", "slug", "payment_terms_days")`, `inlines = [MembershipInline]`, `list_display = ("name", "slug", "payment_terms_days")`.
-    - `save_formset` handles each form:
-      - new instance → save, then `record_event(org, request.user, "membership.created", m, None, m.role, MembershipSerializer(m).data)`;
-      - changed role → save, then `"membership.updated"` from `form.initial["role"]` to `m.role`;
-      - deleted → capture data and pk, delete, then `"membership.deleted"` with `object_id=pk`.
+    - `save_formset` calls `formset.save(commit=False)` and then handles each form:
+      - new instance → save, then `audit_membership_created(m, request.user)`;
+      - changed role → save, then `audit_membership_updated(m, request.user, old_role=form.initial["role"])`;
+      - each object in `formset.deleted_objects` → `audit_membership_deleted(m, request.user)`.
   - `MembershipAdmin`:
     - `fields = ("organization", "user", "role")`;
     - `get_readonly_fields` returns `("organization", "user")` when `obj` is set;
-    - `save_model` audits creates and role changes, and writes no row when the role is unchanged;
-    - `delete_model` and `delete_queryset` audit each deletion with the pre-delete data and `object_id`.
-  - All audit writes go through `audit.services.record_event`, inside admin's own transaction.
+    - `save_model` saves, then calls `audit_membership_created(obj, request.user)` on add, or `audit_membership_updated(obj, request.user, old_role=form.initial["role"])` when the role changed. It writes no row when the role is unchanged;
+    - `delete_model` calls `audit_membership_deleted(obj, request.user)`;
+    - `delete_queryset` opens its own `transaction.atomic()` and calls `audit_membership_deleted(m, request.user)` for each membership in the queryset. Either every selected membership is deleted and audited, or none is.
+  - No admin hook calls `record_event` or `MembershipSerializer` directly. Every membership audit row comes from the three shared recorders in `tenancy.services`, which the API services also use.
+  - Transactions:
+    - `save_model`, `save_formset` and `delete_model` run inside the `transaction.atomic()` that Django admin opens for POSTs to `changeform_view` and `delete_view`.
+    - `delete_queryset` is called from the `delete_selected` changelist action, which admin does not wrap in a transaction, so it opens its own.
 
 **Acceptance criteria.** Tests in `tests/test_admin_tenancy.py`, using `django.test.Client` with `force_login` on a superuser.
 
@@ -1029,6 +1066,8 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
   - one `membership.created` row each for U and V, with the superuser as actor, from_state null and to_state the role;
   - one `membership.updated` row for V, `viewer` → `member`, with no row from the second save;
   - one `membership.deleted` row, with `object_id` V's former id, from_state `member` and to_state null.
+- Bulk delete: two memberships made with `make_membership`, so no audit rows exist yet, are posted to the Membership changelist with `action=delete_selected`, both ids selected and `post=yes`. Both memberships are gone. Exactly two `membership.deleted` rows exist, each with its membership's former id as `object_id` and the superuser as actor.
+- Bulk delete rollback: the same post is made with `audit.services.record_event` patched to raise on its second call. The request raises the patched error. Afterwards both memberships still exist and no AuditLog row exists.
 
 *Read-only fields*
 - Posting the Membership change form with `organization` set to `beta` and a different `user` leaves the membership in `acme` with its original user.
@@ -1039,8 +1078,9 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 **Interfaces:**
 - Consumes: Block 1: `tenancy.models.Organization` (`name`, `slug`, `payment_terms_days`, `created_at`)
 - Consumes: Block 1: `tenancy.models.Membership` (`user`, `organization` with `related_name="memberships"`, `role`)
-- Consumes: Block 2: `audit.services.record_event(organization, actor, action: str, obj, from_state: str | None, to_state: str | None, data: dict, *, object_id: int | None = None) -> AuditLog`
-- Consumes: Block 3: `tenancy.serializers.MembershipSerializer` with `Meta.fields = ("id", "username", "role")`
+- Consumes: Block 3: `tenancy.services.audit_membership_created(membership, actor) -> AuditLog`
+- Consumes: Block 4: `tenancy.services.audit_membership_updated(membership, actor, *, old_role: str) -> AuditLog`
+- Consumes: Block 4: `tenancy.services.audit_membership_deleted(membership, actor) -> AuditLog`
 - Produces: `tenancy.admin.OrganizationAdmin` (registered for `Organization`, with `inlines = [MembershipInline]`)
 - Produces: `tenancy.admin.MembershipInline(admin.TabularInline)` with `form = MembershipInlineForm`
 - Produces: `tenancy.admin.MembershipAdmin` (registered for `Membership`)
@@ -1067,7 +1107,7 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
   - `PriceAddForm(forms.ModelForm)`:
     - `Meta.fields = ("organization", "product", "currency", "unit_amount", "type", "interval", "interval_count", "active")`;
     - `clean_currency` calls `normalize_currency`;
-    - `clean()` calls `validate_price_fields(type, interval, interval_count)`, and adds the error `{"product": ["Invalid pk \"<id>\" - object does not exist."]}` when `product.organization_id != organization.id`.
+    - `clean()` calls `validate_price_fields(type, interval, interval_count)`, which also refuses a recurring `interval_count` below 1 with the API's message `Ensure this value is greater than or equal to 1.`, and adds the error `{"product": ["Invalid pk \"<id>\" - object does not exist."]}` when `product.organization_id != organization.id`.
   - `PriceChangeForm(forms.ModelForm)`: `Meta.fields = ("active",)`. `clean()` adds a form error `"A price cannot be changed after creation; only active can be set to false."` when the stored `active` is false and the posted one is true.
   - `PriceAdmin`:
     - `get_form` returns `PriceAddForm` on add and `PriceChangeForm` on change;
@@ -1094,6 +1134,7 @@ A change writes one `organization.updated` row. A PATCH that changes nothing wri
 
 *Price add form*
 - Posting a recurring price with no `interval`, and a price whose `product` is a `beta` product, each show a form error. The price count is unchanged.
+- Posting a recurring price with `interval` `month` and `interval_count` 0 shows the form error `Ensure this value is greater than or equal to 1.` on `interval_count`. The price count is unchanged.
 
 *Read-only organization*
 - Posting the change forms of an `acme` customer and an `acme` product with `organization` set to `beta` leaves both in `acme`.
