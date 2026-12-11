@@ -24,3 +24,9 @@ class SubscriptionCreateSerializer(serializers.Serializer):
 
     customer = TenantPrimaryKeyRelatedField(queryset=Customer.objects.all())
     price = TenantPrimaryKeyRelatedField(queryset=Price.objects.all())
+
+
+class SubscriptionUpdateSerializer(serializers.Serializer):
+    """What a client may send on PATCH: only `price`; every other field is ignored."""
+
+    price = TenantPrimaryKeyRelatedField(queryset=Price.objects.all(), required=False)

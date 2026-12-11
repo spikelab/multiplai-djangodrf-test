@@ -14,9 +14,11 @@ from invoicing import builders
 from invoicing import services as invoicing_services
 from invoicing.models import Invoice
 from subscriptions.messages import (
+    ALREADY_CANCELED,
     CUSTOMER_ARCHIVED,
     INVALID_PK,
     PRICE_INACTIVE,
+    PRICE_MISMATCH,
     PRICE_NOT_RECURRING,
     PRODUCT_INACTIVE,
 )
@@ -24,6 +26,7 @@ from subscriptions.models import Subscription, SubscriptionStatus
 from subscriptions.periods import period_end
 from subscriptions.serializers import SubscriptionSerializer
 from tenancy import hooks, locking
+from tenancy.exceptions import Conflict
 from tenancy.guard import recheck_caller
 from tenancy.models import Organization
 from tenancy.roles import Role
@@ -37,6 +40,12 @@ def check_subscribable_price(price: Price) -> None:
         raise ValidationError({"price": [PRODUCT_INACTIVE]})
     if price.type != "recurring":
         raise ValidationError({"price": [PRICE_NOT_RECURRING]})
+
+
+def save_fields(subscription: Subscription, fields: list[str]) -> None:
+    """Write only `fields` (and `updated_at`), so a period advanced elsewhere is never
+    overwritten. The single subscription write seam."""
+    subscription.save(update_fields=[*fields, "updated_at"])
 
 
 def build_period_invoice(
@@ -141,3 +150,47 @@ def create_subscription(
             SubscriptionSerializer(subscription).data,
         )
         return subscription
+
+
+def _same_billing_cycle(current: Price, new: Price) -> bool:
+    return (current.currency, current.interval, current.interval_count) == (
+        new.currency,
+        new.interval,
+        new.interval_count,
+    )
+
+
+def change_price(*, subscription: Subscription, price_id: int | None, actor) -> Subscription:
+    """Move the subscription onto another price from its next billed period. Sending no price
+    or the current price is a no-op. The subscription's row is the write lock."""
+    hooks.before_transaction("subscriptions.change_price", subscription_id=subscription.pk)
+    with transaction.atomic():
+        locking.lock_row(Subscription, subscription.pk)
+        recheck_caller(
+            organization_id=subscription.organization_id, user=actor, min_role=Role.ADMIN
+        )
+        fresh = Subscription.objects.select_related("price").get(pk=subscription.pk)
+        if price_id is None:
+            return fresh
+        new = _fresh_price(price_id, organization_id=fresh.organization_id)
+        if new.pk == fresh.price_id:
+            return fresh
+        if fresh.status == SubscriptionStatus.CANCELED:
+            raise Conflict(ALREADY_CANCELED)
+        check_subscribable_price(new)
+        if not _same_billing_cycle(fresh.price, new):
+            raise ValidationError({"price": [PRICE_MISMATCH]})
+
+        old_price_id = fresh.price_id
+        fresh.price = new
+        save_fields(fresh, ["price"])
+        audit_services.record_event(
+            fresh.organization,
+            actor,
+            "subscription.price_changed",
+            fresh,
+            str(old_price_id),
+            str(new.pk),
+            SubscriptionSerializer(fresh).data,
+        )
+        return fresh

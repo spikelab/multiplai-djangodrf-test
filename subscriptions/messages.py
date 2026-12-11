@@ -8,3 +8,7 @@ PRICE_NOT_RECURRING = "Price is not recurring."
 # fresh read.
 INVALID_PK = 'Invalid pk "{pk}" - object does not exist.'
 SUBSCRIPTION_LOCKED = "The subscription is being changed by another request. Try again."
+PRICE_MISMATCH = (
+    "New price must have the same currency, interval and interval_count as the current price."
+)
+ALREADY_CANCELED = "Subscription is already canceled."
