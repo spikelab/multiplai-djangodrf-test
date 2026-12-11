@@ -74,6 +74,22 @@ def _finalize(org):
     return "post", f"/api/orgs/{org.slug}/invoices/{draft.pk}/finalize/", None
 
 
+def _open_invoice(org):
+    invoice = _draft_with_line(org)
+    invoice.status, invoice.number = "open", "INV-000002"
+    invoice.save(update_fields=["status", "number"])
+    return invoice
+
+
+def _void(org):
+    return "post", f"/api/orgs/{org.slug}/invoices/{_open_invoice(org).pk}/void/", None
+
+
+def _mark_uncollectible(org):
+    invoice = _open_invoice(org)
+    return "post", f"/api/orgs/{org.slug}/invoices/{invoice.pk}/mark-uncollectible/", None
+
+
 # (builder, minimum role): builder(org) -> (method, url, payload)
 CASES = [
     pytest.param(_invoice_create, "member", id="invoice-create"),
@@ -83,6 +99,8 @@ CASES = [
     pytest.param(_line_edit, "member", id="line-edit"),
     pytest.param(_line_delete, "member", id="line-delete"),
     pytest.param(_finalize, "admin", id="finalize"),
+    pytest.param(_void, "admin", id="void"),
+    pytest.param(_mark_uncollectible, "admin", id="mark-uncollectible"),
 ]
 
 

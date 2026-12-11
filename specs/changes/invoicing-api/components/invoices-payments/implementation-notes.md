@@ -40,3 +40,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The finalize service sets the invoice's `organization` to the fresh `Organization` read, so the audit call and `settle_if_due` use current data without another query. `InvoiceSequence` is not registered in Django admin yet. The admin block covers that, and the smoke system check still passes without it.
+
+## Block 4 — Void and mark-uncollectible (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The payments app is not installed yet, so "payments and credit notes are left as recorded" is checked only through the invoice's stored amount fields, not through `Payment` or `CreditNote` rows.
