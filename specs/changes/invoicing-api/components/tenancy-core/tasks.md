@@ -34,6 +34,7 @@ Conventions for every block:
   - Tests are plain functions with full type hints.
   - Application code reads the clock through `from django.utils import timezone` and `timezone.now()`.
   - Services reach the seams through `from tenancy import hooks, locking`. That is what makes `monkeypatch.setattr("tenancy.hooks.before_transaction", ...)` and `monkeypatch.setattr("tenancy.locking.lock_row", ...)` take effect.
+  - Services and admin modules (`tenancy/services.py`, `customers/services.py`, `catalog/services.py`, `tenancy/admin.py`) reach the audit helper through the module: `from audit import services as audit_services`, then `audit_services.record_event(...)`. They never use `from audit.services import record_event`. This is what makes `monkeypatch.setattr("audit.services.record_event", ...)` take effect in every module, so every test patches that one target.
 - **Guarded writes.** Every guarded write runs these steps in order:
   1. `hooks.before_transaction("<point>", ...)`
   2. `transaction.atomic()`
@@ -257,9 +258,9 @@ This block also builds the guarded-change machinery every later write uses:
 - **Layering** (`tests/test_layering.py`). An `ast` scan covers whichever of `tenancy/`, `customers/`, `catalog/` and `audit/` exist, skipping `migrations/`. It allows these imports between project apps:
   - `customers` and `catalog` → `tenancy`;
   - `audit` → `tenancy`, `customers` and `catalog`;
-  - any app → `audit.services`. This is the sanctioned exception for the `record_event` calls of D7.
+  - any app → `audit.services`. This is the sanctioned exception for the `record_event` calls of D7. `from audit import services as audit_services` counts as an import of `audit.services`.
 
-  Every other import between project apps fails the test.
+  Every other import between project apps fails the test. The scan also fails any `ast.ImportFrom` that imports `record_event` by name, such as `from audit.services import record_event`, because a by-name import makes the `audit.services.record_event` patch target do nothing.
 
 **Exercise.** Run `uv run pytest -q tests/tenancy/test_settings_patch.py tests/tenancy/test_settings_concurrency.py tests/audit tests/test_layering.py`. Then PATCH `/api/orgs/<slug>/` with an owner token and read the `AuditLog` row in `manage.py shell`.
 
@@ -422,7 +423,7 @@ Satisfies: memberships (every requirement and scenario except "The organization 
 
 - `AuditLogViewSet(ListModelMixin, RetrieveModelMixin, TenantGenericViewSet)` has `min_roles = {"list": "admin", "retrieve": "admin"}`. It offers no unsafe action, so `write_min_role()` is `"admin"`.
 - Its queryset is `AuditLog.objects.filter(organization=self.organization).select_related("actor").order_by("-created_at", "-id")`.
-- `AuditLogFilter` has `object_type = CharFilter()` and `object_id = NumberFilter()`. Both are exact matches on the stored columns and never look up the record named.
+- `AuditLogFilter` has `object_type = CharFilter()` and `object_id = CharFilter(method="filter_object_id")`. Both are exact matches on the stored columns and never look up the record named. `filter_object_id` returns `queryset.none()` when the value is not a non-negative integer (`re.fullmatch(r"[0-9]+", value)` fails) or is above `2**63 - 1`, the largest value SQLite stores. Otherwise it filters `object_id=int(value)`. A value that matches nothing therefore gets 200 with an empty page, never 400 and never 500.
 - It is registered with `tenant_router.register("audit-log", AuditLogViewSet, basename="audit-log")`.
 
 **Acceptance criteria** (`tests/audit/test_audit_log_api.py`):
@@ -441,7 +442,9 @@ Satisfies: memberships (every requirement and scenario except "The organization 
   - An `acme`-only owner gets 200 with `count` 0, null `next` and `previous`, and empty `results` for each of these:
     - `?object_type=membership&object_id=<id of a beta membership that has rows>`;
     - `?object_type=membership&object_id=<an id no acme row names>`;
-    - `?object_type=customer&object_id=<an id no acme row names>`.
+    - `?object_type=customer&object_id=<an id no acme row names>`;
+    - `?object_id=abc` and `?object_type=membership&object_id=abc`;
+    - `?object_id=-1` and `?object_id=99999999999999999999`.
 - **Delete snapshot.** The test captures the `GET /memberships/<id>/` output for a viewer. An admin then deletes that membership, and the test filters the audit log by the deleted id. The `membership.deleted` row has `object_id` equal to the deleted id, and its `data` equals the captured output, including `id`.
 - **Read-only:**
   - An owner's `POST /audit-log/`, `PATCH /audit-log/<id>/` and `DELETE /audit-log/<id>/` each get 405 `{"detail": "Method \"<METHOD>\" not allowed."}` with the method filled in.
@@ -454,7 +457,7 @@ Satisfies: memberships (every requirement and scenario except "The organization 
 Interfaces:
 - Produces: `GET /api/orgs/<slug:org_slug>/audit-log/` and `GET /api/orgs/<slug:org_slug>/audit-log/<pk>/` → `audit.views.AuditLogViewSet` (router basename `audit-log`)
 - Produces: `audit.serializers.AuditLogSerializer(serializers.ModelSerializer)` with `Meta.fields = ("id", "actor", "action", "object_type", "object_id", "from_state", "to_state", "data", "created_at")`, where `actor = serializers.SlugRelatedField(slug_field="username", read_only=True)`
-- Produces: `audit.filters.AuditLogFilter(django_filters.FilterSet)` with `object_type = CharFilter()`, `object_id = NumberFilter()`
+- Produces: `audit.filters.AuditLogFilter(django_filters.FilterSet)` with `object_type = CharFilter()`, `object_id = CharFilter(method="filter_object_id")` (a non-numeric, negative or out-of-range value gives `queryset.none()`)
 - Consumes: Block 2: `audit.models.AuditLog(organization: ForeignKey("tenancy.Organization", on_delete=PROTECT, related_name="audit_rows"), actor: ForeignKey(settings.AUTH_USER_MODEL, on_delete=PROTECT, null=True, related_name="+"), action: CharField(max_length=64), object_type: CharField(max_length=64), object_id: PositiveBigIntegerField(), from_state: CharField(max_length=64, null=True), to_state: CharField(max_length=64, null=True), data: JSONField(), created_at: DateTimeField(auto_now_add=True))` with `Meta.ordering = ("-created_at", "-id")` and `Index(fields=["organization", "object_type", "object_id"], name="auditlog_org_object_idx")`
 - Consumes: Block 1: `config.urls.tenant_router: rest_framework.routers.SimpleRouter`, included at `api/orgs/<slug:org_slug>/`
 - Consumes: Block 1: `tenancy.viewsets.TenantGenericViewSet(TenantViewSetMixin, rest_framework.viewsets.GenericViewSet)` with `permission_classes = [TenantRolePermission]`
@@ -804,10 +807,11 @@ Django admin registers all six models with no tenant scoping, for staff and supe
   - `inlines = [MembershipInline]`.
   - `MembershipInline` is a `TabularInline` with formset prefix `memberships`. Its form disables `user` when `instance.pk` is set.
 - `MembershipAdmin.get_readonly_fields` returns `("organization", "user")` on change.
-- **Audit hooks**, which all run inside the admin's own `transaction.atomic` and use `MembershipSerializer(...).data` with `actor=request.user`:
+- **Audit hooks** use `MembershipSerializer(...).data` with `actor=request.user`, and the record is made through `audit_services.record_event`. `save_model`, `delete_model` and `save_formset` run inside the `transaction.atomic` that Django's `changeform_view` and `delete_view` open for a POST. `delete_queryset` is called from the `delete_selected` changelist action, and `changelist_view` opens no transaction, so `delete_queryset` opens its own.
   - `MembershipAdmin.save_model` records `membership.created`, or `membership.updated` only when the role differs from the stored value.
-  - `MembershipAdmin.delete_model` and `MembershipAdmin.delete_queryset` record `membership.deleted`, with `data` and `object_id` captured before the delete.
-  - `OrganizationAdmin.save_formset` handles new rows, changed rows and `formset.deleted_objects` the same way.
+  - `MembershipAdmin.delete_model` records `membership.deleted`, with `data` and `object_id` captured before the delete.
+  - `MembershipAdmin.delete_queryset` opens `transaction.atomic()`. Inside it, for each membership in `queryset.select_related("user", "organization").order_by("id")`, it captures `MembershipSerializer(m).data`, `m.pk` and `m.role`. It then deletes the rows and calls `record_event(m.organization, request.user, "membership.deleted", m, <role>, None, <captured data>, object_id=<captured pk>)` once per row. If any `record_event` raises, every delete in the action rolls back.
+  - `OrganizationAdmin.save_formset` handles new rows, changed rows and `formset.deleted_objects` the same way. Deleted rows have their data and pk captured before the delete.
 
 **`customers/admin.py`:** `CustomerAdmin.get_readonly_fields` returns `("organization",)` on change.
 
@@ -843,6 +847,12 @@ Django admin registers all six models with no tenant scoping, for staff and supe
   - one `membership.created` row each for U and V, with the superuser as actor, from_state null and to_state the role;
   - one `membership.updated` row for V, from `viewer` to `member` (the second save wrote none);
   - one `membership.deleted` row with `object_id` V's former membership id, from `member` to null.
+- **Membership audit through the inline and bulk delete:**
+  - **Inline role change.** Posting the `acme` Organization change form with an existing inline row's role changed from `viewer` to `member` writes exactly one `membership.updated` row, from `viewer` to `member`, with the superuser as actor. Posting the same form again unchanged writes no row.
+  - **Inline delete.** The test captures `MembershipSerializer(m).data` for an inline membership. Posting the Organization change form with that row's `DELETE` checked removes the membership and writes exactly one `membership.deleted` row. Its `object_id` is the former id, it goes from the role to null, and its `data` equals the captured output, including `id`.
+  - **Bulk delete.** Posting `action=delete_selected`, `post=yes` and the two ids in `_selected_action` to the Membership changelist removes both memberships. It writes exactly two `membership.deleted` rows, one per former id, with the superuser as actor.
+  - **Bulk delete rolls back.** With `audit.services.record_event` patched to raise, the same bulk-delete post, made through a `Client(raise_request_exception=False)` or under `pytest.raises`, leaves both memberships in place and the AuditLog count unchanged.
+  - **Inline user is fixed.** Posting the Organization change form with a different `user` on an existing inline row leaves that membership with its original user.
 - **Prices:**
   - Posting the change form of an active `acme` price with a different `unit_amount`, `currency`, `type`, `interval`, `interval_count`, `product` and `organization` leaves every field as the test read it before.
   - Posting it next with `active` off makes the price inactive, with its other fields unchanged.

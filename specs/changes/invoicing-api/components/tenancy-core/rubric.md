@@ -1,166 +1,61 @@
 # Evaluation Rubric
 
-Scoring: each dimension is scored 1–5. Intermediate scores (2, 4) are allowed when a submission falls between the described levels. Weighted total = Σ(score × weight) / Σ(weight).
+Change: **tenancy-core (MLT-68, component A)**. This change adds token auth, the tenant router, organizations and memberships, customers, the product and price catalog, the audit log, operator admin, and migrations.
 
-Total weight: 8.
+Type: **fullstack**. It covers the DRF API surface, Django admin, the ORM and migrations, and the test harness.
 
-| Dimension | Weight |
-|---|---|
-| Spec Compliance | 3 |
-| Code Architecture | 2 |
-| Integration Coherence | 2 |
-| Test Quality | 1 |
-
----
-
-## Spec Compliance (weight: 3)
-
-The WHEN/THEN scenarios across all ten capabilities, as allocated to Blocks 1–8. Verify these by reading the code and the matching test, not by trusting test names.
-
-**Key checkpoints**
-
-- **Token auth**
-  - `POST /api/auth/token/` returns 200 `{"token"}`, and the same key on a second login.
-  - Bad credentials and inactive users get 400 `non_field_errors`.
-  - A missing password gets a field error. GET gets 405.
-  - A bad token gets 401 `Invalid token.`.
-  - Session and Basic auth give 401 with `WWW-Authenticate: Token`.
-  - There is no register, users or signup route.
-- **Rendering**
-  - The API renders JSON only.
-  - A browser `Accept` header gets JSON. `Accept: text/html` alone gets 406 as JSON, with no `<html`.
-- **Status order and 404s**
-  - The order is 401 → 404 → 403 → 405, through `required_role()` and `write_min_role()`.
-  - A non-member and an unknown slug get byte-identical 404s.
-  - Every `Http404` is normalized to `{"detail": "Not found."}`.
-  - `Invalid page.` passes through unchanged.
-- **Organization settings**
-  - Any member reads them.
-  - Only the owner PATCHes. Slug changes are ignored. `-1` gets 400 and `0` is allowed.
-  - DELETE and PUT give 405 for the owner and 403 for everyone else.
-  - `organization.updated` is written only on a real change.
-- **Memberships**
-  - Admin scope rules are enforced, along with the self-delete rule and the already-a-member and unknown-username 400s.
-  - A no-op PATCH writes no row. A `username` sent on PATCH is ignored.
-  - The last-owner 400 applies to delete and demote. An org with no owner is allowed.
-  - Created, updated and deleted rows are written. The delete snapshot (`data` and `object_id`) is captured before the delete.
-- **Customers**
-  - Email uniqueness ignores case and is scoped per org, checked by the service and by a DB constraint.
-  - An `IntegrityError` maps to the same 400.
-  - Archive works once, and the second archive gets a 400. Default lists hide archived rows.
-  - `include_archived`, `archived` and the `email` iexact filter work. Pagination is 50 per page.
-- **Products**
-  - Only admins and owners write.
-  - Activation and deactivation rows are written. A rename writes no row.
-  - Deactivating a product leaves its prices untouched.
-- **Prices**
-  - Currency is normalized.
-  - `validate_price_fields` produces the exact messages.
-  - `TenantPrimaryKeyRelatedField` rejects a product from another org.
-  - After creation, only `active: false` is accepted, and every other change gets the fixed 400.
-  - Equal values with `currency` normalized are accepted.
-  - `price.deactivated` is written.
-- **Audit log**
-  - It is visible to admins and owners only, newest first.
-  - It filters on the stored `object_type` and `object_id` with no lookup of the named record.
-  - It is read-only through the API: 405 or 403 as specified.
-  - The `record_event` JSON normalization works, and the row is rolled back with the caller's transaction.
-- **Admin**
-  - All six models are registered, unscoped and staff-only.
-  - The Organization add form stores a default of 30.
-  - Membership edits in admin are audited, including inline and bulk deletes.
-  - Prices are immutable and cannot be deleted. Price add validation runs.
-  - `organization` and `user` are fixed on change pages. The audit log is view-only.
-- **Migrations**
-  - The slug arrives in three migrations, and the data migration is reversible with collision suffixes and the `org` fallback.
-  - `migrate` on an empty DB creates `authtoken_token`.
-  - `makemigrations --check` reports no changes.
-- **Frozen files**
-  - `pyproject.toml`, `ci.yml`, `tests/test_smoke.py`, `config/views.py` and `manage.py` are unchanged.
-  - `settings.py` changes only inside `INSTALLED_APPS` and `REST_FRAMEWORK`, and the final app order is correct.
-
-| Score | Criteria |
-|-------|----------|
-| 5 | Every scenario in every block is implemented and has a matching test. Status codes **and** exact response bodies match the spec byte-for-byte, including the 405 `Method "<X>" not allowed.` text, the last-owner and price-immutability details, and the three distinct 409 details. Refused and failed writes provably leave data and AuditLog counts unchanged. Audit rows carry the exact action, object_type, object_id, from_state and to_state, and data snapshots. Frozen files are untouched and the `settings.py` diff is confined to the two allowed blocks. Migrations are three-step, reversible and produce the specified slugs. |
-| 3 | Core flows work: token login, tenant resolution, role checks, CRUD on all resources, audit rows for the main events, and admin registration. However, there are gaps in edge scenarios. Examples: the role-fallback 403-vs-405 ordering is wrong for some viewsets; a no-op PATCH still writes an audit row; the price PATCH accepts equal but unnormalized values incorrectly; the admin bulk delete is not audited; a 404 body differs between non-member and unknown slug; the 406 path returns HTML. At most a few scenarios are untested. No frozen file is modified. |
-| 1 | Major requirements are missing or wrong. Examples: tenants leak across organizations; session or Basic auth is still accepted; the last-owner rule is not enforced; prices are mutable; audit rows are missing or written outside the transaction; the slug is added in one migration or the data migration is irreversible; frozen files (`pyproject.toml`, `ci.yml`, `test_smoke.py`, `config/views.py`) are edited, or settings outside `INSTALLED_APPS`/`REST_FRAMEWORK` are changed. |
+Scoring: Weighted total = Σ(score × weight) / Σ(weight). The weights sum to 8.
 
 ---
 
 ## Code Architecture (weight: 2)
 
-**Standards to apply.** The project documents its own conventions in the task overview, and these override the generic baseline:
+The project documents its own structural standards in the task conventions. Those standards override the generic smell baseline:
 
-- **Layering**, as enforced by `tests/test_layering.py`:
-  - `customers` and `catalog` may import `tenancy`.
-  - `audit` may import `tenancy`, `customers` and `catalog`.
-  - Any app may import `audit.services`. No other cross-app imports are allowed.
-- **Seams** are reached via `from tenancy import hooks, locking`, so that monkeypatching works.
-- **Guarded-write order:**
-  1. `hooks.before_transaction`
-  2. `atomic`
-  3. `locking.lock_row`
-  4. `recheck_caller`
-  5. Fresh re-read and checks, in the shared order
-  6. `update_fields` write
-  7. `record_event`
-- **Views versus services.** Views wrap service calls in `api_lock_conflict`. Services never catch `OperationalError`.
-- **Clock.** `timezone.now()` is read via `django.utils.timezone`.
-- **Models and querysets.**
-  - Every model defines `__str__`.
-  - Serializers and admin forms use explicit `fields`, never `__all__`.
-  - Every list queryset has an explicit `order_by`.
-  - `# noqa: DJ001` appears only on `AuditLog.from_state`, `AuditLog.to_state` and `Price.interval`.
+- the guarded-write order;
+- seams reached through modules: `from tenancy import hooks, locking` and `from audit import services as audit_services`;
+- the allowed import graph between apps;
+- explicit serializer and admin `fields`;
+- `__str__` on every model;
+- an explicit `order_by` on every list queryset;
+- `# noqa: DJ001` limited to three fields.
 
-**Fallback.** Apply the twelve-smell baseline only where the conventions above are silent. Phrase those findings as heuristics ("possible Feature Envy", "possible Duplicated Code"). Do not flag anything ruff (E, F, W, I, B, UP, DJ) already enforces.
-
-Likely hotspots for the baseline:
-
-- Possible Duplicated Code across the near-identical guarded-write services, where a shared helper may or may not be warranted.
-- Possible Repeated Switches on role strings, instead of `ROLE_RANK` and `role_at_least`.
-- Possible Primitive Obsession in the `"active"` and `"inactive"` state strings.
-- Possible Speculative Generality in extra hook points or unused mixin parameters.
-- Possible Refused Bequest in `PriceViewSet.partial_update` overriding `PatchUpdateMixin`. This is sanctioned by the spec, so only flag it if the override drifts further.
+Score against those documented standards first. Use the baseline smells only as labelled heuristics for anything the conventions do not cover. Write them as "possible Feature Envy", never as a hard violation. Skip anything ruff already enforces, such as import order and DJ rules.
 
 | Score | Criteria |
 |-------|----------|
-| 5 | Every documented convention is followed. Specifically: the layering test passes on the real code; every guarded write follows the seven-step order exactly; seams are imported as modules; services raise DRF exceptions and never catch `OperationalError`. Role logic lives only in `tenancy.roles`, `tenancy.permissions` and `tenancy.viewsets`, so new viewsets declare only `min_roles`. Shared pieces (`PatchUpdateMixin`, `TenantPrimaryKeyRelatedField`, `CurrencyField`, `catalog.validation`, `record_event`) are reused, not re-implemented, by the API and admin paths. Views stay thin and business rules live in services. Any baseline smells noted are minor and clearly judgment calls. |
-| 3 | The structure is broadly right and the layering test passes. However, there are some deviations. Examples: one or two services check before locking, or skip `recheck_caller`. A view contains business logic that belongs in a service. Price validation is duplicated between the admin form and the serializer instead of calling `catalog.validation`. A role check is hand-coded with string comparisons in a few places. A seam is imported by name, so monkeypatching it silently fails. There are several moderate baseline smells. |
-| 1 | The architecture undermines the design. Examples: cross-app imports violate the allowed graph, or the layering test is weakened to pass. Locking and rechecks are absent or out of order, so the fresh-read guarantees do not hold. Services catch `OperationalError` or swallow errors. `"__all__"` appears in serializers or forms. Permission logic is scattered per view. Tenant filtering is ad hoc rather than centralized in `resolve_tenant`/`get_queryset`. Widespread duplication or tangled modules make later components hard to add. |
-
----
-
-## Integration Coherence (weight: 2)
-
-How the layers fit together end to end:
-
-- settings and URL routing;
-- the tenant router;
-- permission, viewset, serializer and service layers;
-- the audit app;
-- Django admin;
-- migrations;
-- the subprocess concurrency harness against a file-based SQLite DB.
-
-| Score | Criteria |
-|-------|----------|
-| 5 | **Routing.** `config/urls.py` places the `org-settings` route before `include(tenant_router.urls)`. Every tenant viewset is registered on the single `tenant_router` with the specified basenames, and `resolve()` gives `org_slug` for all routes. **Context and serializers.** `get_serializer_context` supplies `organization`, which `TenantPrimaryKeyRelatedField` consumes. `read_serializer_class` gives consistent response shapes across create and PATCH. **Audit snapshots.** The API services and admin hooks write identical snapshots, via the same serializer data, with the same actions and states. **Migrations.** They form a clean graph across `tenancy`, `customers`, `catalog` and `audit`. A fresh DB migrates and `makemigrations --check` is clean. **Concurrency.** The subprocess harness uses `DJANGO_DB_PATH`, migrates, runs real threads with their own clients and connections, and reports the DB path it saw. Write locks serialize concurrent requests into the specified 200/400/403/404 outcomes with no 500s. **Admin.** Admin edits and API edits observe the same invariants: price immutability, a fixed organization, and audited memberships. |
-| 3 | The layers connect and happy paths work end to end, but there are seams. Examples: one response shape differs between create and retrieve. Admin membership changes are audited on the single-object path but not via the inline formset or `delete_queryset`. The concurrency harness works, but the subprocess silently uses the default DB, or thread connections are not closed. A migration depends on model imports instead of `apps.get_model`. Router ordering works only by accident. |
-| 1 | The layers are disconnected or contradictory. Examples: routes shadow each other (the org-settings route is unreachable or swallowed by the router). The `organization` context is missing, so the related-field check never runs. Admin bypasses the invariants the API enforces. Audit data differs in shape between the paths. Migrations conflict or require manual steps. Concurrency tests do not actually exercise concurrent writers on a shared file DB, or produce 500s. |
+| 5 | **Guarded writes.** Every guarded write follows the documented order exactly: `hooks.before_transaction` → `transaction.atomic()` → `locking.lock_row` → `recheck_caller` → fresh re-read → shared-order checks → write only the changed fields (`update_fields`) → `record_event`. Services never catch `OperationalError`. Views wrap service calls in `locking.api_lock_conflict(...)` with the right detail string.<br>**Seams.** Services and admin reach seams only through module attributes (`hooks.`, `locking.`, `audit_services.record_event`). No by-name import of `record_event` exists anywhere.<br>**App boundaries.** `customers` and `catalog` import only from `tenancy`. `audit` imports only from `tenancy`, `customers` and `catalog`, plus the sanctioned `audit.services`. Nothing else crosses apps, and `tests/test_layering.py` enforces this.<br>**Shared role mechanism.** Role resolution lives once in `TenantViewSetMixin` (`resolve_tenant`, `required_role`, `write_min_role`) and `TenantRolePermission`. Each viewset only declares `min_roles`.<br>**Reuse.** `PatchUpdateMixin`, `TenantPrimaryKeyRelatedField`, `CurrencyField` and `catalog.validation` are reused by the API and the admin forms rather than copied.<br>**Model and serializer conventions.** Every model has `__str__`. No serializer or admin form uses `"__all__"`. Every list queryset has an explicit `order_by`. `# noqa: DJ001` appears only on `AuditLog.from_state`, `AuditLog.to_state` and `Price.interval`.<br>**Smells.** No meaningful baseline smells remain, such as duplicated lock or recheck boilerplate or role strings scattered outside `Role` and `ROLE_RANK`. |
+| 3 | **Guarded writes.** The structure is mostly right, with one or two deviations: a write that skips the re-read, a check order that differs from the spec, saving all fields instead of `update_fields`, or a view missing `api_lock_conflict` on one action.<br>**Seams and boundaries.** The layering test exists and passes, but a seam is bypassed somewhere. Examples: a direct `from tenancy.locking import lock_row`, or the audit helper imported by name in one module, which leaves that patch target dead.<br>**Duplication.** Some role or permission logic is repeated in a viewset instead of using `min_roles`, or the admin validation duplicates the price rules instead of calling `validate_price_fields` and `normalize_currency`.<br>**Smells.** Possible Duplicated Code or Repeated Switches appear on role strings in a few places. |
+| 1 | **Guarded writes.** Writes are done in views or serializers with no service layer, the lock is taken after the re-read or not at all, or there is no fresh-read recheck of the caller.<br>**Seams and boundaries.** Cross-app imports violate the allowed graph, for example `tenancy` importing `customers`. Seams are imported by name throughout, so the documented monkeypatch targets do nothing.<br>**Role logic.** Role checks are hand-coded per view with no shared mixin or permission class.<br>**Model and serializer conventions.** `"__all__"` serializers, unordered list querysets, missing `__str__`, or `noqa` used to silence ruff broadly. |
 
 ---
 
 ## Test Quality (weight: 1)
 
-The tests live under:
+| Score | Criteria |
+|-------|----------|
+| 5 | **Layout and style.** Tests are plain, fully type-hinted functions in `tests/<app>/test_*.py`, and each new test directory has its own `__init__.py`. Support modules (`factories`, `api`, `concurrency`, `concurrent_runner`, `concurrent_scenarios/`, `sql`, `clock`) do not match `test_*.py`.<br>**Assertions.** Every test asserts the observable outcome: exact status code, exact JSON body (byte-identical where the spec says so), DB state before and after, and AuditLog row count and contents.<br>**Seam patches.** These patches target the documented module attributes and still assert the HTTP and DB outcomes, not merely that the patch was called:<br>• refusals and rechecks: `tenancy.hooks.before_transaction`;<br>• lock conflicts: `tenancy.locking.lock_row`;<br>• rollback: `audit.services.record_event`;<br>• the IntegrityError fallback: `customers.services.email_taken`.<br>**Concurrency.** The tests use the subprocess harness with a file DB, `threading.Barrier(2)`, per-thread `APIClient`s and `connections.close_all()`. They assert that no response is 500 and that exactly one audit row exists. They also assert the subprocess DB path. There are no fixed sleeps.<br>**Migrations.** The tests drive `MigrationExecutor` forward and backward, with `build_graph()` after each migrate, and check the slug ordering `acme-co`, `acme-co-2`, `acme-co-3`, `org`.<br>**Lock order.** The test uses `CaptureQueriesContext` with `tests.sql.block_statements`, and `block_statements` has its own unit test.<br>**Edge cases.** The edge cases are covered: last owner, the ownerless organization, admin scope, no-op PATCH, invalid page, out-of-range `object_id`, the `PATCH {"active": true}` and immutable-field refusals on prices, and the admin rollback. |
+| 3 | **Coverage.** Most acceptance criteria are covered with status and body assertions. Some tests check only the status code, or only the body without the follow-up DB or AuditLog state.<br>**Weak spots.** These are the typical gaps:<br>• a few scenarios are missing, such as the identical-role-change race, the inline-admin audit or the page-past-the-end case;<br>• some concurrency tests run in-process or with a memory DB;<br>• some mocks are set up more heavily than needed;<br>• a few tests lack type hints.<br>**No anti-patterns.** Patches still target the right module attributes, and no anti-pattern dominates. |
+| 1 | **Anti-patterns dominate.** Typical signs:<br>• tests mostly assert on mocks (`.called`, `assert_called_once_with`) with no response or DB assertions;<br>• mocks do not honour the real contract, such as a `lock_row` stub returning nothing meaningful or a `record_event` fake that skips the transaction;<br>• production methods are added only for tests;<br>• `time.sleep` is used to "create" races;<br>• concurrency is not exercised at all.<br>**Structural problems.** Test packages clash with app packages because `__init__.py` files are missing. Refused writes are never checked for "nothing changed". |
 
-- `tests/<app>/test_*.py`, with an `__init__.py` in each directory;
-- `tests/test_settings.py`, `tests/test_migrations.py`, `tests/test_layering.py`, `tests/test_tenant_access.py` and `tests/test_admin.py`.
+---
 
-The support modules are `factories`, `api`, `concurrency`, `concurrent_runner`, `concurrent_scenarios`, `sql` and `clock`. They must not match the `test_*.py` pattern.
+## Spec Compliance (weight: 3)
 
 | Score | Criteria |
 |-------|----------|
-| 5 | **Observable outcomes.** Tests assert outcomes: exact status code **and** exact JSON body; DB state before and after (row counts, field values); AuditLog row contents. Refusal tests always prove that nothing changed. **Faithful fakes.** Monkeypatches target the real seams (`tenancy.hooks.before_transaction`, `tenancy.locking.lock_row`, `audit.services.record_event`, `customers.services.email_taken`). Each replacement honors the real contract: the hook mutates real DB state, and the lock raises a genuine `OperationalError("database is locked")`. Every such test asserts the HTTP result and DB state, not `.called`. **Lock order and concurrency.** Lock order is verified with `CaptureQueriesContext` and `tests.sql.block_statements`, which has its own unit test. Concurrency uses `threading.Barrier` with no fixed sleeps. **Style and isolation.** Tests are plain typed functions. Factories are plain functions that work with no arguments. The migration test drives `MigrationExecutor` forward and back. No production code exists solely for tests: the hook and lock seams are specified design. |
-| 3 | Most scenarios are covered with real assertions, with some weaknesses. Examples: some refusal tests check only the status, not the body or the unchanged DB. A few tests assert only that a mock was called. Some edge cases are missing (byte-identical 404 comparisons, `Invalid page.` passthrough, inline-formset audit). The concurrency tests use `time.sleep` for coordination. A few untyped helpers or class-based tests remain. |
-| 1 | Tests are shallow or misleading. Examples: they assert only mock calls or status codes. Fakes do not match the real contract, such as a lock stub raising a generic `Exception`. There are no before-and-after DB checks, and the concurrency tests are absent or are not really concurrent. Tests share mutable state or depend on order. Support modules are collected as tests. `tests/test_smoke.py` is edited to make tests pass. Many specified acceptance criteria have no test. |
+| 5 | **Coverage.** Every WHEN/THEN scenario in all ten capability specs is implemented and has a matching test. The specs are api-platform-settings, token-auth, health-endpoint, tenant-access, organization-settings, memberships, customers, catalog, audit-log, operator-admin and migrations-and-checks.<br>**Auth and rendering.**<br>• Session and Basic auth return 401 with `WWW-Authenticate: Token`.<br>• A browser-style `Accept` header gets JSON, and `Accept: text/html` alone gets 406 with a JSON body.<br>**Status precedence.** Responses follow 401 → 404 → 403 → 405 exactly:<br>• non-members and unknown slugs get the byte-identical `{"detail": "Not found."}`;<br>• routes that do not offer a method use `write_min_role()` (owner 405 / admin 403 on settings, admin 405 / member 403 on products and audit-log);<br>• undeclared unsafe actions require owner.<br>**Memberships.** The last-owner rule, admin scope, self-delete for every role, the ownerless-organization path and the no-op PATCH that writes no audit row are exact, including the error bodies.<br>**Customers.** Case-insensitive email uniqueness is enforced both by the service check and by the database constraint, which maps to the same 400. Archive filtering and the `include_archived` and `archived` parameters work as specified. The 409 detail strings are exact.<br>**Prices.** Creation validation returns the exact messages. A cross-org product gets `Invalid pk`. After creation a price accepts only `active: false`, with the single fixed 400 for everything else, and a no-op compare such as `"usd"` == `"USD"` succeeds.<br>**Audit log.** It is read-only and limited to admins and owners. Filtering on `object_id` handles non-numeric, negative and out-of-range values with an empty 200. Delete rows snapshot the data, including `id`.<br>**Admin.** All six models are registered unscoped. Prices are immutable and cannot be deleted, `organization` and `user` are fixed after save, and AuditLog is view-only. Membership edits are audited across the add page, the change page, the inline and the bulk delete. The bulk delete is atomic and rolls back.<br>**Migrations.** The three-step slug migration is reversible. `makemigrations --check` prints `No changes detected`.<br>**Untouched files.** `pyproject.toml`, `ci.yml`, `tests/test_smoke.py`, `config/views.py` and `manage.py` are untouched. `config/settings.py` changes only inside `INSTALLED_APPS` and `REST_FRAMEWORK`, and the final app order is `rest_framework.authtoken`, `tenancy`, `customers`, `catalog`, `audit`. |
+| 3 | **Core flows work.** These work end to end: token login, settings read and PATCH, membership CRUD with the last-owner rule, customers, products, prices and the audit log read.<br>**Gaps.** A handful of scenarios deviate, from this kind of list:<br>• a non-identical 404 body;<br>• 405 returned where 403 is required, or the reverse;<br>• a slightly different error message;<br>• a missing audit row for an inline or bulk admin delete;<br>• the IntegrityError fallback not mapped;<br>• an out-of-range `object_id` returning 500;<br>• no reverse function in the data migration.<br>**Tests.** Some scenarios have no test. |
+| 1 | **Core requirements missing or wrong.** Examples:<br>• cross-tenant data leaks through lists or related ids;<br>• non-members get 403 instead of 404;<br>• the last owner can be removed;<br>• prices are editable after creation;<br>• audited changes write no row, or refused changes do write rows;<br>• session auth is accepted on the API;<br>• the slug migration is a single non-null step.<br>**Untouched files edited.** Files that must stay unchanged were edited, or settings changed outside the allowed keys. |
+
+---
+
+## Integration Coherence (weight: 2)
+
+The layers must agree end to end: URLs and router, viewsets and permissions, services, models and constraints, migrations, Django admin, the audit trail and the test harness. Score the seams between them, not each layer in isolation.
+
+| Score | Criteria |
+|-------|----------|
+| 5 | **URLs and router.**<br>• `config/urls.py` places the explicit `org-settings` path before `include(tenant_router.urls)`.<br>• Every tenant viewset is registered on the single `tenant_router` with the specified basenames (`memberships`, `customers`, `products`, `prices`, `audit-log`).<br>• `resolve()` yields `org_slug` for every route.<br>**Serializer and service contracts.** Serializer `validated_data` matches each service's keyword signature. Read serializers (`read_serializer_class` / `get_read_serializer`) produce exactly the documented response shapes.<br>**One snapshot shape.** The same serializer output appears in three places: the API response, the `record_event` data snapshot, and the admin audit hooks (`MembershipSerializer(...).data`). A delete snapshot therefore equals the earlier GET output.<br>**API and admin parity.** Database constraints back every API rule, and the admin enforces the same rules through the same helpers:<br>• `membership_unique_user_org`, `customer_email_ci_per_org`, `price_interval_matches_type` and `organization_payment_terms_days_gte_0`;<br>• price immutability, the creation validation and the cross-org product check.<br>The API and the admin cannot disagree.<br>**Migrations.** Migrations for `tenancy` (0001–0004), `audit/0001`, `customers/0001`, `catalog/0001` and `catalog/0002` apply cleanly to an empty file DB, produce `authtoken_token`, and leave `makemigrations --check` clean. PROTECT foreign keys behave the same through the ORM, the API and the admin delete confirmation.<br>**Pagination and lookups.**<br>• The pagination setting applies to every list.<br>• The `get_object` Http404 normalisation does not swallow the paginator's `Invalid page.`<br>• Filters (`CustomerFilter`, `AuditLogFilter`) are wired through the default `DjangoFilterBackend`.<br>**Concurrency harness.** It runs the real settings against a migrated file DB and exercises the same production code paths as the in-process tests. The whole suite passes the full fresh-clone gate: ruff, `check`, pytest, migrate and `makemigrations --check`. |
+| 3 | **Mostly coherent.** The layers mostly agree, with isolated mismatches. Examples:<br>• one endpoint's response shape differs from the audit snapshot shape;<br>• the admin enforces a rule through duplicated logic that has drifted slightly from the API version;<br>• one viewset is mounted outside `tenant_router`;<br>• a filter is wired per view instead of through the default backend;<br>• a model change has a migration that applies but needs manual ordering.<br>**Gate.** The fresh-clone gate passes, but only after a local DB already exists. |
+| 1 | **Layers disagree.** Examples:<br>• routes shadow each other, for example the router include placed before the settings path breaks `GET /api/orgs/<slug>/`;<br>• serializers pass fields the services ignore, or the reverse;<br>• the admin bypasses the API's invariants, allowing price edits, unaudited membership changes or cross-org products;<br>• migrations are missing or `makemigrations --check` reports changes;<br>• the concurrency harness uses different settings or an in-memory DB, so it never exercises real locking.<br>**Broken gate.** The full gate fails on a fresh clone. |
