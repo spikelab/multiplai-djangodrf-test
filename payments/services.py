@@ -31,6 +31,32 @@ from tenancy.roles import Role
 _PAYABLE_STATUSES = (InvoiceStatus.OPEN, InvoiceStatus.UNCOLLECTIBLE)
 
 
+def _lock_named_invoice(invoice: Invoice, *, actor, min_role: str | None) -> Invoice:
+    """Take the write lock on the invoice a request body names and return its fresh read.
+
+    A missing invoice is reported on the `invoice` field, as the serializer would.
+    """
+    return lock_invoice(
+        invoice.pk,
+        not_found=ValidationError({"invoice": [INVALID_PK.format(pk=invoice.pk)]}),
+        actor=actor,
+        organization_id=invoice.organization_id,
+        min_role=min_role,
+    )
+
+
+def _raise_counter(invoice: Invoice, counter: str, amount: int) -> None:
+    """Add `amount` to one of the invoice's stored money counters with an `F()` update."""
+    Invoice.objects.filter(pk=invoice.pk).update(**{counter: F(counter) + amount})
+
+
+def _audit_created(invoice: Invoice, *, actor, action: str, record, read_serializer) -> None:
+    """Write the `<record>.created` audit row with the record's read form as `data`."""
+    audit_services.record_event(
+        invoice.organization, actor, action, record, None, None, read_serializer(record).data
+    )
+
+
 def _check_payable(invoice: Invoice, *, amount: int, currency: str) -> None:
     """Refuse the payment on the invoice's fresh read: status, then currency, then amount.
 
@@ -68,13 +94,7 @@ def record_payment(
     """
     hooks.before_transaction("payments.record_payment", invoice_id=invoice.pk)
     with transaction.atomic():
-        fresh = lock_invoice(
-            invoice.pk,
-            not_found=ValidationError({"invoice": [INVALID_PK.format(pk=invoice.pk)]}),
-            actor=actor,
-            organization_id=invoice.organization_id,
-            min_role=require_role,
-        )
+        fresh = _lock_named_invoice(invoice, actor=actor, min_role=require_role)
         currency = (currency or fresh.currency).upper()
         _check_payable(fresh, amount=amount, currency=currency)
         payment = Payment.objects.create(
@@ -85,16 +105,14 @@ def record_payment(
             method=method,
             received_at=received_at or timezone.now(),
         )
-        Invoice.objects.filter(pk=fresh.pk).update(amount_paid=F("amount_paid") + amount)
+        _raise_counter(fresh, "amount_paid", amount)
         fresh.refresh_from_db()
-        audit_services.record_event(
-            fresh.organization,
-            actor,
-            "payment.created",
-            payment,
-            None,
-            None,
-            PaymentReadSerializer(payment).data,
+        _audit_created(
+            fresh,
+            actor=actor,
+            action="payment.created",
+            record=payment,
+            read_serializer=PaymentReadSerializer,
         )
         settle_if_due(fresh, actor=actor)
     return payment
@@ -135,15 +153,13 @@ def record_refund(*, payment: Payment, amount: int, reason: str, actor) -> Refun
             amount=amount,
             reason=reason,
         )
-        Invoice.objects.filter(pk=invoice.pk).update(amount_refunded=F("amount_refunded") + amount)
-        audit_services.record_event(
-            invoice.organization,
-            actor,
-            "refund.created",
-            refund,
-            None,
-            None,
-            RefundReadSerializer(refund).data,
+        _raise_counter(invoice, "amount_refunded", amount)
+        _audit_created(
+            invoice,
+            actor=actor,
+            action="refund.created",
+            record=refund,
+            read_serializer=RefundReadSerializer,
         )
     return refund
 
@@ -163,13 +179,7 @@ def issue_credit_note(*, invoice: Invoice, amount: int, reason: str, actor) -> C
     """
     hooks.before_transaction("payments.issue_credit_note", invoice_id=invoice.pk)
     with transaction.atomic():
-        fresh = lock_invoice(
-            invoice.pk,
-            not_found=ValidationError({"invoice": [INVALID_PK.format(pk=invoice.pk)]}),
-            actor=actor,
-            organization_id=invoice.organization_id,
-            min_role=Role.ADMIN,
-        )
+        fresh = _lock_named_invoice(invoice, actor=actor, min_role=Role.ADMIN)
         _check_creditable(fresh, amount=amount)
         credit_note = CreditNote.objects.create(
             organization_id=fresh.organization_id,
@@ -177,16 +187,14 @@ def issue_credit_note(*, invoice: Invoice, amount: int, reason: str, actor) -> C
             amount=amount,
             reason=reason,
         )
-        Invoice.objects.filter(pk=fresh.pk).update(amount_credited=F("amount_credited") + amount)
+        _raise_counter(fresh, "amount_credited", amount)
         fresh.refresh_from_db()
-        audit_services.record_event(
-            fresh.organization,
-            actor,
-            "credit_note.created",
-            credit_note,
-            None,
-            None,
-            CreditNoteReadSerializer(credit_note).data,
+        _audit_created(
+            fresh,
+            actor=actor,
+            action="credit_note.created",
+            record=credit_note,
+            read_serializer=CreditNoteReadSerializer,
         )
         settle_if_due(fresh, actor=actor)
     return credit_note

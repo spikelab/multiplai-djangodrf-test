@@ -80,3 +80,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   No admin registrations exist yet for the invoicing or payments models, although the invoicing-wiring spec requires them; no test in this block covers that, so I left it alone. I regenerated payments/0001_initial.py to add CreditNote, as block 6 did for Refund, instead of adding a 0002.
+
+## Block 7 — Credit notes, and the full money-movement picture (refactorer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  `payments/admin.py` doesn't exist, so `Payment`, `Refund` and `CreditNote` aren't registered in Django admin, which the invoicing-wiring spec requires; this block's tests don't check it.
