@@ -178,6 +178,23 @@ def test_non_member_gets_404_on_list_and_detail(acme, customer, price):
         assert response.json() == NOT_FOUND
 
 
+def test_member_cannot_read_another_organizations_subscription_through_its_own_url(
+    acme, customer, price
+):
+    own = make_subscription(acme, customer, price)
+    beta = make_org(name="Beta", slug="beta")
+    foreign = make_subscription(beta, make_customer(organization=beta), _recurring_price(beta))
+    client = _client(acme, "member")
+
+    listed = client.get(LIST)
+    detail = client.get(_detail(foreign.pk))
+
+    assert listed.status_code == 200, listed.content
+    assert [row["id"] for row in listed.json()["results"]] == [own.pk]
+    assert detail.status_code == 404, detail.content
+    assert detail.json() == NOT_FOUND
+
+
 def test_owner_delete_is_not_offered(acme, customer, price):
     sub = make_subscription(acme, customer, price)
 
@@ -584,3 +601,82 @@ def test_unknown_customer_and_price_ids_get_invalid_pk(acme, customer, price, ad
     assert response.status_code == 400, response.content
     assert response.json() == {"price": _invalid_pk(missing)}
     assert _counts() == before
+
+
+# The serializer accepted these ids; the hook then moves or removes the row, so only the
+# service's own re-read inside the transaction can refuse them.
+
+
+def _move_customer_to_another_org(acme, customer, price):
+    other = make_org()
+    type(customer).objects.filter(pk=customer.pk).update(organization=other)
+    return {"customer": _invalid_pk(customer.pk)}
+
+
+def _delete_customer(acme, customer, price):
+    type(customer).objects.filter(pk=customer.pk).delete()
+    return {"customer": _invalid_pk(customer.pk)}
+
+
+def _move_price_to_another_org(acme, customer, price):
+    other = make_org()
+    type(price).objects.filter(pk=price.pk).update(organization=other)
+    return {"price": _invalid_pk(price.pk)}
+
+
+def _delete_price(acme, customer, price):
+    type(price).objects.filter(pk=price.pk).delete()
+    return {"price": _invalid_pk(price.pk)}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _move_customer_to_another_org,
+        _delete_customer,
+        _move_price_to_another_org,
+        _delete_price,
+    ],
+    ids=lambda change: change.__name__.lstrip("_"),
+)
+def test_customer_or_price_gone_from_the_org_before_the_transaction_gets_invalid_pk(
+    monkeypatch, acme, customer, price, admin_client, change
+):
+    before = _counts()
+    sequence_before = _sequence(acme)
+    audit_before = _audit().objects.count()
+    expected = []
+
+    calls = _install_hook(monkeypatch, lambda: expected.append(change(acme, customer, price)))
+
+    response = _post(admin_client, customer.pk, price.pk)
+
+    assert [point for point, _ in calls].count(HOOK_POINT) == 1
+    assert response.status_code == 400, response.content
+    assert response.json() == expected[0]
+    assert _counts() == before
+    assert _sequence(acme) == sequence_before
+    assert _audit().objects.count() == audit_before
+
+
+def test_admin_removed_before_the_transaction_gets_404(
+    monkeypatch, acme, customer, price, admin, admin_client
+):
+    membership_model = require("tenancy.models").Membership
+    before = _counts()
+    sequence_before = _sequence(acme)
+    audit_before = _audit().objects.count()
+
+    def remove():
+        membership_model.objects.filter(organization=acme, user=admin).delete()
+
+    calls = _install_hook(monkeypatch, remove)
+
+    response = _post(admin_client, customer.pk, price.pk)
+
+    assert [point for point, _ in calls].count(HOOK_POINT) == 1
+    assert response.status_code == 404, response.content
+    assert response.json() == NOT_FOUND
+    assert _counts() == before
+    assert _sequence(acme) == sequence_before
+    assert _audit().objects.count() == audit_before

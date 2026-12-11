@@ -1,0 +1,139 @@
+{
+  "generated_at": "2026-12-11T21:29:18.334169+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 3,
+    "name": "Subscription list, retrieve and create with a finalized first invoice"
+  },
+  "round": 2,
+  "head_sha": "c9fbcac0b17642e87a70d21aafbe128590896c71",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 3 scenario is implemented and has a named test: viewer reads; non-member 404; DELETE 405; member and viewer 403 then admin 201; month-end anchor creation (Jan 31 \u2192 Feb 28, anchor 31); client-sent server fields ignored; all six refusal cases with exact bodies, with the foreign cases asserting the exact `Invalid pk` body; one finalized invoice with `issued_at == period_start` and number INV-000005; line and totals with the en-dash description and due_at +14 days; rollback when finalize fails; audit rows for `subscription.created` and `invoice.finalized`; lock order; demote \u2192 403, archive \u2192 400, deactivate \u2192 400; locked \u2192 409. Service steps 1-11 and the view and serializer shapes match the spec text exactly.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Business rules sit in services.py, the view only delegates, and the serializers are declarative. The code reuses the repo's ReadFormMixin, TenantGenericViewSet, TenantPrimaryKeyRelatedField, `locking.lock_row`/`api_lock_conflict`, `hooks.before_transaction` and `recheck_caller`. Messages are centralized and the layering is respected. One small readability point: the `period_end` parameter in `build_period_invoice` shadows the imported `period_end` function, but the spec mandates that parameter name.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The route is registered on `tenant_router` with basename `subscriptions` (config/urls.py:26). The tenant guard gives 404 to non-members, and cross-org retrieve is filtered by `get_queryset` (covered by a test). The organization write lock is the first statement of the atomic block, before the membership, customer, price and product SELECTs. `finalize_invoice` nests as a savepoint inside the create's transaction (invoicing/services.py:348), so a locked database inside it propagates to `api_lock_conflict` \u2192 409. The invoice read API shows the subscription link (covered by a test). Datetimes come from `timezone.now()` called through the module.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Tests assert response bodies, database rows, the InvoiceSequence row, audit rows (actor, from_state, to_state) and UTC offsets. Injected failures use realistic errors at the real seams, and every one is followed by checks that state is unchanged. Races use the hook seam, and the clock is frozen. One weakness: the `subscription.created` audit test checks only `data[\"id\"]` and `data[\"status\"]`, not the full read-form payload.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.79375,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [
+    "tests/test_subscription_create.py:598-660 and 662-682 add tests for the hook-driven move or delete of a customer or price (fresh-read INVALID_PK) and for admin-removed \u2192 404. These go beyond Block 3's listed test scenarios, but they cover the shared check order in the 'fresh read' requirement and they close findings from earlier rounds. They are additions that help, not scope creep in the code."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The audit test for `subscription.created` checks only `row.data[\"id\"]` and `row.data[\"status\"]`. It does not check that `data` equals the full `SubscriptionSerializer` output the spec names in step 11. If the service passed a hand-built partial dict, the test would not catch it. A fix is to compare `row.data` with the read-form body from the create response (`response.json()`).",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_subscription_create.py:452-453 `assert row.data[\"id\"] == sub_id` / `assert row.data[\"status\"] == \"active\"`; subscriptions/services.py:142 `SubscriptionSerializer(subscription).data`",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_create.py",
+      "line": 452,
+      "reviewers": [],
+      "finding_id": "B03-R2-F1",
+      "defect_class": "partial assertion of audit payload",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "In `build_period_invoice`, the keyword parameter `period_end` shadows the module-level import `from subscriptions.periods import period_end`. Inside that function the name refers to the datetime argument, not the period function. The function works today because it never calls the period function. But Block 6's `bill_next_period` and Block 7's `resolve_conflict` will call `period_end(...)` in the same module, and any later edit to `build_period_invoice` that needs the next period's end would fail with a `TypeError: 'datetime.datetime' object is not callable`. The spec mandates the parameter name, so a fix would be an aliased import such as `from subscriptions import periods` with calls to `periods.period_end(...)` in `create_subscription`.",
+      "severity": "Note",
+      "confidence": 0.45,
+      "evidence": "subscriptions/services.py:24 `from subscriptions.periods import period_end`; subscriptions/services.py:42-43 `def build_period_invoice(*, subscription: Subscription, price: Price, period_start: datetime, period_end: datetime)`; subscriptions/services.py:118 `end = period_end(start, ...)`\nREJECTED: This restates B03-R1-X1: the same `period_end` parameter shadowing the module import at subscriptions/services.py:43, with the same worry about Block 6. The diff has not changed. `build_period_invoice` never calls the period function. `create_subscription` (line 118) still resolves the module-level `period_end` correctly. The spec fixes the keyword name. No project lint rule asks for an aliased import. The Block 7 mention is equally speculative, so the earlier rejection stands.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/services.py",
+      "line": 43,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "name shadowing of imported function",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B03-R1-X1: the same `period_end` parameter shadowing the module import at subscriptions/services.py:43, with the same worry about Block 6. The diff has not changed. `build_period_invoice` never calls the period function. `create_subscription` (line 118) still resolves the module-level `period_end` correctly. The spec fixes the keyword name. No project lint rule asks for an aliased import. The Block 7 mention is equally speculative, so the earlier rejection stands."
+    },
+    {
+      "claim": "The declared test change, \"tests/test_subscription_create.py gains tests (additive only)\", cannot be checked against this diff because the diff adds the whole file as new (`new file mode 100644`). The visible tests do hold the full RED-phase bar: every RED_EXPECTED test name is still present, and each still asserts exact bodies and unchanged state. The tests that are new compared with the RED list (`test_member_cannot_read_another_organizations_subscription_through_its_own_url`, `test_customer_or_price_gone_from_the_org_before_the_transaction_gets_invalid_pk`, `test_admin_removed_before_the_transaction_gets_404`) are pure additions.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": "diff header `new file mode 100644 ... tests/test_subscription_create.py`; the RED list names 26 tests, all of which appear in the diff with full assertions\nREJECTED: This finds no defect. The reviewer says the 'additive only' claim cannot be checked because the test file is new in this diff, and then confirms that every RED-listed test is present with full assertions and that the extra tests are pure additions. The new tests (`test_member_cannot_read_another_organizations_subscription_through_its_own_url` and the hook-driven `gone_from_the_org` cases) address open findings B03-R1-F2 and B03-R1-F1. Nothing needs fixing.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_create.py",
+      "line": 1,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unverifiable test-change declaration",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finds no defect. The reviewer says the 'additive only' claim cannot be checked because the test file is new in this diff, and then confirms that every RED-listed test is present with full assertions and that the extra tests are pure additions. The new tests (`test_member_cannot_read_another_organizations_subscription_through_its_own_url` and the hook-driven `gone_from_the_org` cases) address open findings B03-R1-F2 and B03-R1-F1. Nothing needs fixing."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The audit test for `subscription.created` checks only `row.data[\"id\"]` and `row.data[\"status\"]`. It does not check that `data` equals the full `SubscriptionSerializer` output the spec names in step 11. If the service passed a hand-built partial dict, the test would not catch it. A fix is to compare `row.data` with the read-form body from the create response (`response.json()`).",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_subscription_create.py:452-453 `assert row.data[\"id\"] == sub_id` / `assert row.data[\"status\"] == \"active\"`; subscriptions/services.py:142 `SubscriptionSerializer(subscription).data`",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_create.py",
+      "line": 452,
+      "reviewers": [],
+      "finding_id": "B03-R2-F1",
+      "defect_class": "partial assertion of audit payload",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B03-R1-F1",
+      "status": "resolved",
+      "evidence": "tests/test_subscription_create.py:598-660 adds `test_customer_or_price_gone_from_the_org_before_the_transaction_gets_invalid_pk`. It is parametrized over `_move_customer_to_another_org`, `_delete_customer`, `_move_price_to_another_org` and `_delete_price`, which run in the `before_transaction` hook after serializer validation. That means only `_fresh_customer`/`_fresh_price` (subscriptions/services.py:67-82) can refuse them. The test asserts the exact `Invalid pk` body and unchanged counts, sequence and audit."
+    },
+    {
+      "finding_id": "B03-R1-F2",
+      "status": "resolved",
+      "evidence": "tests/test_subscription_create.py:179-194 `test_member_cannot_read_another_organizations_subscription_through_its_own_url` has an acme member list (expecting only its own subscription) and GET beta's subscription through `/api/orgs/acme/subscriptions/<id>/`, asserting 404 with `{\"detail\": \"Not found.\"}`."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
