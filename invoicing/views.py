@@ -21,11 +21,10 @@ from tenancy.viewsets import PatchUpdateMixin, TenantGenericViewSet
 
 
 class ReadFormMixin:
-    """Validates writes with the action's write serializer and answers in the read form.
+    """Validates a create with the action's write serializer and answers in the read form.
 
-    List it first, so its `create` and `partial_update` win over the DRF mixins'.
-    `perform_create` and `perform_update` call the service and set `serializer.instance` to
-    the saved object.
+    List it first, so its `create` wins over the DRF mixin's. `perform_create` calls the
+    service and sets `serializer.instance` to the saved object.
     """
 
     read_serializer_class: type[serializers.Serializer]
@@ -40,18 +39,24 @@ class ReadFormMixin:
         self.perform_create(serializer)
         return Response(self._read(serializer.instance), status=status.HTTP_201_CREATED)
 
+    def _read(self, instance) -> dict:
+        return self.read_serializer_class(instance, context=self.get_serializer_context()).data
+
+
+class ReadFormPatchMixin(ReadFormMixin):
+    """`ReadFormMixin` that also answers a PATCH in the read form; `perform_update` calls the
+    service and sets `serializer.instance` to the saved object. Kept apart so viewsets of
+    immutable records offer no PATCH route."""
+
     def partial_update(self, request, *args, **kwargs):
         serializer = self.get_serializer(self.get_object(), data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
         return Response(self._read(serializer.instance))
 
-    def _read(self, instance) -> dict:
-        return self.read_serializer_class(instance, context=self.get_serializer_context()).data
-
 
 class InvoiceViewSet(
-    ReadFormMixin,
+    ReadFormPatchMixin,
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
     mixins.CreateModelMixin,
@@ -135,7 +140,7 @@ class InvoiceViewSet(
 
 
 class LineItemViewSet(
-    ReadFormMixin,
+    ReadFormPatchMixin,
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
     mixins.CreateModelMixin,

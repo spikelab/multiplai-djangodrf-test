@@ -1,0 +1,26 @@
+from rest_framework import serializers
+
+from catalog.fields import CurrencyField
+from invoicing.models import Invoice
+from payments.models import Payment
+from tenancy.fields import TenantPrimaryKeyRelatedField
+
+
+class PaymentReadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Payment
+        fields = (
+            "id", "organization", "invoice", "amount", "currency", "method", "received_at",
+            "created_at",
+        )  # fmt: skip
+        read_only_fields = fields
+
+
+class PaymentCreateSerializer(serializers.Serializer):
+    """What a client may send; `currency` and `received_at` default in the service."""
+
+    invoice = TenantPrimaryKeyRelatedField(queryset=Invoice.objects.all())
+    amount = serializers.IntegerField(min_value=1)
+    method = serializers.CharField(max_length=Payment._meta.get_field("method").max_length)
+    currency = CurrencyField(required=False)
+    received_at = serializers.DateTimeField(required=False)

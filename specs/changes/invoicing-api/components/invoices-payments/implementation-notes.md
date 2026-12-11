@@ -50,3 +50,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   Without the `payments` app, `Invoice` has no `payments` reverse relation. So `assert_invoice_consistent` checks the payment sum only when `payments` is installed, and otherwise requires `amount_paid` == 0. The rollback test patches `audit.services.record_event` on the module, so `payments/services.py` must call it through the module attribute (`from audit import services as audit_services`). `ruff format --check` lists 12 files under `tests/` (including `tests/test_payments.py`, `tests/factories.py` and `tests/concurrent_scenarios/invoicing.py`), but CI runs only `ruff check`, which passes.
+
+## Block 5 — Payments with clearing settlement (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  `invoicing.views.ReadFormMixin` defined `partial_update`, so any viewset using it got a PATCH route. On payments that route crashed instead of giving 405. I split it into `ReadFormMixin` (create only) and `ReadFormPatchMixin` (adds PATCH), used by the invoice and line viewsets. `invoicing` has no admin module yet, so I registered no Payment admin.

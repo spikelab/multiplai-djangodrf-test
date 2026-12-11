@@ -8,6 +8,7 @@ from catalog.views import PriceViewSet, ProductViewSet
 from config.views import health
 from customers.views import CustomerViewSet
 from invoicing.views import InvoiceViewSet, LineItemViewSet
+from payments.views import PaymentViewSet
 from tenancy.views import MembershipViewSet, OrganizationViewSet
 
 tenant_router = SimpleRouter()
@@ -18,6 +19,7 @@ tenant_router.register("prices", PriceViewSet, basename="prices")
 tenant_router.register("audit-log", AuditLogViewSet, basename="audit-log")
 tenant_router.register("invoices", InvoiceViewSet, basename="invoices")
 tenant_router.register("invoice-lines", LineItemViewSet, basename="invoice-lines")
+tenant_router.register("payments", PaymentViewSet, basename="payments")
 
 organization_settings = OrganizationViewSet.as_view({"get": "retrieve", "patch": "partial_update"})
 
