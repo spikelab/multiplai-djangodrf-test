@@ -10,3 +10,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   In pytest-django, `in_atomic_block` is always true because of the outer test transaction, so the spy also checks that the lock `UPDATE` ran before each `select_for_update` call. There is no `make_line` factory in this block, so the tests insert `LineItem` rows through the ORM with their amounts set.
+
+## Block 1 — Draft invoices: create, read, PATCH and DELETE under the tenant router (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  `PatchUpdateMixin` answers with the serializer it validated with, so `InvoiceViewSet` overrides `partial_update` (still going through `perform_update`) to answer in the read form. The spec's "a change to discount_percent recomputes amounts" is not done in this block, because `recalculate_totals` arrives later; `update_draft` only stores the new percentage.

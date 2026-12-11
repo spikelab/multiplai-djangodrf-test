@@ -1,0 +1,8 @@
+"""Messages the invoicing and payments services and views answer with."""
+
+CUSTOMER_ARCHIVED = "Customer is archived."
+DRAFT_ONLY = "Only draft invoices can be changed."
+INVOICE_LOCKED = "The invoice is being changed by another request. Try again."
+# DRF's PrimaryKeyRelatedField message, for a record named in the body that is gone on the
+# fresh read.
+INVALID_PK = 'Invalid pk "{pk}" - object does not exist.'
