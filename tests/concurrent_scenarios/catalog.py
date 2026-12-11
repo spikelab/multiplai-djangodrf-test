@@ -31,3 +31,30 @@ def concurrent_product_deactivate() -> dict:
         "activated_rows": audit_log.objects.filter(action="product.activated").count(),
         "active": product.active,
     }
+
+
+def concurrent_price_deactivate() -> dict:
+    from tests.factories import make_price
+
+    audit_log = require("audit.models").AuditLog
+    org = make_org(name="Acme", slug="acme")
+    price = make_price(make_product(organization=org, name="Hosting"), unit_amount=1999)
+    clients = [client_for(make_membership(organization=org, role="admin").user) for _ in range(2)]
+    url = f"/api/orgs/acme/prices/{price.pk}/"
+
+    responses = race(
+        *((lambda c=c: c.patch(url, {"active": False}, format="json")) for c in clients)
+    )
+
+    price.refresh_from_db()
+    return {
+        "db_name": str(settings.DATABASES["default"]["NAME"]),
+        "responses": responses,
+        "deactivated_rows": list(
+            audit_log.objects.filter(
+                action="price.deactivated", object_type="price", object_id=price.pk
+            ).values("from_state", "to_state")
+        ),
+        "active": price.active,
+        "unit_amount": price.unit_amount,
+    }

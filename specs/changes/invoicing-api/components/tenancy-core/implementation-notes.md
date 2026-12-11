@@ -70,3 +70,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec doesn't say what a create with `active: false` does; I assumed it is honored and writes no audit row. The layering rules don't mention the later app names; I treated them as forbidden, so webhooks-store's planned `audit` → `webhooks` import will need this test updated.
+
+## Block 8 — Admins create prices that can only be deactivated (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The design's Component section says the price PATCH compares `unit_amount` with Python `int()`. The block's Build section says to use the serializer's field objects and never `int()`. The tests follow the Build section: `1999.5` and `true` count as changes, and `"1999.0"` counts as equal. I also decided that `make_price` sets `organization` from `product.organization`, and that a deleted product at create time gets the `Invalid pk` body.

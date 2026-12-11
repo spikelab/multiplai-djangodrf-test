@@ -50,3 +50,13 @@ def make_product(organization=None, **kw):
     return require("catalog.models").Product.objects.create(
         organization=organization or make_org(), **kw
     )
+
+
+def make_price(product=None, **kw):
+    product = product or make_product()
+    price_model = getattr(require("catalog.models"), "Price", None)
+    assert price_model is not None, "Implement catalog.models.Price"
+    kw.setdefault("currency", "USD")
+    kw.setdefault("unit_amount", 1000)
+    kw.setdefault("type", "one_off")
+    return price_model.objects.create(organization=product.organization, product=product, **kw)
