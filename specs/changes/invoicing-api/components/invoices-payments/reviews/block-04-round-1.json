@@ -1,0 +1,149 @@
+{
+  "generated_at": "2026-12-11T16:38:02.997168+00:00",
+  "kind": "review",
+  "block": {
+    "number": 4,
+    "name": "Void and mark-uncollectible"
+  },
+  "round": 1,
+  "head_sha": "2dde45affc192be08b745dd9b2c08f91e35d211b",
+  "reviewed_sha": "2dde45affc192be08b745dd9b2c08f91e35d211b",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Both new services use `lock_invoice` (services.py:374). Statuses are `InvoiceStatus` members throughout (services.py:396-397, 409-410). The message comes from `invoicing.messages.TRANSITION_REFUSED`. No new imports cross a layer. The view helper `_transition` (views.py:109) removes three copies of the get_object/lock-conflict/read code. `_require_status` is now the single status gate for finalize, void and mark-uncollectible.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Tests assert exact bodies, `READ_KEYS`, fresh-DB snapshots, audit counts and audit `data == GET`, plus lock order through `block_statements` and the spy. One weakness: `test_allowed_transition_returns_the_new_status_and_writes_one_audit_row` writes `amount_paid=3000`/`amount_credited=1000` straight onto the invoice with no Payment or CreditNote rows and then calls `assert_invoice_consistent`. Blocks 5 and 7 extend that helper to compare against payment and credit-note sums, so this test will break later. 'Payments and credit notes are left as recorded' is only checked through the amount fields (the implementer notes this).",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 4 scenario has both code and a test. Allowed transitions: open\u2192void, open\u2192uncollectible and uncollectible\u2192void. Refused transitions: all 7 combinations give 409 with the exact message. The audit rows use the right events, states, actor and data. A voided number is not reused. Member and viewer get 403, admin and owner get 200. A caller demoted before the transaction gets 403. Lock order and the locked-DB 409 are covered for both actions.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Routes are `void/` and `mark-uncollectible/` on the existing `InvoiceViewSet`. Service signatures match the interfaces Blocks 5 and 7 consume. Responses and audit data both use the read form. Deduction: the fixture in test_invoice_void.py sets money fields without money rows, which will conflict with Block 5's extension of `assert_invoice_consistent`, a shared helper.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "services.py:373-386 runs in one atomic block. The write lock comes first, then the caller re-check, then the `select_for_update` re-read, and the status check uses only `fresh`. Status is saved with `update_fields=[\"status\", \"updated_at\"]`, so amounts are never rewritten. The audit row is written in the same transaction. The view maps a locked DB to 409 through `api_lock_conflict`, and the locked-DB test covers it.",
+      "confidence": 0.9
+    }
+  ],
+  "weighted_average": 4.56,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.6"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The allowed-transition test sets amount_paid/amount_credited without matching Payment/CreditNote rows and calls assert_invoice_consistent. Block 5 and Block 7 extend that helper to compare these fields with the sums of the money rows, so the test will start failing.",
+      "severity": "Minor",
+      "confidence": 0.8,
+      "evidence": "`invoice = _invoice(org, start, amount_paid=3000, amount_credited=1000)` ... `assert_invoice_consistent(invoice)`; `_invoice` does `_models().Invoice.objects.filter(pk=invoice.pk).update(**fields)` with `amount_paid`/`amount_credited`. Block 5 spec: '`assert_invoice_consistent` also asserts that `amount_paid` equals the `Sum` of the invoice's payments.'",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_void.py",
+      "line": 132,
+      "reviewers": [],
+      "finding_id": "B04-R1-F1",
+      "defect_class": "fixture inconsistent with a shared invariant helper that a later block extends",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The refactor of the finalize status check keeps its old behavior. The removed `if fresh.status != InvoiceStatus.DRAFT: raise InvoiceStateConflict(TRANSITION_REFUSED.format(action=\"finalize\", status=fresh.status))` is replaced by `_require_status(fresh, action=\"finalize\", allowed=(InvoiceStatus.DRAFT,))`, which runs at the same point in the transaction, raises the same exception with the same message, and still runs before the NO_LINES check.",
+      "severity": "Note",
+      "confidence": 0.95,
+      "evidence": "services.py:352 `_require_status(fresh, action=\"finalize\", allowed=(InvoiceStatus.DRAFT,))`; services.py:273-274 `if invoice.status not in allowed: raise InvoiceStateConflict(TRANSITION_REFUSED.format(action=action, status=invoice.status))`\nREJECTED: This finding reports no defect. It confirms that `_require_status(fresh, action=\"finalize\", allowed=(InvoiceStatus.DRAFT,))` keeps the old behavior: same exception, same message, same position before the NO_LINES check. There is nothing to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "invoicing/services.py",
+      "line": 352,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "none (removal accounted for)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding reports no defect. It confirms that `_require_status(fresh, action=\"finalize\", allowed=(InvoiceStatus.DRAFT,))` keeps the old behavior: same exception, same message, same position before the NO_LINES check. There is nothing to fix."
+    },
+    {
+      "claim": "The removed inline body of the `finalize` view action (get_object, then api_lock_conflict(INVOICE_LOCKED) around finalize_invoice(..., require_role=Role.ADMIN), then Response(self._read(...))) is fully re-established by `_transition` plus the lambda. The locked-DB mapping and `require_role=Role.ADMIN` are kept.",
+      "severity": "Note",
+      "confidence": 0.95,
+      "evidence": "views.py:109-114 `_transition` wraps `change(invoice)` in `locking.api_lock_conflict(INVOICE_LOCKED)`; views.py:118-122 passes `require_role=Role.ADMIN`.\nREJECTED: This finding reports no defect. It confirms that `_transition` plus the lambda keeps `get_object`, the `api_lock_conflict(INVOICE_LOCKED)` wrapper and `require_role=Role.ADMIN` for finalize. There is nothing to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "invoicing/views.py",
+      "line": 109,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "none (removal accounted for)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding reports no defect. It confirms that `_transition` plus the lambda keeps `get_object`, the `api_lock_conflict(INVOICE_LOCKED)` wrapper and `require_role=Role.ADMIN` for finalize. There is nothing to fix."
+    },
+    {
+      "claim": "'Payments and credit notes are left as recorded' is verified only through the invoice's stored amount fields, not through Payment or CreditNote rows, because the payments app is not installed yet. The implementation notes say so, and Block 7's 'Void keeps records' scenario covers the rows.",
+      "severity": "Note",
+      "confidence": 0.7,
+      "evidence": "implementation-notes.md Block 4 SURPRISES; test asserts `after == {**before, \"status\": target}` and amounts `[3000, 1000, 0]`.\nREJECTED: This finding restates a limitation the block already records. The implementation notes say the payments app is not installed yet, so only the stored amount fields are checked. The reviewer also says Block 7's 'Void keeps records' scenario covers the rows, so the gap is handled elsewhere in the build and there is no deviation to fix.",
+      "dimension": "Spec Compliance",
+      "file_path": "tests/test_invoice_void.py",
+      "line": 128,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "deferred coverage",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding restates a limitation the block already records. The implementation notes say the payments app is not installed yet, so only the stored amount fields are checked. The reviewer also says Block 7's 'Void keeps records' scenario covers the rows, so the gap is handled elsewhere in the build and there is no deviation to fix."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The allowed-transition test sets amount_paid/amount_credited without matching Payment/CreditNote rows and calls assert_invoice_consistent. Block 5 and Block 7 extend that helper to compare these fields with the sums of the money rows, so the test will start failing.",
+      "severity": "Minor",
+      "confidence": 0.8,
+      "evidence": "`invoice = _invoice(org, start, amount_paid=3000, amount_credited=1000)` ... `assert_invoice_consistent(invoice)`; `_invoice` does `_models().Invoice.objects.filter(pk=invoice.pk).update(**fields)` with `amount_paid`/`amount_credited`. Block 5 spec: '`assert_invoice_consistent` also asserts that `amount_paid` equals the `Sum` of the invoice's payments.'",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_void.py",
+      "line": 132,
+      "reviewers": [],
+      "finding_id": "B04-R1-F1",
+      "defect_class": "fixture inconsistent with a shared invariant helper that a later block extends",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
