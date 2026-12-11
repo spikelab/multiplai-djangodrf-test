@@ -201,7 +201,8 @@ def test_messages_and_result_types():
     kinds = billing.OutcomeKind
     assert issubclass(kinds, enum.Enum)
     assert {k.name for k in kinds} == {
-        "BILLED", "CANCELED", "SKIPPED_ALREADY_BILLED", "NOT_ACTIVE", "NOT_DUE", "REFUSED",
+        "BILLED", "ADVANCED", "CANCELED", "SKIPPED_ALREADY_BILLED", "NOT_ACTIVE", "NOT_DUE",
+        "REFUSED",
     }  # fmt: skip
     outcome = billing.PeriodOutcome(kind=kinds.NOT_DUE)
     assert (outcome.current_period_end, outcome.reason) == (None, None)

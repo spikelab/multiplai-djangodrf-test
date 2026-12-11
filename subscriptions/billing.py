@@ -2,18 +2,20 @@
 
 Each period runs in its own transaction, which takes the subscription's write lock and then
 decides everything from a fresh read, so a run that waited for the lock acts on the state the
-other writer committed. An error rolls back only the current period and ends the run.
+other writer committed. A locked database, or an invoice that already exists for the period,
+skips the period; any other error rolls back only the current period and ends the run.
 """
 
 import enum
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from django.db import transaction
+from django.db import IntegrityError, OperationalError, transaction
 
 from audit import services as audit_services
 from catalog.models import Price
 from invoicing import services as invoicing_services
+from invoicing.models import Invoice, InvoiceStatus
 from subscriptions import messages, services
 from subscriptions.models import Subscription, SubscriptionStatus
 from subscriptions.periods import MONTHS_PER_INTERVAL, period_end
@@ -23,6 +25,7 @@ from tenancy import hooks, locking
 
 class OutcomeKind(enum.Enum):
     BILLED = "billed"
+    ADVANCED = "advanced"
     CANCELED = "canceled"
     SKIPPED_ALREADY_BILLED = "skipped_already_billed"
     NOT_ACTIVE = "not_active"
@@ -50,6 +53,9 @@ class Summary:
             f"invoices_created={self.invoices_created} "
             f"subscriptions_canceled={self.canceled} periods_skipped={self.skipped}"
         )
+
+
+ACCEPTED_INVOICE_STATUSES = (InvoiceStatus.OPEN, InvoiceStatus.PAID, InvoiceStatus.UNCOLLECTIBLE)
 
 
 def _end_of_period_from(subscription: Subscription, start: datetime) -> datetime:
@@ -105,6 +111,30 @@ def _record(subscription: Subscription, action: str, from_state: str, to_state: 
     )
 
 
+def accepted_period_invoice(invoice: Invoice, subscription: Subscription) -> bool:
+    """Whether an invoice made outside the run can stand as the subscription's period invoice.
+
+    A draft can still be deleted and a void invoice bills nothing, so neither is accepted.
+    """
+    return (
+        invoice.organization_id == subscription.organization_id
+        and invoice.customer_id == subscription.customer_id
+        and invoice.currency == subscription.price.currency
+        and invoice.status in ACCEPTED_INVOICE_STATUSES
+    )
+
+
+def _lock_and_read(subscription_id: int) -> Subscription:
+    """Take the subscription's write lock, then re-read it.
+
+    `select_for_update` is not used: it takes no lock on SQLite, the `UPDATE` does.
+    """
+    locking.lock_row(Subscription, subscription_id)
+    return Subscription.objects.select_related("organization", "customer", "price__product").get(
+        pk=subscription_id
+    )
+
+
 def _cancel_at_period_end(fresh: Subscription) -> PeriodOutcome:
     fresh.status = SubscriptionStatus.CANCELED
     services.save_fields(fresh, ["status"])
@@ -114,31 +144,30 @@ def _cancel_at_period_end(fresh: Subscription) -> PeriodOutcome:
 
 def _bill_period(fresh: Subscription) -> PeriodOutcome:
     """Invoice the period starting at the current period's end, then advance to it."""
-    old_start = fresh.current_period_start
     start = fresh.current_period_end
     end = _end_of_period_from(fresh, start)
     invoice = services.build_period_invoice(
         subscription=fresh, price=fresh.price, period_start=start, period_end=end
     )
     invoicing_services.finalize_invoice(invoice, actor=None, issued_at=start)
+    _advance(fresh, start, end)
+    return PeriodOutcome(OutcomeKind.BILLED, current_period_end=end)
+
+
+def _advance(fresh: Subscription, start: datetime, end: datetime) -> None:
+    """Move the subscription to the period `[start, end)` and record the renewal."""
+    old_start = fresh.current_period_start
     fresh.current_period_start, fresh.current_period_end = start, end
     services.save_fields(fresh, ["current_period_start", "current_period_end"])
     _record(fresh, "subscription.renewed", old_start.isoformat(), start.isoformat())
-    return PeriodOutcome(OutcomeKind.BILLED, current_period_end=end)
 
 
 def bill_next_period(
     *, subscription_id: int, now: datetime, expected_start: datetime
 ) -> PeriodOutcome:
-    """Bill or cancel the period starting at `expected_start`, in one transaction.
-
-    `select_for_update` is not used: it takes no lock on SQLite, the `UPDATE` does.
-    """
+    """Bill or cancel the period starting at `expected_start`, in one transaction."""
     with transaction.atomic():
-        locking.lock_row(Subscription, subscription_id)
-        fresh = Subscription.objects.select_related(
-            "organization", "customer", "price__product"
-        ).get(pk=subscription_id)
+        fresh = _lock_and_read(subscription_id)
         if fresh.status != SubscriptionStatus.ACTIVE:
             return PeriodOutcome(OutcomeKind.NOT_ACTIVE)
         if fresh.current_period_start >= expected_start:
@@ -156,12 +185,52 @@ def bill_next_period(
         return _bill_period(fresh)
 
 
+def resolve_conflict(
+    *, subscription_id: int, period_start: datetime, now: datetime
+) -> PeriodOutcome:
+    """Settle a period whose invoice insert hit the (subscription, period_start) constraint.
+
+    Runs in a new transaction after the period's rolled back; the first matching case decides.
+    `now` is not checked here: the run's next period re-checks whether the subscription is due.
+    """
+    with transaction.atomic():
+        fresh = _lock_and_read(subscription_id)
+        if fresh.status != SubscriptionStatus.ACTIVE:
+            return PeriodOutcome(OutcomeKind.NOT_ACTIVE)
+        if fresh.current_period_start >= period_start:
+            return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=fresh.current_period_end)
+        if fresh.cancel_at_period_end:
+            return _cancel_at_period_end(fresh)
+        reason = refusal_reason(fresh)
+        if reason is not None:
+            return PeriodOutcome(OutcomeKind.REFUSED, reason=reason)
+        invoice = Invoice.objects.filter(
+            subscription_id=subscription_id, period_start=period_start
+        ).first()
+        if invoice is None:
+            # Deleted since the conflict: continuing from the re-read period bills it.
+            return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=fresh.current_period_end)
+        if not accepted_period_invoice(invoice, fresh):
+            return PeriodOutcome(
+                OutcomeKind.REFUSED,
+                reason=messages.REASON_INVOICE_UNUSABLE.format(
+                    invoice_id=invoice.pk, period_start=period_start.isoformat()
+                ),
+            )
+        end = _end_of_period_from(fresh, period_start)
+        _advance(fresh, period_start, end)
+        return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=end)
+
+
 def _count(summary: Summary, subscription_id: int, outcome: PeriodOutcome, stderr) -> bool:
     """Add the outcome to the summary; returns whether the subscription has more to bill."""
     match outcome.kind:
         case OutcomeKind.BILLED:
             summary.invoices_created += 1
             summary.billed_ids.add(subscription_id)
+            return True
+        case OutcomeKind.ADVANCED:
+            # The uniqueness conflict that led here was already counted as a skip.
             return True
         case OutcomeKind.SKIPPED_ALREADY_BILLED:
             summary.skipped += 1
@@ -175,16 +244,45 @@ def _count(summary: Summary, subscription_id: int, outcome: PeriodOutcome, stder
     return False
 
 
+def _period_outcome(
+    summary: Summary, subscription_id: int, expected: datetime, *, now: datetime
+) -> PeriodOutcome | None:
+    """Bill the period starting at `expected`, settling a uniqueness conflict if one occurs.
+
+    Returns `None` when the database was locked: the period is then counted as skipped once,
+    and a later run bills it.
+    """
+    try:
+        return bill_next_period(subscription_id=subscription_id, now=now, expected_start=expected)
+    except IntegrityError:
+        if not Invoice.objects.filter(
+            subscription_id=subscription_id, period_start=expected
+        ).exists():
+            raise
+    except OperationalError as exc:
+        if not locking.is_database_locked(exc):
+            raise
+        summary.skipped += 1
+        return None
+    # Counted here once, whatever the re-read decides.
+    summary.skipped += 1
+    hooks.before_transaction("subscriptions.billing_conflict", subscription_id=subscription_id)
+    try:
+        return resolve_conflict(subscription_id=subscription_id, period_start=expected, now=now)
+    except OperationalError as exc:
+        if not locking.is_database_locked(exc):
+            raise
+        return None
+
+
 def _bill_subscription(
     summary: Summary, subscription_id: int, expected: datetime, *, now: datetime, stderr
 ) -> None:
     """Bill the subscription's due periods one transaction at a time until it stops."""
     while True:
         hooks.before_transaction("subscriptions.billing_period", subscription_id=subscription_id)
-        outcome = bill_next_period(
-            subscription_id=subscription_id, now=now, expected_start=expected
-        )
-        if not _count(summary, subscription_id, outcome, stderr):
+        outcome = _period_outcome(summary, subscription_id, expected, now=now)
+        if outcome is None or not _count(summary, subscription_id, outcome, stderr):
             return
         expected = outcome.current_period_end
 

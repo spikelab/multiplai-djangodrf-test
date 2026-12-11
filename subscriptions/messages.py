@@ -20,3 +20,4 @@ REASON_BAD_INTERVAL = "price {price_id} is not a recurring price with a valid in
 REASON_OTHER_ORG = "price or customer belongs to another organization"
 REASON_ANCHOR_RANGE = "billing_anchor_day {day} is out of range"
 REASON_PERIOD_MISMATCH = "current_period_end {end} does not match the period rules"
+REASON_INVOICE_UNUSABLE = "invoice {invoice_id} for period {period_start} cannot be used"

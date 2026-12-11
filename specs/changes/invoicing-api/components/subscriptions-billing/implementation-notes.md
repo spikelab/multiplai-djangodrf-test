@@ -60,3 +60,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   none. The spec doesn't say what `resolve_conflict` does when no invoice exists for the period, so no test covers that case. The test that a locked re-read counts the period once relies on the re-read calling `locking.lock_row` after the `subscriptions.billing_conflict` hook, as the block says.
+
+## Block 7 — Skipped periods: locked database and uniqueness conflicts (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec doesn't say what `resolve_conflict` does when the invoice for the period no longer exists. I return `ADVANCED` with the current period end, so the run bills that period. `resolve_conflict`'s `now` parameter is required by the interface but isn't used. Block 6's `test_messages_and_result_types` listed the exact enum members, so it had to change once Block 7 added `ADVANCED`.
