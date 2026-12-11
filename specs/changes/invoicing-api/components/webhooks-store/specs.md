@@ -178,7 +178,7 @@ The `webhooks` app SHALL contain no code that opens a network connection or send
 - **THEN** it is `succeeded` with `attempts = 3` and `next_attempt_at` null
 
 ### Requirement: S6 – attempts on a finished delivery are refused
-`record_attempt` SHALL read the delivery's current row under a row lock inside a transaction. If that row's `status` is `succeeded` or `failed`, it SHALL raise `webhooks.services.DeliveryNotPending` with the message `Delivery <id> is <status>; only pending deliveries accept attempts.` and SHALL write nothing.
+`record_attempt` SHALL make its change in one transaction. SQLite has no row locks, so `record_attempt` SHALL NOT rely on `select_for_update` or on the caller's in-memory instance. That transaction SHALL first take SQLite's write lock with an update to the delivery's row that leaves its values unchanged, and only then re-read the delivery's row and check its `status` against that fresh read. If the fresh row's `status` is `succeeded` or `failed`, it SHALL raise `webhooks.services.DeliveryNotPending` with the message `Delivery <id> is <status>; only pending deliveries accept attempts.` and SHALL write nothing. Otherwise it SHALL compute the new `attempts`, `status`, `next_attempt_at` and `last_error` from the fresh read. A concurrent call therefore waits until the first one commits and then checks against the committed state. If the first call left the delivery `succeeded` or `failed`, the losing call raises `DeliveryNotPending` with the message above and writes no change and no audit row. If the delivery is still `pending`, the losing call records its attempt against the fresh values. Neither call SHALL raise a database-locked error or any error other than `DeliveryNotPending`.
 
 #### Scenario: test_S6_record_attempt_on_succeeded_delivery
 - **WHEN** the test captures `status`, `attempts`, `next_attempt_at` and `last_error` of a succeeded delivery from the database, then calls `record_attempt` with `ok=True` and again with `ok=False`
@@ -191,6 +191,15 @@ The `webhooks` app SHALL contain no code that opens a network connection or send
 #### Scenario: Stale in-memory instance cannot bypass the check
 - **WHEN** a test loads a pending delivery into memory, marks the same row `succeeded` through a separate query, then calls `record_attempt` with the stale instance
 - **THEN** the call raises `DeliveryNotPending` and the stored row is unchanged
+
+#### Scenario: test_S6_concurrent_final_attempts
+- **WHEN** a delivery on a file-based SQLite database is `pending` with `attempts = 0`, and a transactional test releases two threads together, each calling `record_attempt(ok=True)` with its own in-memory instance of that delivery
+- **THEN** one call returns and the other raises `DeliveryNotPending` with the message above, and neither raises a database-locked error or any other error
+- **AND** the stored delivery is `succeeded` with `attempts = 1`, and exactly one `webhook_delivery.succeeded` audit row exists for it
+
+#### Scenario: test_S6_concurrent_failures_both_count
+- **WHEN** a delivery on a file-based SQLite database is `pending` with `attempts = 0`, and a transactional test releases two threads together, each calling `record_attempt(ok=False, error="x")`
+- **THEN** both calls return without error, and the stored delivery is `pending` with `attempts = 2`
 
 # Capability: webhook-redelivery
 
@@ -210,6 +219,8 @@ The `webhooks` app SHALL contain no code that opens a network connection or send
 ### Requirement: Only failed deliveries can be redelivered
 Redelivering a delivery whose status is `pending` or `succeeded` SHALL return 409 with body `{"detail": "Only failed deliveries can be redelivered."}` and SHALL leave the delivery unchanged. This is a default; the inputs do not cover this case.
 
+The redeliver SHALL make its change and its audit row in one transaction. SQLite has no row locks, so the check SHALL NOT rely on `select_for_update` or on the delivery read before the transaction. That transaction SHALL first take SQLite's write lock with an update to the delivery's row that leaves its values unchanged, and only then re-read the delivery's row and check its `status` against that fresh read. A concurrent redeliver of the same delivery therefore waits until the first one commits and then checks against the committed state, where the delivery is `pending`. The losing request SHALL get 409 with the body above, and it SHALL write no change and no audit row. It SHALL NOT get a 500 or a database-locked error.
+
 #### Scenario: Redeliver a pending delivery
 - **WHEN** the test captures a pending delivery's status, attempts, next_attempt_at and last_error, then an admin redelivers it
 - **THEN** the response is 409 with the message above, and the re-read fields equal the captured ones
@@ -217,6 +228,11 @@ Redelivering a delivery whose status is `pending` or `succeeded` SHALL return 40
 #### Scenario: Redeliver a succeeded delivery
 - **WHEN** the test captures a succeeded delivery's fields, then an owner redelivers it
 - **THEN** the response is 409 with the message above, and the re-read fields equal the captured ones
+
+#### Scenario: Two redelivers at the same time
+- **WHEN** a delivery on a file-based SQLite database is `failed` with `attempts = 5`, and a transactional test releases two threads together, each sending `POST .../webhook-deliveries/<id>/redeliver/` as an admin
+- **THEN** one response is 200 and the other is 409 with body `{"detail": "Only failed deliveries can be redelivered."}`, and neither is 500
+- **AND** the stored delivery is `pending` with `attempts = 0`, and exactly one new `webhook_delivery.redelivered` audit row exists for it
 
 ### Requirement: Deliveries are otherwise read-only
 The delivery viewset SHALL offer only list, retrieve and the `redeliver` action. POST to the list, and PUT, PATCH or DELETE on a delivery, SHALL return 405.
