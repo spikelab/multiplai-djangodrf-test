@@ -152,12 +152,9 @@ def create_subscription(
         return subscription
 
 
-def _same_billing_cycle(current: Price, new: Price) -> bool:
-    return (current.currency, current.interval, current.interval_count) == (
-        new.currency,
-        new.interval,
-        new.interval_count,
-    )
+def _billing_cycle(price: Price) -> tuple[str, str | None, int | None]:
+    """What a price change must keep: the currency and the period length."""
+    return (price.currency, price.interval, price.interval_count)
 
 
 def change_price(*, subscription: Subscription, price_id: int | None, actor) -> Subscription:
@@ -172,13 +169,15 @@ def change_price(*, subscription: Subscription, price_id: int | None, actor) -> 
         fresh = Subscription.objects.select_related("price").get(pk=subscription.pk)
         if price_id is None:
             return fresh
+        # The tenant pk check comes before the canceled 409, so an unknown or foreign id
+        # always gets 400.
         new = _fresh_price(price_id, organization_id=fresh.organization_id)
         if new.pk == fresh.price_id:
             return fresh
         if fresh.status == SubscriptionStatus.CANCELED:
             raise Conflict(ALREADY_CANCELED)
         check_subscribable_price(new)
-        if not _same_billing_cycle(fresh.price, new):
+        if _billing_cycle(new) != _billing_cycle(fresh.price):
             raise ValidationError({"price": [PRICE_MISMATCH]})
 
         old_price_id = fresh.price_id
