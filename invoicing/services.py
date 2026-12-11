@@ -290,6 +290,10 @@ def settle_if_due(invoice: Invoice, *, actor) -> Invoice:
     return invoice
 
 
+# Issued numbers are `INV-` and the six-digit sequence number, starting at `INV-000001`.
+NUMBER_PREFIX = "INV-"
+
+
 def bump_sequence(organization_id: int) -> int:
     """Add 1 to the organization's sequence row and return the new `last_number`."""
     sequence = InvoiceSequence.objects.filter(organization_id=organization_id)
@@ -307,7 +311,7 @@ def _ensure_sequence(organization_id: int) -> None:
     ).values_list("number", flat=True)
     InvoiceSequence.objects.create(
         organization_id=organization_id,
-        last_number=max((int(number[4:]) for number in used), default=0),
+        last_number=max((int(number[len(NUMBER_PREFIX) :]) for number in used), default=0),
     )
 
 
@@ -321,7 +325,7 @@ def _issue(invoice: Invoice, *, issued_at: datetime | None) -> None:
     sequence_number = bump_sequence(organization_id)
     organization = Organization.objects.get(pk=organization_id)
     invoice.organization = organization
-    invoice.number = f"INV-{sequence_number:06d}"
+    invoice.number = f"{NUMBER_PREFIX}{sequence_number:06d}"
     invoice.issued_at = issued_at or timezone.now()
     invoice.due_at = invoice.issued_at + timedelta(days=organization.payment_terms_days)
     invoice.status = InvoiceStatus.OPEN
