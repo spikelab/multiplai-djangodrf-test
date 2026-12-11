@@ -95,3 +95,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The design document's "Lists and filters" section says `object_id` → `NumberFilter`, but the block's Build section and the spec require a `CharFilter` with a method, so that junk values get an empty 200 instead of a 400. The code follows the block and the spec.
+
+## Block 10 — Operators create organizations and manage memberships in Django admin (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec says the Organization add form is posted with only name and slug. `payment_terms_days` is a required form field, so a post with only those two values would be refused. The tests post the form's shown default (30), as a browser does. `test_non_staff_user_is_kept_out_of_admin` passes already because this is Django's built-in behaviour, so it is not in RED_EXPECTED.
