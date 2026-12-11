@@ -39,6 +39,7 @@ def test_migrate_on_an_empty_file_creates_the_token_and_tenancy_tables(tmp_path)
     created = manage(
         tmp_path,
         "shell",
+        "--no-imports",
         "-c",
         "from django.contrib.auth.models import User; "
         "from rest_framework.authtoken.models import Token; "
