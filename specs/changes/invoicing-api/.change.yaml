@@ -5,3 +5,8 @@ branch: MLT-68-invoicing-api
 ticket_refs:
   epic: MLT-68
   children: []
+children:
+- tenancy-core
+- invoices-payments
+- subscriptions-billing
+- webhooks-store

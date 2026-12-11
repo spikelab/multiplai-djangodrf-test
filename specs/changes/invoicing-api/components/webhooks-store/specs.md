@@ -1,0 +1,277 @@
+# Capability: webhook-endpoints
+
+## ADDED Requirements
+
+### Requirement: Webhook endpoint model and registration
+The `webhooks` app SHALL be added to `INSTALLED_APPS` and SHALL define `WebhookEndpoint` with these fields: `organization`, `url`, `event_types` (a list of event type names), `active` (default `true`) and `signing_secret`. The model SHALL be registered in Django admin without tenant scoping. The admin changelist, add page and change page for `WebhookEndpoint` SHALL NOT show `signing_secret`, so that after the API create response nobody can read an endpoint's secret, including staff users in Django admin. An endpoint added through Django admin SHALL get a `signing_secret` generated the same way as one created through the API. `tests/factories.py` SHALL gain a plain-function factory for it. `manage.py check` at `fail_level=WARNING` SHALL stay clean.
+
+#### Scenario: App and admin check clean
+- **WHEN** `tests/test_smoke.py` runs the system check at `fail_level=WARNING` with the `webhooks` app installed
+- **THEN** the check reports no errors or warnings
+
+#### Scenario: Endpoint is visible in admin across organizations
+- **WHEN** a superuser opens the `WebhookEndpoint` changelist in Django admin while endpoints exist for two organizations
+- **THEN** the response is 200 and lists the endpoints of both organizations
+
+#### Scenario: Admin pages never show the signing secret
+- **WHEN** a superuser opens the `WebhookEndpoint` changelist and the change page of an existing endpoint in Django admin
+- **THEN** both responses are 200, and neither response body contains the endpoint's stored `signing_secret` value or a `signing_secret` form field
+
+#### Scenario: Endpoint added in admin gets a generated secret
+- **WHEN** a superuser posts the `WebhookEndpoint` add form in Django admin with an organization, a `url` and `event_types`
+- **THEN** the endpoint is created with a non-empty `signing_secret`, and the add form had no `signing_secret` field
+
+### Requirement: Closed list of event types
+The system SHALL accept exactly these 13 event type names, each equal to the audited action it reports: `invoice.finalized`, `invoice.paid`, `invoice.voided`, `invoice.marked_uncollectible`, `payment.created`, `refund.created`, `credit_note.created`, `subscription.created`, `subscription.renewed`, `subscription.canceled`, `membership.created`, `membership.updated`, `membership.deleted`. This list is the set of webhook event types only; it is not the set of audit actions. Any other audit action that this or another component records SHALL be written to the audit log as specified there, SHALL create no webhook delivery, and SHALL NOT be accepted in `event_types`.
+
+#### Scenario: Every known type is accepted
+- **WHEN** an admin creates an endpoint at `POST /api/orgs/<slug>/webhook-endpoints/` with `event_types` set to all 13 names
+- **THEN** the response is 201 and `event_types` in the response lists all 13 names
+
+#### Scenario: Unknown event type is refused
+- **WHEN** an admin creates or updates an endpoint with `event_types` containing `invoice.deleted`
+- **THEN** the response is 400 with body `{"event_types": ["Unknown event type: invoice.deleted."]}`, and no endpoint is created or changed
+
+#### Scenario: Audit action outside the list creates no delivery
+- **WHEN** a test calls `record_event` with action `customer.archived` in an organization whose one active endpoint is subscribed to all 13 event types
+- **THEN** exactly one new audit row with action `customer.archived` exists, and the `WebhookDelivery` table row count is unchanged
+
+### Requirement: Create a webhook endpoint
+An admin or owner SHALL create an endpoint with `url` and `event_types`. The server SHALL set `organization` from the URL slug and SHALL ignore any `organization` or `signing_secret` value the client sends.
+
+#### Scenario: Endpoint is created in the caller's organization
+- **WHEN** an admin of organization `acme` posts `{"url": "https://example.com/hook", "event_types": ["invoice.paid"], "organization": <id of another org>}` to `/api/orgs/acme/webhook-endpoints/`
+- **THEN** the response is 201, the stored endpoint belongs to `acme`, and `active` is `true`
+
+#### Scenario: Invalid URL is refused
+- **WHEN** an admin posts an endpoint with `url` set to `not a url`
+- **THEN** the response is 400 with body `{"url": ["Enter a valid URL."]}` and no endpoint is created
+
+### Requirement: Signing secret is generated and shown once
+On create, the server SHALL generate `signing_secret` with Python's `secrets` module and SHALL return it only in the create response. No GET, list, PUT or PATCH response SHALL include the `signing_secret` key.
+
+#### Scenario: Create response contains the secret
+- **WHEN** an admin creates an endpoint
+- **THEN** the 201 response contains a non-empty `signing_secret` equal to the value stored on the endpoint
+
+#### Scenario: Client-supplied secret is ignored
+- **WHEN** an admin creates an endpoint with `"signing_secret": "chosen-by-client"`
+- **THEN** the stored and returned `signing_secret` is not `chosen-by-client`
+
+#### Scenario: Later reads never contain the secret
+- **WHEN** an admin or owner sends GET for the endpoint detail, GET for the endpoint list, and PATCH `{"url": "https://example.com/new"}` on the endpoint
+- **THEN** none of the three responses contains a `signing_secret` key
+
+#### Scenario: Two endpoints get different secrets
+- **WHEN** an admin creates two endpoints in a row
+- **THEN** the two `signing_secret` values in the create responses differ
+
+### Requirement: Edit and deactivate an endpoint without touching existing deliveries
+An admin or owner SHALL change `url`, `event_types` and `active` with PATCH or PUT. Changes SHALL apply only to events recorded afterwards. Deliveries that already exist for the endpoint SHALL be kept. Endpoints SHALL NOT be deleted through the API; DELETE SHALL return 405, so that deliveries are never removed with their endpoint.
+
+#### Scenario: Deactivating keeps existing deliveries
+- **WHEN** the test records the ids of the deliveries listed for an endpoint, then an admin PATCHes the endpoint with `{"active": false}`
+- **THEN** `GET /api/orgs/<slug>/webhook-deliveries/` still lists every recorded id with the same status and attempts as before
+
+#### Scenario: Changing event types keeps existing deliveries
+- **WHEN** an endpoint subscribed to `invoice.paid` has one delivery for an `invoice.paid` event, and an admin PATCHes it to `{"event_types": ["payment.created"]}`
+- **THEN** that delivery is still listed, and the next `invoice.paid` event creates no delivery for this endpoint
+
+#### Scenario: Delete is not offered
+- **WHEN** an owner sends DELETE to an endpoint detail URL
+- **THEN** the response is 405 with body `{"detail": "Method \"DELETE\" not allowed."}` and the endpoint still exists
+
+# Capability: webhook-event-fanout
+
+## ADDED Requirements
+
+### Requirement: Webhook delivery model and registration
+The `webhooks` app SHALL define `WebhookDelivery` with these fields: `endpoint`, `event_type`, `payload` (JSON), `status` (`pending`, `succeeded` or `failed`), `attempts` (integer), `next_attempt_at` (nullable datetime) and `last_error` (text). The model SHALL be registered in Django admin. `tests/factories.py` SHALL gain a plain-function factory for it.
+
+#### Scenario: Delivery is visible in admin
+- **WHEN** a superuser opens the `WebhookDelivery` changelist in Django admin
+- **THEN** the response is 200 and lists deliveries of every organization
+
+### Requirement: One pending delivery per active subscribed endpoint
+`record_event` from `tenancy-core` SHALL be extended so that every audited event with one of the 13 event types creates exactly one `WebhookDelivery` for each endpoint that belongs to the event's organization, has `active = true`, and lists the event type in `event_types`. A new delivery SHALL have `status = pending`, `attempts = 0`, `last_error = ""` and `next_attempt_at` equal to the time it was created. Inactive endpoints, endpoints not subscribed to the type, and endpoints of other organizations SHALL get no delivery. Fan-out SHALL apply to events from API requests, membership changes and `manage.py run_billing`.
+
+#### Scenario: Each of the 13 event types fans out
+- **WHEN** for each of the 13 event types a test sets up two active endpoints subscribed to it, one inactive endpoint subscribed to it, one active endpoint subscribed only to a different type, and one active subscribed endpoint in another organization, then triggers the event through the action that produces it
+- **THEN** exactly one pending delivery with `attempts = 0` exists for each of the two active subscribed endpoints, and none exists for the other three endpoints
+
+#### Scenario: run_billing renewals fan out
+- **WHEN** `manage.py run_billing` bills one period of a subscription in an organization with one active endpoint subscribed to `subscription.renewed`
+- **THEN** that endpoint has exactly one pending `subscription.renewed` delivery for the period
+
+#### Scenario: Organization with no endpoints
+- **WHEN** an audited event is recorded in an organization that has no webhook endpoints
+- **THEN** the audit row is written and the `WebhookDelivery` table row count is unchanged
+
+### Requirement: Delivery payload form
+Each delivery's `payload` SHALL be `{"type": <event type>, "created_at": <ISO 8601 time of the audit row>, "organization": <organization slug>, "data": <the event's read serializer output>}`, and its `event_type` SHALL equal `payload["type"]`.
+
+#### Scenario: Payload for a finalized invoice
+- **WHEN** an admin finalizes an invoice in organization `acme` that has one active endpoint subscribed to `invoice.finalized`
+- **THEN** the delivery's payload has exactly the keys `type`, `created_at`, `organization` and `data`; `type` is `invoice.finalized`; `organization` is `acme`; `created_at` equals the audit row's timestamp; and `data` equals the invoice read serializer output for that invoice after finalizing
+
+#### Scenario: Payload for a deleted membership
+- **WHEN** an owner removes a membership in an organization with an endpoint subscribed to `membership.deleted`
+- **THEN** the delivery's `data` equals the membership read serializer output captured by the test before the delete
+
+### Requirement: Deliveries share the audit row's transaction
+Deliveries SHALL be written in the same database transaction as the audit row they belong to. If the transaction rolls back, neither the audit row nor its deliveries SHALL remain.
+
+#### Scenario: Failure after record_event rolls back both
+- **WHEN** a test calls `record_event` for `invoice.paid` inside `transaction.atomic()` in an organization with one subscribed active endpoint, then raises an exception before the block ends
+- **THEN** after the exception, the audit table and the `WebhookDelivery` table have the same row counts the test captured before the block
+
+### Requirement: Nothing is sent
+The `webhooks` app SHALL contain no code that opens a network connection or sends HTTP. An endpoint's `url` SHALL only be stored.
+
+#### Scenario: Fan-out with network blocked
+- **WHEN** the test suite patches `socket.socket.connect` to raise, then triggers every event type with subscribed endpoints and calls `record_attempt`
+- **THEN** no call to the patched `connect` is made and the deliveries are created and updated as specified
+
+# Capability: webhook-delivery-retry
+
+## ADDED Requirements
+
+### Requirement: Recording a successful attempt
+`record_attempt(delivery, ok=True, error=None)` on a `pending` delivery SHALL increment `attempts` by 1, set `status` to `succeeded` and set `next_attempt_at` to null.
+
+#### Scenario: Success on first attempt
+- **WHEN** `record_attempt` is called with `ok=True` on a pending delivery with `attempts = 0`
+- **THEN** the stored delivery has `status = succeeded`, `attempts = 1` and `next_attempt_at` null
+
+### Requirement: Exponential backoff on failure
+`record_attempt(delivery, ok=False, error=<text>)` on a `pending` delivery SHALL increment `attempts` by 1, set `last_error` to `<text>`, and set `next_attempt_at` to the call time plus 2^(n−1) minutes, where n is the new `attempts` value: 1, 2, 4, 8 and 16 minutes. For failures 1 to 4, the delivery SHALL stay `pending`. On failure 5, the delivery SHALL become `failed`, with `next_attempt_at` set to the call time plus 16 minutes. This follows the backoff use case: `next_attempt_at` moves 1, 2, 4, 8 and then 16 minutes later, and the delivery reads `failed` after the fifth failure. A `failed` delivery accepts no further attempts; only redeliver makes it `pending` again.
+
+#### Scenario: Five failures follow the schedule
+- **WHEN** with the clock frozen at time T a test calls `record_attempt(ok=False, error="timeout n")` five times on one pending delivery, re-reading it from the database after each call
+- **THEN** after calls 1 to 4 the delivery is `pending` with `attempts` 1, 2, 3, 4, `next_attempt_at` T+1, T+2, T+4, T+8 minutes and `last_error` `timeout 1` to `timeout 4`; after call 5 it is `failed` with `attempts = 5`, `next_attempt_at` T+16 minutes and `last_error = "timeout 5"`
+
+#### Scenario: Success after earlier failures
+- **WHEN** a pending delivery with `attempts = 2` gets `record_attempt(ok=True)`
+- **THEN** it is `succeeded` with `attempts = 3` and `next_attempt_at` null
+
+### Requirement: S6 – attempts on a finished delivery are refused
+`record_attempt` SHALL read the delivery's current row under a row lock inside a transaction. If that row's `status` is `succeeded` or `failed`, it SHALL raise `webhooks.services.DeliveryNotPending` with the message `Delivery <id> is <status>; only pending deliveries accept attempts.` and SHALL write nothing.
+
+#### Scenario: test_S6_record_attempt_on_succeeded_delivery
+- **WHEN** the test captures `status`, `attempts`, `next_attempt_at` and `last_error` of a succeeded delivery from the database, then calls `record_attempt` with `ok=True` and again with `ok=False`
+- **THEN** each call raises `DeliveryNotPending`, and the four re-read values equal the captured ones
+
+#### Scenario: test_S6_record_attempt_on_failed_delivery
+- **WHEN** the test captures the same four fields of a failed delivery, then calls `record_attempt` with `ok=True` and again with `ok=False`
+- **THEN** each call raises `DeliveryNotPending`, and the four re-read values equal the captured ones
+
+#### Scenario: Stale in-memory instance cannot bypass the check
+- **WHEN** a test loads a pending delivery into memory, marks the same row `succeeded` through a separate query, then calls `record_attempt` with the stale instance
+- **THEN** the call raises `DeliveryNotPending` and the stored row is unchanged
+
+# Capability: webhook-redelivery
+
+## ADDED Requirements
+
+### Requirement: Redeliver a failed delivery
+`POST /api/orgs/<slug>/webhook-deliveries/<id>/redeliver/` by an admin or owner SHALL reset a `failed` delivery to `status = pending`, `attempts = 0`, `last_error = ""` and `next_attempt_at` equal to the time of the request, and SHALL return 200 with the delivery's read representation.
+
+#### Scenario: Failed delivery becomes pending again
+- **WHEN** an admin redelivers a delivery that is `failed` with `attempts = 5`
+- **THEN** the response is 200, and the response and the stored row both show `status = pending` and `attempts = 0`
+
+#### Scenario: Redelivered delivery accepts attempts again
+- **WHEN** after a redeliver, `record_attempt(ok=False, error="x")` is called on the delivery
+- **THEN** it is `pending` with `attempts = 1` and `next_attempt_at` 1 minute after the call time
+
+### Requirement: Only failed deliveries can be redelivered
+Redelivering a delivery whose status is `pending` or `succeeded` SHALL return 409 with body `{"detail": "Only failed deliveries can be redelivered."}` and SHALL leave the delivery unchanged. This is a default; the inputs do not cover this case.
+
+#### Scenario: Redeliver a pending delivery
+- **WHEN** the test captures a pending delivery's status, attempts, next_attempt_at and last_error, then an admin redelivers it
+- **THEN** the response is 409 with the message above, and the re-read fields equal the captured ones
+
+#### Scenario: Redeliver a succeeded delivery
+- **WHEN** the test captures a succeeded delivery's fields, then an owner redelivers it
+- **THEN** the response is 409 with the message above, and the re-read fields equal the captured ones
+
+### Requirement: Deliveries are otherwise read-only
+The delivery viewset SHALL offer only list, retrieve and the `redeliver` action. POST to the list, and PUT, PATCH or DELETE on a delivery, SHALL return 405.
+
+#### Scenario: Owner cannot edit a delivery
+- **WHEN** an owner sends PATCH `{"status": "succeeded"}` to a delivery detail URL
+- **THEN** the response is 405 with body `{"detail": "Method \"PATCH\" not allowed."}` and the delivery is unchanged
+
+#### Scenario: Owner cannot create a delivery
+- **WHEN** an owner POSTs to `/api/orgs/<slug>/webhook-deliveries/`
+- **THEN** the response is 405 and the `WebhookDelivery` row count is unchanged
+
+# Capability: webhook-access
+
+## ADDED Requirements
+
+### Requirement: Admins and owners read and manage webhooks (R18)
+R18 changes: `/api/orgs/<slug>/webhook-endpoints/` and `/api/orgs/<slug>/webhook-deliveries/` do not exist in `config/urls.py` today and are added. Admins and owners SHALL list and retrieve endpoints and deliveries, create and edit endpoints, and redeliver failed deliveries. Delivery reads SHALL show `id`, `endpoint`, `event_type`, `payload`, `status`, `attempts`, `next_attempt_at` and `last_error`.
+
+#### Scenario: Owner reads deliveries with payload and last error
+- **WHEN** an owner GETs `/api/orgs/<slug>/webhook-deliveries/` while a failed delivery with `last_error = "timeout"` exists
+- **THEN** the response is 200, and that delivery's item shows all eight fields, with `payload` equal to the stored payload and `last_error = "timeout"`
+
+#### Scenario: Admin manages an endpoint
+- **WHEN** an admin creates, retrieves and PATCHes an endpoint in their organization
+- **THEN** the responses are 201, 200 and 200
+
+### Requirement: Members and viewers are refused (R18)
+Per R18, members and viewers SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}` on every method of both webhook viewsets, including `redeliver`.
+
+#### Scenario: Member is refused
+- **WHEN** a member sends GET to the endpoint list, GET to the delivery list, POST to the endpoint list and POST to `redeliver` on a failed delivery
+- **THEN** each response is 403 with the message above, and no endpoint or delivery changes
+
+#### Scenario: Viewer is refused
+- **WHEN** a viewer sends GET to the endpoint list and GET to a delivery detail
+- **THEN** each response is 403 with the message above
+
+### Requirement: Non-members and other organizations' objects get 404 (R18)
+Per R18, a user who is not a member of `<slug>` SHALL get 404 on both webhook viewsets, the same response as a slug that does not exist. An admin of one organization SHALL get 404 for an endpoint or delivery id that belongs to another organization, and lists SHALL never include another organization's endpoints or deliveries.
+
+#### Scenario: Non-member gets 404
+- **WHEN** an admin of organization `beta` GETs `/api/orgs/acme/webhook-endpoints/` and `/api/orgs/acme/webhook-deliveries/`
+- **THEN** both responses are 404 with the same body as a request to a slug that does not exist
+
+#### Scenario: Foreign id under own slug gets 404
+- **WHEN** an admin of `beta` GETs `/api/orgs/beta/webhook-endpoints/<id of an acme endpoint>/` and POSTs `/api/orgs/beta/webhook-deliveries/<id of a failed acme delivery>/redeliver/`
+- **THEN** both responses are 404, and the `acme` delivery stays `failed`
+
+#### Scenario: Lists are scoped
+- **WHEN** both `acme` and `beta` have endpoints and deliveries, and an admin of `acme` lists both viewsets
+- **THEN** every listed item belongs to `acme`
+
+# Capability: build-verification
+
+## ADDED Requirements
+
+### Requirement: Fresh clone passes every check
+On a fresh clone of `main` after merge, dependencies SHALL first be installed with `uv sync`. That install step is the only step allowed to use the network: it may download from the package index or use a uv cache already filled in the container. After it, `uv run ruff check .`, `uv run python manage.py check`, `uv run pytest -q`, `migrate` on an empty SQLite file, and `makemigrations --check --dry-run` SHALL all pass without Docker, a database server or outbound network access. The app and its test run SHALL open no outbound connection.
+
+#### Scenario: All commands pass
+- **WHEN** `uv sync` has run on a fresh clone, and then each of the five commands is run with network services unavailable and `UV_OFFLINE=1` set
+- **THEN** each exits 0, `pytest -q` reports no failures or errors, and `makemigrations --check --dry-run` prints `No changes detected`
+
+### Requirement: Measured app size
+`cloc --include-lang=Python` SHALL be run over the app directories, with `tests/` and every `migrations/` directory excluded. `cloc` is not a project dependency and SHALL NOT be added to `pyproject.toml`; the verification run uses a `cloc` already present in the container, or one installed for this check only. The report SHALL show at least 3,000 lines of code. If it shows fewer, the work SHALL stop and report the count, and no scope or padding SHALL be added. If `cloc` cannot be run, the report SHALL mark the size as `not measured`, quote the error output, and SHALL NOT claim that the 3,000-line goal is met.
+
+#### Scenario: cloc count is reported
+- **WHEN** the `cloc` command is run on the merged build
+- **THEN** its Python `code` figure is at least 3,000, or the verification report states the exact figure and the shortfall
+
+#### Scenario: cloc is unavailable
+- **WHEN** `cloc` is not present in the container and cannot be installed for the check
+- **THEN** the verification report marks the size `not measured`, quotes the error output of the failed `cloc` call, and does not state that the 3,000-line goal is met
+
+### Requirement: Verification table
+The final report SHALL include a table with one row for each of the five commands and the `cloc` count. Each command row SHALL be marked pass or fail, and the `cloc` row SHALL be marked pass, fail or `not measured`. Each row SHALL quote the output line that proves the result.
+
+#### Scenario: Table lists every command with proof
+- **WHEN** the verification report is produced
+- **THEN** it has six rows, each command row marked pass or fail and the `cloc` row marked pass, fail or `not measured`, and each row quotes an output line from that run, such as the `pytest` summary line and the `cloc` Python line or its error

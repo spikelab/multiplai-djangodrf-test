@@ -1,0 +1,811 @@
+# Capability: invoicing-wiring
+
+## ADDED Requirements
+
+### Requirement: Invoicing and payments apps are installed and check clean
+The apps `invoicing` and `payments` SHALL be in `INSTALLED_APPS` (R1). Their viewsets SHALL be on the tenant router (R11) and SHALL use the tenant base viewset (R20). `Invoice`, `LineItem`, `InvoiceSequence`, `Payment`, `Refund` and `CreditNote` SHALL each be registered in Django admin (R12). Together these SHALL raise no system-check message at `fail_level=WARNING`.
+
+#### Scenario: System check stays clean
+- **WHEN** `tests/test_smoke.py` runs the system check at `fail_level=WARNING` with both apps installed
+- **THEN** the check reports no errors and no warnings
+
+#### Scenario: Every new model is in admin
+- **WHEN** a test inspects `django.contrib.admin.site._registry`
+- **THEN** `Invoice`, `LineItem`, `InvoiceSequence`, `Payment`, `Refund` and `CreditNote` are all present
+
+#### Scenario: Migrations agree with models
+- **WHEN** the migrations check test (R25) runs `migrate` on an empty SQLite file and then `makemigrations --check --dry-run`
+- **THEN** `migrate` completes, and `makemigrations` reports no changes for `invoicing` or `payments`
+
+### Requirement: Routes for invoices and money records
+Under `/api/orgs/<slug>/`, the tenant router SHALL expose these routes:
+- `invoices/`, with the actions `invoices/<id>/finalize/`, `invoices/<id>/void/` and `invoices/<id>/mark-uncollectible/`
+- `invoice-lines/`
+- `payments/`
+- `refunds/`
+- `credit-notes/`
+
+Each action is a `POST`.
+
+#### Scenario: Routes resolve
+- **WHEN** an admin of organization `acme` sends `GET` to each of `/api/orgs/acme/invoices/`, `/api/orgs/acme/invoice-lines/`, `/api/orgs/acme/payments/`, `/api/orgs/acme/refunds/` and `/api/orgs/acme/credit-notes/`
+- **THEN** each response is 200 with a paginated JSON list
+
+### Requirement: Test factories for invoicing records
+`tests/factories.py` SHALL define one plain function for each of `Invoice`, `LineItem`, `Payment`, `Refund` and `CreditNote`. Each function SHALL save one valid row and return it. Callers can override any field through keyword arguments.
+
+#### Scenario: Factories build valid rows
+- **WHEN** a test calls each of the five factory functions with no arguments other than the parent objects it needs
+- **THEN** each returns a saved instance whose `full_clean()` raises no error
+
+# Capability: invoicing-access
+
+## ADDED Requirements
+
+### Requirement: Invoicing endpoints are tenant-scoped
+The invoice, line, payment, refund and credit note viewsets SHALL inherit the tenant base viewset's cross-organization 404 rule (R20). Every id a request links to another record (`invoice`, `payment`, `price` and `customer`) SHALL be looked up only among the organization's own records. An id that belongs to another organization SHALL get 400 with the standard `Invalid pk` error on that field.
+
+#### Scenario: Other organization's records are not found
+- **WHEN** a user who is an owner of organization `beta` only requests `GET`, `PATCH` or `DELETE` on an invoice, a line, a payment, a refund or a credit note of organization `acme`, using `acme`'s slug
+- **THEN** each response is 404
+- **AND** the record is unchanged when the test reads it again after the request
+
+#### Scenario: Records from another organization cannot be linked
+- **WHEN** an admin of `acme` creates a line, a payment, a refund or a credit note in `acme` that points at an invoice or payment id belonging to `beta`
+- **THEN** the response is 400
+- **AND** the body is `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}`, where `<field>` is `invoice` or `payment`
+
+#### Scenario: Price from another organization cannot be linked
+- **WHEN** a member of `acme` adds a line to an `acme` draft with `price` set to the id of an active `beta` price in the draft's currency
+- **THEN** the response is 400 with body `{"price": ["Invalid pk \"<id>\" - object does not exist."]}`
+- **AND** the draft's line count and totals match what the test read before the request
+
+### Requirement: Viewers can read every invoicing record
+A viewer SHALL be able to list and retrieve invoices, lines, payments, refunds and credit notes.
+
+#### Scenario: Viewer reads
+- **WHEN** a viewer of `acme` sends `GET` to the list and detail routes of invoices, lines, payments, refunds and credit notes
+- **THEN** every response is 200
+
+### Requirement: Viewers cannot write invoicing records
+Every write a viewer attempts on an invoicing route SHALL be refused.
+
+#### Scenario: Viewer write refused
+- **WHEN** a viewer of `acme` attempts any of these:
+  - `POST`, `PATCH` or `DELETE` on invoices or lines
+  - `POST` to finalize, void or mark-uncollectible
+  - `POST` on payments, refunds or credit notes
+- **THEN** each response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** the row count of each invoicing table and the invoice's status and amounts match what the test read before the requests
+
+### Requirement: Members draft invoices and record payments
+A member SHALL be able to do the following:
+- create invoices;
+- edit and delete draft invoices;
+- create, edit and delete lines on draft invoices;
+- create payments.
+
+#### Scenario: Member drafts and pays
+- **WHEN** a member of `acme` creates an invoice, adds a line, edits the line, and records a payment on an open invoice
+- **THEN** the create responses are 201 and the edit response is 200
+
+#### Scenario: Member deletes a draft
+- **WHEN** a member of `acme` sends `DELETE` for a draft invoice
+- **THEN** the response is 204 and the invoice and its lines no longer exist
+
+### Requirement: Only admins and above finalize, void, write off, refund and credit
+Finalize, void, mark-uncollectible, refund creation and credit note creation SHALL require the admin or owner role.
+
+#### Scenario: Member refused privileged actions
+- **WHEN** a member of `acme` sends `POST` to `finalize/`, `void/` or `mark-uncollectible/`, or `POST` to `refunds/` or `credit-notes/`
+- **THEN** each response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** the invoice's status, number, `amount_refunded`, `amount_credited` and `amount_due` match what the test read before the requests
+
+#### Scenario: Admin and owner allowed privileged actions
+- **WHEN** an admin, and separately an owner, of `acme` finalizes a draft, records a refund, issues a credit note, marks an open invoice uncollectible and voids it
+- **THEN** each response is 200 for an action, or 201 for a create
+
+### Requirement: Payments, refunds and credit notes are immutable
+Payments, refunds and credit notes SHALL support create, list and retrieve only. This is a default chosen here; the plan does not state it.
+
+#### Scenario: Update or delete refused
+- **WHEN** an owner of `acme` sends `PUT`, `PATCH` or `DELETE` to the detail route of a payment, a refund or a credit note
+- **THEN** the response is 405 with body `{"detail": "Method \"<METHOD>\" not allowed."}`
+- **AND** the record's fields match what the test read before the request
+
+# Capability: invoice-drafts
+
+## ADDED Requirements
+
+### Requirement: Creating an invoice
+`POST …/invoices/` SHALL create an invoice from `customer`, `currency` and an optional `discount_percent`, which defaults to 0. `currency` SHALL follow the same rule as catalogue prices: three letters, stored upper case. Any other value SHALL get 400 with body `{"currency": ["Currency must be a 3-letter code."]}`. Every currency comparison in this component is made on the stored upper-case values. The new invoice SHALL have:
+- status `draft`
+- no number
+- no `issued_at` or `due_at`
+- every total and amount at 0
+
+#### Scenario: Draft created
+- **WHEN** a member of `acme` posts `{"customer": <active acme customer id>, "currency": "EUR", "discount_percent": "10"}`
+- **THEN** the response is 201
+- **AND** it shows:
+  - organization `acme`
+  - status `draft`
+  - `number` null
+  - `issued_at` and `due_at` null
+  - `subtotal`, `discount`, `tax`, `total`, `amount_paid`, `amount_credited`, `amount_refunded` and `amount_due` all 0
+
+#### Scenario: Currency missing
+- **WHEN** a member posts an invoice without `currency`
+- **THEN** the response is 400 with body `{"currency": ["This field is required."]}`
+
+#### Scenario: Lower-case currency stored upper case
+- **WHEN** a member posts an invoice with `currency` `"eur"`, and then adds a line linked to an active `acme` price whose currency is `EUR`
+- **THEN** the invoice create response is 201 and shows `currency` `EUR`
+- **AND** the line create response is 201
+
+#### Scenario: Bad currency
+- **WHEN** a member posts an invoice with `currency` `"EU1"`, and separately with `"EURO"`
+- **THEN** each response is 400 with body `{"currency": ["Currency must be a 3-letter code."]}`
+- **AND** no invoice is created
+
+### Requirement: Invoice currency is fixed after creation
+An invoice's `currency` SHALL be writable only on create. A `currency` sent on update SHALL be ignored.
+
+#### Scenario: Currency change ignored
+- **WHEN** a member sends `PATCH` with `{"currency": "USD"}` to a `EUR` draft
+- **THEN** the response is 200 and shows `currency` `EUR`
+- **AND** a fresh read shows `EUR`
+
+### Requirement: Invoice discount percent range
+`discount_percent` SHALL be a `Decimal` from 0 to 100 inclusive, with at most 2 decimal places.
+
+#### Scenario: Discount out of range
+- **WHEN** a member creates an invoice with `discount_percent` `"100.01"`, and separately with `"-1"`
+- **THEN** the responses are 400 with bodies `{"discount_percent": ["Ensure this value is less than or equal to 100."]}` and `{"discount_percent": ["Ensure this value is greater than or equal to 0."]}`
+
+#### Scenario: Discount with too many decimal places
+- **WHEN** a member creates an invoice with `discount_percent` `"10.555"`
+- **THEN** the response is 400 with body `{"discount_percent": ["Ensure that there are no more than 2 decimal places."]}`
+- **AND** no invoice is created
+
+### Requirement: Archived customers cannot be invoiced
+Setting an invoice's customer through the invoice API to a customer whose `archived_at` is set SHALL be refused, both on create and on a draft `PATCH`. The check is made only when the invoice API sets the customer. Finalizing a draft whose customer was archived after the draft was created SHALL be allowed. The finalize service does not check whether the customer is archived. What `run_billing` does for a subscription whose customer is archived is specified by `subscriptions-billing`.
+
+#### Scenario: Archived customer refused
+- **WHEN** a member of `acme` creates an invoice for an archived `acme` customer
+- **THEN** the response is 400 with body `{"customer": ["Customer is archived."]}`
+- **AND** the number of `acme` invoices matches what the test counted before the request
+
+#### Scenario: Draft PATCH to an archived customer refused
+- **WHEN** a member sends `PATCH` with `{"customer": <archived acme customer id>}` to a draft
+- **THEN** the response is 400 with body `{"customer": ["Customer is archived."]}`
+- **AND** the draft's `customer` is the one the test read before the request
+
+#### Scenario: Draft finalized after its customer is archived
+- **WHEN** a draft with one line exists for an active customer, the customer is then archived, and an admin posts to `finalize/` for the draft
+- **THEN** the response is 200 and shows status `open` and a number
+
+### Requirement: Customers of other organizations cannot be invoiced
+Setting an invoice's customer, on create or on a draft `PATCH`, to a customer of another organization SHALL be refused.
+
+#### Scenario: Foreign customer refused
+- **WHEN** a member of `acme` creates an invoice with the id of a `beta` customer
+- **THEN** the response is 400 with body `{"customer": ["Invalid pk \"<id>\" - object does not exist."]}`
+- **AND** no invoice is created
+
+#### Scenario: Draft PATCH to a foreign customer refused
+- **WHEN** a member of `acme` sends `PATCH` with `{"customer": <beta customer id>}` to an `acme` draft
+- **THEN** the response is 400 with body `{"customer": ["Invalid pk \"<id>\" - object does not exist."]}`
+- **AND** the draft's `customer` is the one the test read before the request
+
+### Requirement: Adding lines to a draft
+`POST …/invoice-lines/` SHALL add a line to a draft invoice. The line has `invoice`, `description`, `quantity`, `unit_amount`, an optional `price` and `tax_rate`. Its fields SHALL obey these rules on line create and on line edit:
+- `quantity` is an integer of at least 1.
+- `unit_amount` is a non-negative integer in minor units. The non-negative bound is a default chosen here.
+- When no `price` is linked, `unit_amount` is required. When `price` is given, `unit_amount` SHALL be copied from the price, and any value the client sends for it SHALL be ignored.
+- `price`, when given, SHALL be an active price of the same organization. Both one-off and recurring prices may be linked. An inactive price SHALL get 400 with body `{"price": ["Price is not active."]}`.
+- `tax_rate` is a `Decimal` from 0 to 100 inclusive, with at most 2 decimal places.
+
+The line's `unit_amount` SHALL be stored on the line. Later changes to the linked price, such as deactivation, SHALL not alter it.
+
+#### Scenario: Line added and totals recomputed
+- **WHEN** a member adds `{"invoice": <draft id>, "description": "Consulting", "quantity": 2, "unit_amount": 1500, "tax_rate": "20"}` to a draft with `discount_percent` 0
+- **THEN** the response is 201
+- **AND** the invoice then shows `subtotal` 3000, `discount` 0, `tax` 600 and `total` 3600
+
+#### Scenario: Quantity below 1
+- **WHEN** a member adds a line with `quantity` 0
+- **THEN** the response is 400 with body `{"quantity": ["Ensure this value is greater than or equal to 1."]}`
+
+#### Scenario: Tax rate out of range
+- **WHEN** a member adds a line with `tax_rate` `"101"`
+- **THEN** the response is 400 with body `{"tax_rate": ["Ensure this value is less than or equal to 100."]}`
+
+#### Scenario: Tax rate with too many decimal places
+- **WHEN** a member adds a line with `tax_rate` `"20.125"`
+- **THEN** the response is 400 with body `{"tax_rate": ["Ensure that there are no more than 2 decimal places."]}`
+- **AND** the invoice's line count matches what the test read before the request
+
+#### Scenario: Unit amount copied from the linked price
+- **WHEN** a member adds a line to a `EUR` draft with `price` set to an active `EUR` price of `acme` whose `unit_amount` is 1999, and also sends `unit_amount` 1
+- **THEN** the response is 201 and the line shows `unit_amount` 1999
+
+#### Scenario: Line without price needs unit_amount
+- **WHEN** a member adds a line with no `price` and no `unit_amount`
+- **THEN** the response is 400 with body `{"unit_amount": ["This field is required."]}`
+
+#### Scenario: Inactive price refused
+- **WHEN** a member adds a line to a `EUR` draft with `price` set to a deactivated `EUR` price of `acme`
+- **THEN** the response is 400 with body `{"price": ["Price is not active."]}`
+- **AND** the invoice's line count and totals match what the test read before the request
+
+#### Scenario: Deactivated price keeps issued amount
+- **WHEN** a finalized invoice has a line linked to a price, and an admin then deactivates that price
+- **THEN** reading the invoice shows the same line `unit_amount` and `total` as the test read before the deactivation
+
+### Requirement: Line price must match invoice currency
+A line linked to a price whose currency differs from the invoice's currency SHALL be refused.
+
+#### Scenario: Mismatched price currency
+- **WHEN** a member adds a line to a `EUR` draft with `price` set to an active `USD` price of `acme`
+- **THEN** the response is 400 with body `{"price": ["Price currency must match the invoice currency (EUR)."]}`
+- **AND** the invoice's line count and totals match what the test read before the request
+
+### Requirement: Only drafts can be changed
+Each of these SHALL be refused unless the invoice's status is `draft`:
+- editing invoice fields;
+- deleting the invoice;
+- adding, editing or removing its lines.
+
+A draft `PATCH` SHALL change only `customer` and `discount_percent`. Every other field sent is ignored, as stated in "Invoice currency is fixed after creation" and "Server-set invoice fields are read-only". A change to `discount_percent` SHALL recompute the line and invoice amounts.
+
+The 409 status is a default to confirm. The inputs say only that such changes are refused.
+
+#### Scenario: Line change on a non-draft refused
+- **WHEN** a member adds a line to, edits a line of, or deletes a line of an invoice in status `open`, `paid`, `void` or `uncollectible`
+- **THEN** each response is 409 with body `{"detail": "Only draft invoices can be changed."}`
+- **AND** the invoice's lines, `subtotal`, `discount`, `tax` and `total` match what the test read before the request
+
+#### Scenario: Invoice edit or delete on a non-draft refused
+- **WHEN** a member sends `PATCH` with `{"discount_percent": "50"}` to, or `DELETE` for, an `open` invoice
+- **THEN** each response is 409 with body `{"detail": "Only draft invoices can be changed."}`
+- **AND** the invoice still exists, with the `discount_percent` and `total` the test read before the request
+
+#### Scenario: Draft line removed
+- **WHEN** a member deletes one of two lines on a draft
+- **THEN** the response is 204
+- **AND** the invoice's totals equal those of the remaining line
+
+#### Scenario: Draft PATCH changes customer and discount
+- **WHEN** a member sends `PATCH` with `{"customer": <another active acme customer id>, "discount_percent": "50"}` to a draft with one line of quantity 1, `unit_amount` 1000 and `tax_rate` 0
+- **THEN** the response is 200 and shows the new `customer`, `discount_percent` `"50.00"`, `discount` 500 and `total` 500
+
+### Requirement: Server-set invoice fields are read-only
+The following invoice fields SHALL be read-only:
+- `organization`, `number` and `status`
+- `subtotal`, `discount`, `tax` and `total`
+- `amount_paid`, `amount_credited`, `amount_refunded` and `amount_due`
+- `issued_at`, `due_at`, `created_at` and `updated_at`
+- `subscription`, `period_start` and `period_end`, once `subscriptions-billing` adds them. They are shown in invoice reads and are set only by `subscriptions-billing`.
+
+Values a client sends for them SHALL be ignored, without an error.
+
+#### Scenario: Client values ignored
+- **WHEN** a member creates an invoice and also sends these values:
+  - `organization` set to the `beta` id
+  - `number` `"INV-999999"` and `status` `"paid"`
+  - `total` 1 and `amount_due` 0
+  - `issued_at` `"2020-01-01T00:00:00Z"`
+- **THEN** the response is 201 and shows organization `acme`, `number` null, status `draft`, `total` 0, `amount_due` 0 and `issued_at` null
+- **AND** a fresh read from the database shows the same values
+
+#### Scenario: Subscription link fields ignored
+- **WHEN** `subscriptions-billing` is installed, and a member creates an invoice sending `subscription` set to the id of an `acme` subscription, `period_start` equal to that subscription's `current_period_end` and a `period_end` one month later, and then sends the same values in a `PATCH` to the draft
+- **THEN** the create response is 201 and the `PATCH` response is 200, and both show `subscription`, `period_start` and `period_end` as null
+- **AND** a fresh read from the database shows them null, and a following `run_billing` reports no skipped period for that subscription
+
+# Capability: invoice-money
+
+## ADDED Requirements
+
+### Requirement: Line amounts use half-up rounding in integer minor units
+Each line amount SHALL be an integer in minor units, computed as follows:
+- `subtotal` = quantity × unit_amount
+- `discount` = round_half_up(subtotal × discount_percent / 100), where `discount_percent` is the invoice's
+- `tax` = round_half_up((subtotal − discount) × tax_rate / 100)
+- line `total` = subtotal − discount + tax
+
+The arithmetic SHALL use `Decimal` with `ROUND_HALF_UP`.
+
+#### Scenario: Discount at exactly half a minor unit rounds up
+- **WHEN** a draft has `discount_percent` `"10"` and one line with quantity 1, `unit_amount` 25 and `tax_rate` 0
+- **THEN** the line's discount is 3 (2.5 rounded half up, not 2) and its total is 22
+
+#### Scenario: Tax at exactly half a minor unit rounds up
+- **WHEN** a draft has `discount_percent` 0 and one line with quantity 1, `unit_amount` 50 and `tax_rate` `"1"`
+- **THEN** the line's tax is 1 (0.5 rounded half up, not 0) and its total is 51
+
+#### Scenario: Tax applies after discount
+- **WHEN** a draft has `discount_percent` `"50"` and one line with quantity 1, `unit_amount` 1000 and `tax_rate` `"10"`
+- **THEN** the line shows discount 500, tax 50 and total 550
+
+### Requirement: Invoice totals are sums of line amounts
+The invoice's `subtotal`, `discount`, `tax` and `total` SHALL each be the sum of the corresponding line amounts. They SHALL not be recomputed from invoice-level sums.
+
+#### Scenario: Totals equal line sums, not invoice-level rounding
+- **WHEN** a draft has `discount_percent` `"10"` and two lines, each with quantity 1, `unit_amount` 25 and `tax_rate` 0
+- **THEN** the invoice shows `subtotal` 50, `discount` 6 and `total` 44
+- **AND** the discount is the sum 3 + 3, not round_half_up(50 × 10 / 100) = 5
+
+### Requirement: Invoice amount fields
+Each invoice SHALL show the following amounts, each as an integer in minor units:
+- `amount_paid`: the sum of its payments
+- `amount_credited`: the sum of its credit notes
+- `amount_refunded`: the sum of refunds on its payments
+- `amount_due`: `total` − `amount_paid` − `amount_credited`
+
+#### Scenario: Amounts after mixed movements
+- **WHEN** an open invoice with `total` 10000 receives a payment of 3000 and a credit note of 2000, and the payment is then refunded by 500
+- **THEN** the invoice shows `amount_paid` 3000, `amount_credited` 2000, `amount_refunded` 500 and `amount_due` 5000
+
+### Requirement: No float in money code
+The `invoicing` and `payments` app code SHALL not use `float` for any money value or percentage.
+
+#### Scenario: Grep finds no float money use
+- **WHEN** `grep -rn float invoicing payments --include=*.py --exclude-dir=migrations` runs
+- **THEN** it prints no line that converts, stores or computes a money amount or percentage
+
+# Capability: invoice-lifecycle
+
+## ADDED Requirements
+
+### Requirement: Allowed invoice transitions
+The invoice status SHALL change only along these transitions:
+
+| From | To | Trigger |
+|---|---|---|
+| `draft` | `open` | finalize |
+| `open` | `paid` | payment or credit note brings `amount_due` to 0 |
+| `open` | `paid` | finalize leaves `amount_due` at 0 (invoice `total` 0), in the same transaction as the finalize |
+| `open` | `void` | void |
+| `open` | `uncollectible` | mark-uncollectible |
+| `uncollectible` | `paid` | payment brings `amount_due` to 0 |
+| `uncollectible` | `void` | void |
+
+#### Scenario: Draft to open
+- **WHEN** an admin posts to `finalize/` for a draft with at least one line
+- **THEN** the response is 200 and shows status `open`
+
+#### Scenario: Open to void
+- **WHEN** an admin posts to `void/` for an open invoice
+- **THEN** the response is 200 and shows status `void`
+
+#### Scenario: Open to uncollectible
+- **WHEN** an admin posts to `mark-uncollectible/` for an open invoice
+- **THEN** the response is 200 and shows status `uncollectible`
+
+#### Scenario: Uncollectible to void
+- **WHEN** an admin posts to `void/` for an uncollectible invoice
+- **THEN** the response is 200 and shows status `void`
+
+#### Scenario: Open to paid
+- **WHEN** a member records a payment equal to `amount_due` on an open invoice
+- **THEN** the invoice reads status `paid` and `amount_due` 0
+
+#### Scenario: Uncollectible to paid by late payment
+- **WHEN** a member records a payment equal to `amount_due` on an uncollectible invoice
+- **THEN** the invoice reads status `paid` and `amount_due` 0
+
+### Requirement: Zero-total invoices are paid on finalize
+When finalize leaves an invoice with `total` 0, and so `amount_due` 0, the finalize service SHALL, in the same transaction, assign the number and dates, set the status to `open`, and then set it to `paid`. It writes `invoice.finalized` and then `invoice.paid`. This applies to every caller of the finalize service, including subscription invoices on a price of 0.
+
+#### Scenario: Zero-total draft finalized
+- **WHEN** an admin posts to `finalize/` for a draft whose only line has quantity 1 and `unit_amount` 0, in an organization that has never finalized an invoice
+- **THEN** the response is 200 and shows status `paid`, `number` `INV-000001`, `issued_at` and `due_at` set, `total` 0 and `amount_due` 0
+- **AND** exactly one `invoice.finalized` row (from `draft` to `open`) and one `invoice.paid` row (from `open` to `paid`) exist for that invoice
+
+#### Scenario: Full discount finalized
+- **WHEN** an admin posts to `finalize/` for a draft with `discount_percent` `"100"` and one line with quantity 1, `unit_amount` 1000 and `tax_rate` `"20"`
+- **THEN** the response is 200 and shows status `paid`, `total` 0 and `amount_due` 0
+
+### Requirement: Refused invoice transitions
+Any transition outside the allowed table SHALL be refused with 409. The body SHALL be `{"detail": "Cannot <action> an invoice with status '<status>'."}`, where `<action>` is `finalize`, `void` or `mark uncollectible`. Each refused combination is:
+
+- finalize on `open`, `paid`, `void` or `uncollectible`
+- void on `draft`, `paid` or `void`
+- mark-uncollectible on `draft`, `paid`, `void` or `uncollectible`
+
+#### Scenario: Each refused transition returns 409 and leaves the invoice unchanged
+- **WHEN** an admin posts each refused action to an invoice in each refused status
+- **THEN** each response is 409 with the body above, filled in for that action and status
+- **AND** the invoice's status, number, `issued_at`, `due_at` and amounts match what the test read before the request
+
+#### Scenario: Voiding a paid invoice
+- **WHEN** an admin posts to `void/` for a paid invoice
+- **THEN** the response is 409 with body `{"detail": "Cannot void an invoice with status 'paid'."}`
+- **AND** the invoice still reads `paid`
+
+### Requirement: Finalizing requires at least one line
+Finalizing a draft with no lines SHALL be refused, and the attempt SHALL not consume an invoice number.
+
+#### Scenario: Empty draft refused
+- **WHEN** an admin posts to `finalize/` for a draft with no lines
+- **THEN** the response is 400 with body `{"detail": "Cannot finalize an invoice with no lines."}`
+- **AND** the invoice still reads `draft` with `number` null
+- **AND** the next successful finalize in that organization is assigned `INV-000001`
+
+### Requirement: Finalize sets issue and due dates
+On finalize, the server SHALL set:
+- `issued_at` to the finalize time;
+- `due_at` to `issued_at` plus the organization's `payment_terms_days` in days (Q4, R16).
+
+#### Scenario: Dates from payment terms
+- **WHEN** an admin finalizes a draft in an organization with `payment_terms_days` 14, with the clock frozen at 2026-03-01T10:00:00Z
+- **THEN** the invoice shows `issued_at` 2026-03-01T10:00:00Z and `due_at` 2026-03-15T10:00:00Z
+
+#### Scenario: Changed terms apply to the next finalize
+- **WHEN** an owner changes `payment_terms_days` from 14 to 30, and an admin then finalizes a draft
+- **THEN** that invoice's `due_at` is its `issued_at` plus 30 days
+- **AND** invoices finalized earlier keep the `due_at` the test read before the change
+
+### Requirement: Finalize service accepts an explicit issue time and actor
+The finalize service SHALL accept an optional `issued_at` and an `actor`, which is a user or null. When `issued_at` is given, the service SHALL use that value for `issued_at`, and `due_at` SHALL be computed from it. The service SHALL always write the `invoice.finalized` audit row, and the `invoice.paid` row for a zero-total invoice, with `actor` as the actor. The `finalize/` action passes the requesting user. `subscriptions-billing` passes the requesting user when a subscription is created, and passes null with the period start as `issued_at` when `run_billing` renews a subscription.
+
+#### Scenario: Explicit issued_at
+- **WHEN** a test calls the finalize service for a draft with `issued_at` 2026-01-31T00:00:00Z in an organization with `payment_terms_days` 30
+- **THEN** the invoice reads `open` with `issued_at` 2026-01-31T00:00:00Z and `due_at` 2026-03-02T00:00:00Z
+
+#### Scenario: Null actor from a management command
+- **WHEN** a test calls the finalize service for a draft with one line of `unit_amount` 1000 and `actor` None
+- **THEN** exactly one `invoice.finalized` audit row exists for the invoice, with a null actor, from_state `draft` and to_state `open`
+
+#### Scenario: Requesting user as actor
+- **WHEN** an admin posts to `finalize/` for a draft with one line of `unit_amount` 1000
+- **THEN** exactly one `invoice.finalized` audit row exists for the invoice, with that admin as actor
+
+### Requirement: Voiding keeps existing money records
+Voiding an invoice that has payments or credit notes SHALL be allowed (Q5). Its payments and credit notes SHALL stay as recorded, and nothing SHALL be refunded automatically.
+
+#### Scenario: Void with partial payment and credit note
+- **WHEN** an open invoice with `total` 10000 has a payment of 3000 and a credit note of 1000, and an admin voids it
+- **THEN** the response is 200 with status `void`
+- **AND** `GET …/payments/?invoice=<id>` still lists the payment
+- **AND** the credit note is still listed
+- **AND** `amount_paid` reads 3000, `amount_credited` 1000 and `amount_refunded` 0
+
+# Capability: invoice-numbering
+
+## ADDED Requirements
+
+### Requirement: Sequential per-organization invoice numbers
+Finalize SHALL assign the organization's next number in the form `INV-` followed by six zero-padded digits, starting at `INV-000001`. The number SHALL come from the organization's `InvoiceSequence` row. A database constraint SHALL keep `(organization, number)` unique.
+
+#### Scenario: Consecutive numbers
+- **WHEN** an admin finalizes two drafts in `acme` in turn
+- **THEN** they show `INV-000001` and then `INV-000002`
+
+#### Scenario: Each organization numbers separately
+- **WHEN** `acme` has already finalized `INV-000001` and `INV-000002`, and an admin of `beta` finalizes `beta`'s first draft
+- **THEN** that invoice shows `INV-000001`
+
+#### Scenario: Duplicate number rejected by the database
+- **WHEN** a test saves a second `acme` invoice with a number another `acme` invoice already has
+- **THEN** an `IntegrityError` is raised
+
+### Requirement: Numbers are never reused
+A number once assigned SHALL never be assigned again in the same organization, including after the invoice is voided. Issued invoices SHALL not be deleted when a record they reference is deleted. Every foreign key from `Invoice` to another model SHALL use `on_delete=PROTECT`. This covers its customer and, once `subscriptions-billing` adds it, its subscription. Deleting such a record, including in Django admin, is therefore refused while invoices reference it.
+
+#### Scenario: Voided number not reused
+- **WHEN** `acme` finalizes `INV-000001`, voids it, and finalizes another draft
+- **THEN** the new invoice shows `INV-000002`
+
+#### Scenario: Deleting a referenced customer is refused
+- **WHEN** a test calls `delete()` on the customer of a finalized `acme` invoice
+- **THEN** `django.db.models.ProtectedError` is raised
+- **AND** the invoice still exists with the number the test read before the call
+
+### Requirement: Missing sequence row is created safely
+If the organization has no `InvoiceSequence` row at finalize, finalize SHALL create one. The new row SHALL start after the highest number already used by that organization's invoices.
+
+#### Scenario: Sequence row recreated after deletion
+- **WHEN** `acme` has finalized `INV-000003`, a test deletes `acme`'s `InvoiceSequence` row, and an admin finalizes another draft
+- **THEN** the new invoice shows `INV-000004`
+- **AND** `acme` has exactly one `InvoiceSequence` row
+
+#### Scenario: First finalize with no sequence row
+- **WHEN** an organization that has never finalized an invoice and has no sequence row finalizes its first draft
+- **THEN** the invoice shows `INV-000001` and one `InvoiceSequence` row exists for the organization
+
+# Capability: invoice-payments
+
+## ADDED Requirements
+
+### Requirement: Recording a payment
+`POST …/payments/` SHALL record a payment with these fields:
+- `invoice`;
+- `amount`, an integer of at least 1, in minor units;
+- `method`, required text;
+- `currency`, which defaults to the invoice's currency when omitted. When sent, it SHALL be three letters and is stored upper case. Any other value SHALL get 400 with body `{"currency": ["Currency must be a 3-letter code."]}`;
+- `received_at`, which defaults to the request time when omitted.
+
+The payment SHALL raise the invoice's `amount_paid` and lower its `amount_due` by `amount`.
+
+The checks against the invoice SHALL run on the fresh read of the invoice in this order: status, then currency, then amount. Only the first failing check's error is returned.
+
+#### Scenario: Partial payment
+- **WHEN** a member records a payment of 4000 on an open invoice with `total` 10000 and no prior movements
+- **THEN** the response is 201
+- **AND** the invoice shows `amount_paid` 4000, `amount_due` 6000 and status `open`
+
+#### Scenario: Non-positive amount
+- **WHEN** a member records a payment with `amount` 0
+- **THEN** the response is 400 with body `{"amount": ["Ensure this value is greater than or equal to 1."]}`
+
+#### Scenario: Lower-case payment currency accepted
+- **WHEN** a member records a payment of 100 with `currency` `"eur"` on an open `EUR` invoice
+- **THEN** the response is 201 and shows `currency` `EUR`
+
+#### Scenario: Bad payment currency
+- **WHEN** a member records a payment of 100 with `currency` `"EU1"` on an open `EUR` invoice
+- **THEN** the response is 400 with body `{"currency": ["Currency must be a 3-letter code."]}`
+- **AND** the invoice's amounts match what the test read before the request
+
+#### Scenario: Status is checked before currency and amount
+- **WHEN** a member records a payment of 999999 with `currency` `USD` on a paid `EUR` invoice
+- **THEN** the response is 400 with body `{"invoice": ["Payments can be recorded only on open or uncollectible invoices."]}`
+
+#### Scenario: Currency is checked before amount
+- **WHEN** a member records a payment of 999999 with `currency` `USD` on an open `EUR` invoice with `amount_due` 1000
+- **THEN** the response is 400 with body `{"currency": ["Payment currency must match the invoice currency (EUR)."]}`
+
+### Requirement: Payments only on open or uncollectible invoices
+A payment on an invoice in status `draft`, `paid` or `void` SHALL be refused.
+
+#### Scenario: Payment on wrong status refused
+- **WHEN** a member records a payment of 100 on a draft, a paid invoice and a void invoice
+- **THEN** each response is 400 with body `{"invoice": ["Payments can be recorded only on open or uncollectible invoices."]}`
+- **AND** each invoice's status and amounts match what the test read before the request
+
+### Requirement: Payments cannot exceed the amount due
+A payment larger than the invoice's current `amount_due` SHALL be refused.
+
+#### Scenario: Overpayment refused
+- **WHEN** a member records a payment of 6001 on an open invoice with `amount_due` 6000
+- **THEN** the response is 400 with body `{"amount": ["Amount exceeds the amount due (6000)."]}`
+- **AND** the invoice's `amount_paid`, `amount_due` and status match what the test read before the request
+
+#### Scenario: Second payment checked against the updated balance
+- **WHEN** an open invoice has `amount_due` 1000, and a member records a payment of 600 followed by a payment of 600
+- **THEN** the first response is 201
+- **AND** the second response is 400 with body `{"amount": ["Amount exceeds the amount due (400)."]}`
+
+### Requirement: Payment currency must match the invoice
+A payment whose `currency` differs from the invoice's currency SHALL be refused.
+
+#### Scenario: Mismatched payment currency
+- **WHEN** a member records a payment with `currency` `USD` on a `EUR` invoice
+- **THEN** the response is 400 with body `{"currency": ["Payment currency must match the invoice currency (EUR)."]}`
+- **AND** the invoice's amounts match what the test read before the request
+
+### Requirement: Clearing payment marks the invoice paid
+When a payment brings `amount_due` to 0, the invoice SHALL become `paid` in the same transaction as the payment.
+
+#### Scenario: Clearing payment
+- **WHEN** a member records a payment equal to the full `amount_due` of an open invoice
+- **THEN** the response is 201
+- **AND** an immediate read of the invoice shows status `paid` and `amount_due` 0
+
+### Requirement: Payments list filters by invoice
+`GET …/payments/?invoice=<id>` SHALL return only that invoice's payments.
+
+#### Scenario: Filter by invoice
+- **WHEN** invoice A has two payments and invoice B has one, and a viewer requests `?invoice=<A id>`
+- **THEN** the response lists exactly A's two payments
+
+# Capability: payment-refunds
+
+## ADDED Requirements
+
+### Requirement: Recording a refund
+`POST …/refunds/` SHALL record a refund with `payment`, `amount` (an integer of at least 1, in minor units) and `reason`. The refund SHALL raise the invoice's `amount_refunded` by `amount`.
+
+#### Scenario: Refund recorded
+- **WHEN** an admin refunds 500 of a 3000 payment on a paid invoice
+- **THEN** the response is 201
+- **AND** the invoice shows `amount_refunded` 500
+
+#### Scenario: Non-positive refund
+- **WHEN** an admin posts a refund with `amount` 0
+- **THEN** the response is 400 with body `{"amount": ["Ensure this value is greater than or equal to 1."]}`
+
+### Requirement: Refunds cannot exceed the payment
+The sum of a payment's refunds SHALL never exceed the payment's amount.
+
+#### Scenario: Over-refund refused
+- **WHEN** a payment of 3000 already has refunds totalling 2500, and an admin refunds 501 more
+- **THEN** the response is 400 with body `{"amount": ["Refunds would exceed the payment amount (500 remaining)."]}`
+- **AND** the payment's refund total read after the request is 2500
+
+#### Scenario: Refund of the exact remainder
+- **WHEN** a payment of 3000 has refunds totalling 2500, and an admin refunds 500
+- **THEN** the response is 201 and the payment's refund total is 3000
+
+### Requirement: Refunds are allowed in any invoice status and do not change the balance
+A refund SHALL be accepted whatever the invoice's status (Q5). It SHALL not change the invoice's `status`, `amount_paid` or `amount_due`.
+
+#### Scenario: Refund on a void invoice
+- **WHEN** an admin refunds 1000 of a 3000 payment on a void invoice
+- **THEN** the response is 201
+- **AND** the invoice still reads `void`, with `amount_paid` and `amount_due` equal to what the test read before the refund, and `amount_refunded` 1000
+
+#### Scenario: Refund on a paid invoice keeps it paid
+- **WHEN** an admin refunds part of a payment on a paid invoice
+- **THEN** the invoice still reads `paid` with `amount_due` 0
+
+#### Scenario: Refund on an open or uncollectible invoice
+- **WHEN** an admin refunds part of a payment on an open invoice, and separately on an uncollectible one
+- **THEN** each response is 201
+- **AND** each invoice keeps the status and `amount_due` the test read before the refund
+
+# Capability: invoice-credit-notes
+
+## ADDED Requirements
+
+### Requirement: Issuing a credit note
+`POST …/credit-notes/` SHALL record a credit note with `invoice`, `amount` (an integer of at least 1, in minor units) and `reason`. The credit note SHALL raise `amount_credited` and lower `amount_due` by `amount`.
+
+#### Scenario: Partial credit note
+- **WHEN** an admin issues a credit note of 2000 on an open invoice with `amount_due` 10000
+- **THEN** the response is 201
+- **AND** the invoice shows `amount_credited` 2000, `amount_due` 8000 and status `open`
+
+### Requirement: Credit notes only on open invoices
+A credit note on an invoice in any status other than `open` SHALL be refused.
+
+#### Scenario: Credit note on non-open invoice
+- **WHEN** an admin issues a credit note of 100 on a draft, a paid, a void and an uncollectible invoice
+- **THEN** each response is 400 with body `{"invoice": ["Credit notes can be issued only on open invoices."]}`
+- **AND** each invoice's status and amounts match what the test read before the request
+
+### Requirement: Credit notes cannot exceed the amount due
+A credit note larger than the invoice's current `amount_due` SHALL be refused.
+
+#### Scenario: Over-credit refused
+- **WHEN** an admin issues a credit note of 8001 on an open invoice with `amount_due` 8000
+- **THEN** the response is 400 with body `{"amount": ["Amount exceeds the amount due (8000)."]}`
+- **AND** the invoice's `amount_credited`, `amount_due` and status match what the test read before the request
+
+### Requirement: Clearing credit note marks the invoice paid
+When a credit note brings `amount_due` to 0, the invoice SHALL become `paid` in the same transaction.
+
+#### Scenario: Credit note clears the balance
+- **WHEN** an admin issues a credit note equal to the full `amount_due` of an open invoice
+- **THEN** the response is 201
+- **AND** the invoice reads status `paid` and `amount_due` 0
+
+# Capability: invoicing-concurrency
+
+## ADDED Requirements
+
+### Requirement: Balance and state changes are checked against a fresh read in one transaction
+These operations SHALL each run inside one `transaction.atomic` block:
+- finalize
+- void
+- mark-uncollectible
+- payment creation
+- refund creation
+- credit note creation
+
+Inside that block, each operation SHALL re-read the invoice from the database and check its status and limits against that fresh read, never against an instance the caller passed in. Finalize SHALL also read the organization's `InvoiceSequence` row inside the same block. These re-reads SHALL use `select_for_update`, which is kept so the code stays correct on databases with row locks. On SQLite, which this project uses, `select_for_update` takes no lock. Two concurrent writers are kept apart only by SQLite's database-wide write lock.
+
+A request that loses that race gets an `OperationalError` with message `database is locked`. The operation SHALL then be rolled back, and the API SHALL respond 409 with body `{"detail": "The invoice is being changed by another request. Try again."}`. Nothing is changed and no audit row is written.
+
+#### Scenario: Services re-read inside the transaction
+- **WHEN** a test wraps `QuerySet.select_for_update` with a spy and performs each of the six operations
+- **THEN** for each operation, the spy records a call on the `Invoice` queryset made while `transaction.get_connection().in_atomic_block` is true
+- **AND** for finalize, it also records a call on the `InvoiceSequence` queryset
+
+#### Scenario: Stale client view does not bypass the limit
+- **WHEN** a test loads an open invoice with `amount_due` 1000 into memory, records a payment of 600 through the API, and then calls the payment service with the stale instance and amount 500
+- **THEN** the call is refused with the "Amount exceeds the amount due (400)." error
+- **AND** the invoice reads status `open`, `amount_paid` 600 and `amount_due` 400
+
+#### Scenario: Losing a write race
+- **WHEN** a test patches the payment service so that its write raises `django.db.OperationalError("database is locked")`, and a member records a payment of 100 on an open invoice
+- **THEN** the response is 409 with body `{"detail": "The invoice is being changed by another request. Try again."}`
+- **AND** the invoice's `amount_paid`, `amount_due` and status match what the test read before the request, and no `Payment` row and no `payment.created` audit row exist for it
+
+# Capability: invoicing-audit
+
+## ADDED Requirements
+
+### Requirement: Audited invoicing events
+Each event below SHALL write exactly one audit row through `record_event`. The row SHALL be written in the same transaction as the change, with the object's read serializer output as `data` and the `from_state`, `to_state` and actor given in the table. The finalize service SHALL write `invoice.finalized` on every finalize, including the finalizes that `subscriptions-billing` makes on subscription create and in `run_billing`.
+
+| Event | Written when | from_state | to_state | Actor |
+|---|---|---|---|---|
+| `invoice.finalized` | an invoice is finalized | `draft` | `open` | the actor passed to the finalize service: the requesting user, or null when `run_billing` finalizes |
+| `invoice.paid` | an invoice becomes paid | the status before the change (`open` or `uncollectible`) | `paid` | the requesting user; for a zero-total finalize, the actor passed to the finalize service |
+| `invoice.voided` | an invoice is voided | the status before the change (`open` or `uncollectible`) | `void` | the requesting user |
+| `invoice.marked_uncollectible` | an invoice is marked uncollectible | `open` | `uncollectible` | the requesting user |
+| `payment.created` | a payment is recorded | null | null | the requesting user |
+| `refund.created` | a refund is recorded | null | null | the requesting user |
+| `credit_note.created` | a credit note is issued | null | null | the requesting user |
+
+#### Scenario: One row per event
+- **WHEN** an admin finalizes an invoice, records a partial payment, issues a credit note, refunds part of the payment, marks a second invoice uncollectible and voids a third
+- **THEN** the audit log has exactly one row for each of `invoice.finalized`, `payment.created`, `credit_note.created`, `refund.created`, `invoice.marked_uncollectible` and `invoice.voided` on the matching objects
+- **AND** each row's `data` equals the read serializer output for its object
+
+#### Scenario: States recorded on each row
+- **WHEN** an admin finalizes an invoice, records a payment on it, marks a second open invoice uncollectible and then voids it
+- **THEN** the `invoice.finalized` row has from_state `draft` and to_state `open`
+- **AND** the `payment.created` row has from_state and to_state null
+- **AND** the `invoice.marked_uncollectible` row has from_state `open` and to_state `uncollectible`
+- **AND** the `invoice.voided` row has from_state `uncollectible` and to_state `void`
+
+#### Scenario: Clearing payment writes two rows
+- **WHEN** a member records the payment that clears an open invoice
+- **THEN** exactly one `payment.created` row and exactly one `invoice.paid` row are written
+- **AND** the `invoice.paid` row has from_state `open`, to_state `paid` and that member as actor
+
+#### Scenario: Refused action writes no row
+- **WHEN** an admin's void of a paid invoice is refused with 409
+- **THEN** the audit row count matches what the test counted before the request
+
+### Requirement: Change and audit row roll back together
+If an error is raised after the change and before the transaction commits, the change and its audit row SHALL both be rolled back.
+
+#### Scenario: Forced error rolls back both
+- **WHEN** a test patches `record_event` to raise after writing its row, and a member records a payment of 1000 on an open invoice
+- **THEN** the request fails
+- **AND** the invoice's `amount_paid` matches what the test read before the request
+- **AND** no `Payment` row and no `payment.created` audit row exist
+
+# Capability: invoicing-lists
+
+## ADDED Requirements
+
+### Requirement: Invoice list filters
+`GET …/invoices/` SHALL accept these filters, which combine with AND:
+- `status`
+- `customer` (an id)
+- `issued_at_after` and `issued_at_before` (dates, both inclusive)
+
+#### Scenario: Filter by status and customer
+- **WHEN** `acme` has open and paid invoices for customers X and Y, and a viewer requests `?status=open&customer=<X id>`
+- **THEN** the response lists exactly X's open invoices
+
+#### Scenario: Filter by issued date range
+- **WHEN** invoices were issued on 2026-02-28, 2026-03-01, 2026-03-31 and 2026-04-01, and a viewer requests `?issued_at_after=2026-03-01&issued_at_before=2026-03-31`
+- **THEN** the response lists exactly the invoices issued on 2026-03-01 and 2026-03-31
+
+### Requirement: Invoice list query count is constant
+The invoice list SHALL load related rows with `select_related` and `prefetch_related`, so that its query count does not grow with the number of invoices.
+
+#### Scenario: Same query count for 1 and 10 invoices
+- **WHEN** a test measures `GET …/invoices/` with `django_assert_num_queries` for 1 invoice, and again for 10 invoices, each with lines, payments, refunds and credit notes
+- **THEN** both requests run the same number of queries
+
+# Capability: invoice-sequence-migration
+
+## ADDED Requirements
+
+### Requirement: Data migration seeds InvoiceSequence rows
+An `invoicing` data migration SHALL create one `InvoiceSequence` row for every organization that lacks one. Each new row SHALL start after the highest invoice number that organization has already used, or at 1 when it has none. The migration SHALL use `apps.get_model` only and SHALL have a reverse function that deletes `InvoiceSequence` rows.
+
+#### Scenario: Forward migration seeds sequences
+- **WHEN** a test migrates to the step before the data migration, then uses historical models to create:
+  - organization `acme` with invoices numbered `INV-000001` and `INV-000007`
+  - organization `beta` with no invoices
+  - organization `gamma` that already has a sequence row
+
+  and then migrates forward
+- **THEN** `acme` and `beta` each have exactly one sequence row
+- **AND** `acme`'s next assigned number would be `INV-000008` and `beta`'s would be `INV-000001`
+- **AND** `gamma`'s sequence row has the values the test read before migrating forward
+
+#### Scenario: Backward migration removes sequences
+- **WHEN** the same test migrates back to the step before the data migration
+- **THEN** no `InvoiceSequence` rows remain
+- **AND** the invoices the test created still exist with their numbers

@@ -1,0 +1,4 @@
+spec_status: draft
+depends_on:
+- tenancy-core
+branch: MLT-68-invoicing-api

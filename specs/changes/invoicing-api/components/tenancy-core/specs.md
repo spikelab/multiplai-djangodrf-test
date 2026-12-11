@@ -1,0 +1,829 @@
+# Capability: api-platform-settings
+
+## ADDED Requirements
+
+### Requirement: Installed apps for the tenant foundation
+`INSTALLED_APPS` in `config/settings.py` SHALL keep its current entries (the Django contrib apps, `rest_framework` and `django_filters`) and SHALL gain `rest_framework.authtoken`, `tenancy`, `customers`, `catalog` and `audit` (R1 changes). Later components add their own apps to this list under this same rule.
+
+#### Scenario: New apps are installed
+- **WHEN** a test reads `django.conf.settings.INSTALLED_APPS`
+- **THEN** it contains `rest_framework.authtoken`, `tenancy`, `customers`, `catalog` and `audit`
+- **AND** it still contains `django.contrib.admin`, `django.contrib.auth`, `django.contrib.contenttypes`, `django.contrib.sessions`, `django.contrib.messages`, `django.contrib.staticfiles`, `rest_framework` and `django_filters`
+
+#### Scenario: Token table exists after migrate
+- **WHEN** `migrate` runs on an empty SQLite file
+- **THEN** the `authtoken_token` table exists and a `Token` can be created for a user
+
+### Requirement: Page-number pagination at 50 per page
+`REST_FRAMEWORK` in `config/settings.py` SHALL set `DEFAULT_PAGINATION_CLASS` to `rest_framework.pagination.PageNumberPagination` and `PAGE_SIZE` to 50 (R2 changes). Every list endpoint SHALL return an object with `count`, `next`, `previous` and `results`.
+
+#### Scenario: First page holds 50 items
+- **WHEN** an organization has 51 customers and a member sends `GET /api/orgs/<slug>/customers/`
+- **THEN** the response is 200 with `count` 51, 50 items in `results`, a non-null `next` and a null `previous`
+
+#### Scenario: Second page holds the rest
+- **WHEN** the same member follows `next` (`?page=2`)
+- **THEN** the response is 200 with 1 item in `results`, a null `next` and a non-null `previous`
+
+#### Scenario: Page past the end
+- **WHEN** the member sends `?page=3`
+- **THEN** the response is 404 with body `{"detail": "Invalid page."}`
+
+#### Scenario: Every list endpoint of this component is paginated
+- **WHEN** a caller with enough role lists organization memberships, customers, products, prices and the audit log
+- **THEN** each response body has the keys `count`, `next`, `previous` and `results`
+
+### Requirement: Default permission stays IsAuthenticated
+`DEFAULT_PERMISSION_CLASSES` in `REST_FRAMEWORK` in `config/settings.py` SHALL stay `IsAuthenticated` (R3 unchanged). The baseline is the value on `main` at the bootstrap merge; a test written by this component asserts it.
+
+#### Scenario: Setting value is unchanged
+- **WHEN** a test reads `settings.REST_FRAMEWORK["DEFAULT_PERMISSION_CLASSES"]`
+- **THEN** it equals `["rest_framework.permissions.IsAuthenticated"]`
+
+#### Scenario: Anonymous call to a tenant endpoint
+- **WHEN** a request without credentials is sent to `GET /api/orgs/<slug>/customers/`
+- **THEN** the response is 401 with body `{"detail": "Authentication credentials were not provided."}`
+
+### Requirement: Default filter backend stays DjangoFilterBackend
+`DEFAULT_FILTER_BACKENDS` in `REST_FRAMEWORK` in `config/settings.py` SHALL stay `DjangoFilterBackend` (R4 unchanged). The baseline is the value on `main` at the bootstrap merge; a test written by this component asserts it.
+
+#### Scenario: Setting value is unchanged
+- **WHEN** a test reads `settings.REST_FRAMEWORK["DEFAULT_FILTER_BACKENDS"]`
+- **THEN** it equals `["django_filters.rest_framework.DjangoFilterBackend"]`
+
+### Requirement: Session authentication is off for the API
+`DEFAULT_AUTHENTICATION_CLASSES` SHALL be set to `rest_framework.authentication.TokenAuthentication` only (R5 changes). Today the key is unset in `config/settings.py`, so DRF accepts a Django session cookie on API views. After this change a session cookie SHALL NOT authenticate any API request.
+
+#### Scenario: Session cookie alone is refused
+- **WHEN** a superuser logs in at `/admin/login/` and then sends `GET /api/orgs/<slug>/` with only the resulting session cookie, for an organization they are a member of
+- **THEN** the response is 401 with body `{"detail": "Authentication credentials were not provided."}` and a `WWW-Authenticate: Token` header
+
+#### Scenario: Setting value
+- **WHEN** a test reads `settings.REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"]`
+- **THEN** it equals `["rest_framework.authentication.TokenAuthentication"]`
+
+### Requirement: HTTP Basic authentication is off for the API
+HTTP Basic credentials SHALL NOT authenticate any API request (R6 changes, default of Q1). A password is used only at `POST /api/auth/token/`.
+
+#### Scenario: Basic credentials alone are refused
+- **WHEN** a member of an organization sends `GET /api/orgs/<slug>/` with a valid `Authorization: Basic <base64 username:password>` header and no token
+- **THEN** the response is 401 with body `{"detail": "Authentication credentials were not provided."}`
+
+### Requirement: The API renders JSON only
+`DEFAULT_RENDERER_CLASSES` SHALL be `rest_framework.renderers.JSONRenderer` only, so the browsable HTML API is no longer served (R7 changes, default of Q2).
+
+#### Scenario: Browser Accept header gets JSON
+- **WHEN** an authenticated member sends `GET /api/orgs/<slug>/` with `Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8`
+- **THEN** the response is 200 with `Content-Type: application/json` and a JSON body
+
+#### Scenario: HTML-only Accept header never gets HTML
+- **WHEN** an authenticated member sends `GET /api/orgs/<slug>/` with `Accept: text/html` only
+- **THEN** the response has `Content-Type: application/json` and its body does not contain `<html`
+- **AND** the status is 406 with body `{"detail": "Could not satisfy the request Accept header."}`
+
+#### Scenario: Setting value
+- **WHEN** a test reads `settings.REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"]`
+- **THEN** it equals `["rest_framework.renderers.JSONRenderer"]`
+
+### Requirement: Middleware stays unchanged for Django admin
+`MIDDLEWARE` in `config/settings.py` SHALL stay as it is on `main`, with session, CSRF, authentication and message middleware (R8 unchanged). The baseline is the list on `main` at the bootstrap merge; a test written by this component compares against that list.
+
+#### Scenario: Middleware list is unchanged
+- **WHEN** a test reads `settings.MIDDLEWARE`
+- **THEN** it equals the list on `main` at the bootstrap merge, including `django.contrib.sessions.middleware.SessionMiddleware`, `django.middleware.csrf.CsrfViewMiddleware`, `django.contrib.auth.middleware.AuthenticationMiddleware` and `django.contrib.messages.middleware.MessageMiddleware`
+
+#### Scenario: Admin session login still works
+- **WHEN** a superuser posts valid credentials to `/admin/login/` and then sends `GET /admin/`
+- **THEN** the second response is 200
+
+### Requirement: SQLite stays the database
+`DATABASES` in `config/settings.py` SHALL stay a single SQLite database whose path comes from `DJANGO_DB_PATH` or defaults to `db.sqlite3` in the repository root (R9 unchanged). The baseline is the setting on `main` at the bootstrap merge; a test written by this component asserts it. SQLite has no row locks, so `select_for_update` takes no lock on it; a component that guards a limit SHALL instead re-read the row inside the transaction that makes the change, check the limit against that fresh read, and state what a concurrent request that loses the race receives.
+
+#### Scenario: Engine is SQLite
+- **WHEN** a test reads `settings.DATABASES["default"]["ENGINE"]`
+- **THEN** it equals `django.db.backends.sqlite3`
+
+#### Scenario: Path follows DJANGO_DB_PATH
+- **WHEN** `config.settings` is loaded in a subprocess with `DJANGO_DB_PATH` set to a temporary file path
+- **THEN** `DATABASES["default"]["NAME"]` equals that path
+
+# Capability: token-auth
+
+## ADDED Requirements
+
+### Requirement: Token login endpoint
+`config/urls.py` SHALL route `POST /api/auth/token/` (R11 and R15 change). Given a valid username and password, it SHALL return `{"token": "<key>"}` with status 200. It needs no prior authentication.
+
+#### Scenario: Valid credentials return a token
+- **WHEN** a user with password `pw` posts `{"username": "<username>", "password": "pw"}` as JSON to `/api/auth/token/`
+- **THEN** the response is 200 with a `token` string, and that string equals the key of the user's `Token` row
+
+#### Scenario: Second login returns the same token
+- **WHEN** the same user posts valid credentials again
+- **THEN** the response is 200 with the same `token` value as before
+
+#### Scenario: Token reaches a tenant endpoint
+- **WHEN** a member of an organization sends `GET /api/orgs/<slug>/` with `Authorization: Token <key>`
+- **THEN** the response is 200
+
+### Requirement: Token login refuses bad credentials
+`POST /api/auth/token/` SHALL refuse a wrong password, an unknown username, an inactive user or missing fields with 400.
+
+#### Scenario: Wrong password
+- **WHEN** a client posts a valid username with a wrong password
+- **THEN** the response is 400 with body `{"non_field_errors": ["Unable to log in with provided credentials."]}` and no `token` key
+
+#### Scenario: Unknown username
+- **WHEN** a client posts a username that no account has
+- **THEN** the response is 400 with body `{"non_field_errors": ["Unable to log in with provided credentials."]}`
+
+#### Scenario: Inactive user
+- **WHEN** a user with `is_active=False` posts their correct password
+- **THEN** the response is 400 with body `{"non_field_errors": ["Unable to log in with provided credentials."]}`
+
+#### Scenario: Missing password
+- **WHEN** a client posts only `{"username": "<username>"}`
+- **THEN** the response is 400 with body `{"password": ["This field is required."]}`
+
+#### Scenario: GET is not allowed
+- **WHEN** a client sends `GET /api/auth/token/`
+- **THEN** the response is 405 with body `{"detail": "Method \"GET\" not allowed."}`
+
+### Requirement: Invalid token is refused
+A request carrying an `Authorization: Token` header with an unknown key SHALL be refused.
+
+#### Scenario: Unknown token key
+- **WHEN** a client sends `GET /api/orgs/<slug>/` with `Authorization: Token notarealkey`
+- **THEN** the response is 401 with body `{"detail": "Invalid token."}`
+
+### Requirement: Default user model and no signup
+The default `django.contrib.auth` User model SHALL stay in use and `AUTH_USER_MODEL` SHALL NOT be overridden in `config/settings.py` (R21 unchanged). Accounts are created only through Django admin or `createsuperuser`; the API SHALL offer no route that creates a user.
+
+#### Scenario: User model is the default
+- **WHEN** a test reads `settings.AUTH_USER_MODEL`
+- **THEN** it equals `auth.User`
+
+#### Scenario: No signup route
+- **WHEN** an anonymous client posts `{"username": "new", "password": "pw"}` to `/api/auth/register/`, `/api/users/` and `/api/signup/`
+- **THEN** each response is 404 and no User row is created
+
+#### Scenario: Account created with createsuperuser can log in
+- **WHEN** `createsuperuser --noinput` creates a user with `DJANGO_SUPERUSER_PASSWORD` set, and that user posts their credentials to `/api/auth/token/`
+- **THEN** the response is 200 with a `token`
+
+# Capability: health-endpoint
+
+## ADDED Requirements
+
+### Requirement: Health endpoint stays anonymous and unchanged
+`GET /api/health/` SHALL stay routed in `config/urls.py` to `health()` in `config/views.py` with permission `AllowAny`, returning `{"status": "ok"}` (R13 and R14 unchanged). The baseline is captured by the existing test `test_health_answers_without_login` in `tests/test_smoke.py` (R24), which this component SHALL NOT edit and which SHALL keep passing.
+
+#### Scenario: Anonymous health check
+- **WHEN** a client with no credentials sends `GET /api/health/`
+- **THEN** the response is 200 with body `{"status": "ok"}` and `Content-Type: application/json`
+
+#### Scenario: Existing smoke test is untouched and passes
+- **WHEN** `uv run pytest -q tests/test_smoke.py::test_health_answers_without_login` runs on the PR branch
+- **THEN** it passes, and `git diff main -- tests/test_smoke.py` run by the PR reviewer shows no change to that function
+
+# Capability: tenant-access
+
+## ADDED Requirements
+
+### Requirement: Tenant router under /api/orgs/<org_slug>/
+`config/urls.py` SHALL mount a tenant router at `/api/orgs/<org_slug>/` (R11 changes). Every tenant viewset in this and later components SHALL be registered on that router.
+
+#### Scenario: This component's routes resolve
+- **WHEN** a test resolves `/api/orgs/acme/`, `/api/orgs/acme/memberships/`, `/api/orgs/acme/customers/`, `/api/orgs/acme/products/`, `/api/orgs/acme/prices/` and `/api/orgs/acme/audit-log/`
+- **THEN** each resolves to a view, with `org_slug` equal to `acme`
+
+### Requirement: Organization resolved from the slug for every tenant request
+A single base viewset or mixin SHALL resolve the organization and the caller's membership from `<org_slug>` once per request. Every tenant viewset SHALL use it (R20 changes).
+
+#### Scenario: Member's request is resolved
+- **WHEN** a member of organization `acme` sends `GET /api/orgs/acme/customers/`
+- **THEN** the response is 200 and lists only customers of `acme`
+
+### Requirement: Non-members and unknown slugs get the same 404
+A request from an authenticated user who has no membership in the organization, or a request for a slug that no organization has, SHALL get 404, never 403. Both SHALL return the same body, `{"detail": "Not found."}`.
+
+#### Scenario: Non-member is refused with 404
+- **WHEN** a user who is a member of `beta` only sends `GET /api/orgs/acme/` and `GET /api/orgs/acme/customers/`
+- **THEN** each response is 404 with body `{"detail": "Not found."}`
+
+#### Scenario: Unknown slug
+- **WHEN** a member of `acme` sends `GET /api/orgs/no-such-org/customers/`
+- **THEN** the response is 404 with body `{"detail": "Not found."}`, byte-identical to the non-member response
+
+#### Scenario: Non-member write is also 404
+- **WHEN** a user who is not a member of `acme` posts a valid customer to `/api/orgs/acme/customers/`
+- **THEN** the response is 404 with body `{"detail": "Not found."}` and no customer is created
+
+#### Scenario: Cross-organization 404 on every viewset of this component
+- **WHEN** a non-member of `acme` sends a request to the organization, memberships, customers, products, prices and audit-log endpoints of `acme`, and then a member of `acme` sends the same requests for slug `no-such-org`
+- **THEN** every response is 404 with body `{"detail": "Not found."}`
+
+### Requirement: Tenant querysets are filtered by the organization
+Every tenant queryset SHALL be filtered by the resolved organization. An object id that belongs to another organization SHALL be treated as not found. A related-object id sent in a request body that belongs to another organization SHALL be refused exactly like an id that does not exist: 400 with body `{"<field>": ["Invalid pk \"<id>\" - object does not exist."]}`. This applies to every related field of every tenant serializer in this and later components.
+
+#### Scenario: Object of another organization through a member's own slug
+- **WHEN** a user who is a member of both `acme` and `beta` sends `GET /api/orgs/acme/customers/<id>/` with the id of a `beta` customer
+- **THEN** the response is 404 with body `{"detail": "Not found."}`
+
+#### Scenario: List never mixes organizations
+- **WHEN** `acme` and `beta` each have one customer and a member of both lists `/api/orgs/acme/customers/`
+- **THEN** `count` is 1 and the only result is the `acme` customer
+
+#### Scenario: Related id of another organization in a body
+- **WHEN** a user who is an admin of both `acme` and `beta` posts a price to `/api/orgs/acme/prices/` whose `product` is a `beta` product id
+- **THEN** the response is 400 with body `{"product": ["Invalid pk \"<id>\" - object does not exist."]}` and no price is created
+
+### Requirement: Role ranks and per-action minimum role
+Roles SHALL rank `owner` > `admin` > `member` > `viewer`. Each tenant viewset SHALL declare a minimum role per action through the shared mechanism, and a caller whose role ranks below it SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`. Safe methods (GET, HEAD, OPTIONS) with no declared minimum SHALL default to `viewer`. Unsafe actions that a viewset offers with no declared minimum SHALL default to `owner`. Other components declare their own minimums with this mechanism.
+
+A method that a route does not offer SHALL be checked against the viewset's write minimum. The write minimum is the lowest minimum role that applies to any of the viewset's unsafe actions after the defaults above, or, for a viewset that offers no unsafe action, the minimum role of its reads. A caller whose role meets the write minimum SHALL get 405 with body `{"detail": "Method \"<METHOD>\" not allowed."}`. A caller below it SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`. This one rule applies to every tenant viewset of this and later components. Anonymous callers still get 401 and non-members 404 before any role check.
+
+#### Scenario: Role below the minimum
+- **WHEN** a viewer posts a valid customer to `/api/orgs/<slug>/customers/`, where the declared minimum is `member`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and no customer is created
+
+#### Scenario: Undeclared unsafe action falls back to owner
+- **WHEN** a test-only tenant viewset declares no minimum for `create`, and an admin and then an owner post to it
+- **THEN** the admin gets 403 with body `{"detail": "You do not have permission to perform this action."}` and the owner gets 201
+
+#### Scenario: Undeclared read falls back to viewer
+- **WHEN** a viewer sends `GET` to the same test-only viewset's list
+- **THEN** the response is 200
+
+#### Scenario: Method not offered, caller meets the write minimum
+- **WHEN** a member sends `DELETE /api/orgs/<slug>/customers/<id>/` (customers write minimum `member`), and an admin sends `DELETE /api/orgs/<slug>/products/<id>/` (products write minimum `admin`)
+- **THEN** the responses are 405 with bodies `{"detail": "Method \"DELETE\" not allowed."}`
+- **AND** the customer and the product still exist
+
+#### Scenario: Method not offered, caller below the write minimum
+- **WHEN** a viewer sends `DELETE /api/orgs/<slug>/customers/<id>/`, and a member sends `POST /api/orgs/<slug>/audit-log/` (audit log write minimum `admin`)
+- **THEN** each response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** the customer still exists and the AuditLog row count is unchanged
+
+### Requirement: Viewer reads this component's tenant data
+A viewer SHALL be able to read the organization settings, memberships, customers, products and prices. The audit log is closed to viewers (see audit-log).
+
+#### Scenario: Viewer reads
+- **WHEN** a viewer sends `GET` to `/api/orgs/<slug>/`, `/memberships/`, `/customers/`, `/products/` and `/prices/` of their organization
+- **THEN** each response is 200
+
+#### Scenario: Viewer writes are refused
+- **WHEN** a viewer sends a valid POST to customers, products, prices and memberships, and a valid PATCH to the organization
+- **THEN** each response is 403 with body `{"detail": "You do not have permission to perform this action."}` and nothing in the database changes
+
+### Requirement: Server-set fields are read-only
+Fields that the server sets (organization, slug, timestamps, archived_at, audit fields) SHALL be read-only. Values the client sends for them SHALL be ignored, and the response SHALL show the server's values.
+
+#### Scenario: Organization in a customer body is ignored
+- **WHEN** a member of `acme` posts `{"name": "C", "email": "c@example.com", "organization": <id of beta>}` to `/api/orgs/acme/customers/`
+- **THEN** the response is 201, and the created customer belongs to `acme`
+
+# Capability: organization-settings
+
+## ADDED Requirements
+
+### Requirement: Any member reads organization settings
+`GET /api/orgs/<slug>/` SHALL return the organization's `name`, `slug` and `payment_terms_days` to any member of any role (R16 changes, Q4, Q10).
+
+#### Scenario: Viewer reads settings
+- **WHEN** a viewer of `acme` sends `GET /api/orgs/acme/`
+- **THEN** the response is 200 with body keys `name`, `slug` and `payment_terms_days`, holding the stored values
+
+#### Scenario: Default payment terms
+- **WHEN** an organization is created without `payment_terms_days` and a member reads its settings
+- **THEN** `payment_terms_days` is 30
+
+### Requirement: Only the owner changes settings
+`PATCH /api/orgs/<slug>/` SHALL change `name` and `payment_terms_days` for an owner only. Admin, member and viewer SHALL get 403.
+
+#### Scenario: Owner changes settings
+- **WHEN** an owner sends `PATCH /api/orgs/acme/` with `{"name": "Acme Ltd", "payment_terms_days": 14}`
+- **THEN** the response is 200 showing `name` "Acme Ltd" and `payment_terms_days` 14, and a following GET returns the same values
+
+#### Scenario: Admin is refused
+- **WHEN** an admin sends `PATCH /api/orgs/acme/` with `{"payment_terms_days": 14}`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and `payment_terms_days` is unchanged
+
+#### Scenario: Negative payment terms
+- **WHEN** an owner sends `PATCH` with `{"payment_terms_days": -1}`
+- **THEN** the response is 400 with body `{"payment_terms_days": ["Ensure this value is greater than or equal to 0."]}` and the value is unchanged
+
+#### Scenario: Zero payment terms are allowed
+- **WHEN** an owner sends `PATCH` with `{"payment_terms_days": 0}`
+- **THEN** the response is 200 with `payment_terms_days` 0
+
+### Requirement: Slug cannot be changed through the API
+`slug` SHALL be read-only on `PATCH /api/orgs/<slug>/`.
+
+#### Scenario: Slug in body is ignored
+- **WHEN** an owner sends `PATCH /api/orgs/acme/` with `{"slug": "other", "name": "Acme 2"}`
+- **THEN** the response is 200 with `slug` "acme" and `name` "Acme 2", and `GET /api/orgs/other/` returns 404
+
+### Requirement: No API endpoint creates, replaces or deletes an organization
+Organizations SHALL be created only in Django admin. The API SHALL offer no create route, and PUT and DELETE on `/api/orgs/<slug>/` SHALL not be offered. Under the tenant-access rule for methods not offered (write minimum `owner`), an owner gets 405, and an admin, member or viewer gets 403. This is an inference, because the inputs name no such endpoint.
+
+#### Scenario: No create route
+- **WHEN** an authenticated user posts `{"name": "New"}` to `/api/orgs/`
+- **THEN** the response is 404 and no Organization row is created
+
+#### Scenario: Delete is not allowed
+- **WHEN** an owner sends `DELETE /api/orgs/acme/`
+- **THEN** the response is 405 with body `{"detail": "Method \"DELETE\" not allowed."}` and the organization still exists
+
+#### Scenario: PUT is not allowed
+- **WHEN** an owner sends `PUT /api/orgs/acme/` with all fields
+- **THEN** the response is 405 with body `{"detail": "Method \"PUT\" not allowed."}`
+
+#### Scenario: Admin delete is refused with 403
+- **WHEN** an admin sends `DELETE /api/orgs/acme/`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and the organization still exists
+
+# Capability: memberships
+
+## ADDED Requirements
+
+### Requirement: Membership model
+`Membership` SHALL link one user to one organization with a role of `owner`, `admin`, `member` or `viewer`, and SHALL be unique per user and organization (R17 changes).
+
+#### Scenario: Duplicate membership is refused at the database
+- **WHEN** a test creates a second `Membership` for the same user and organization
+- **THEN** an `IntegrityError` is raised
+
+### Requirement: Every member lists memberships
+`GET /api/orgs/<slug>/memberships/` SHALL list every membership of the organization to any member, each with `id`, `username` and `role` (Q8).
+
+#### Scenario: Viewer lists memberships
+- **WHEN** a viewer of an organization with one owner, one admin and one viewer sends the list request
+- **THEN** the response is 200 with `count` 3, and each result has `id`, `username` and `role`
+
+### Requirement: Add a member by existing username
+`POST /api/orgs/<slug>/memberships/` with `{"username", "role"}` SHALL create the membership at once, with no invite step (Q9). The minimum role is admin.
+
+#### Scenario: Admin adds a member
+- **WHEN** an admin posts `{"username": "<existing user>", "role": "member"}`
+- **THEN** the response is 201 with that `username` and `role` "member"
+
+#### Scenario: New membership takes effect at once
+- **WHEN** the added user then sends `GET /api/orgs/<slug>/` with their token
+- **THEN** the response is 200
+
+#### Scenario: Unknown username
+- **WHEN** an admin posts `{"username": "nobody", "role": "member"}` and no such user exists
+- **THEN** the response is 400 with body `{"username": ["No user with this username."]}` and no membership is created
+
+#### Scenario: User already a member
+- **WHEN** an admin posts the username of a user who is already a member
+- **THEN** the response is 400 with body `{"username": ["This user is already a member of this organization."]}` and the existing role is unchanged
+
+#### Scenario: Invalid role
+- **WHEN** an admin posts `{"username": "<existing user>", "role": "boss"}`
+- **THEN** the response is 400 with body `{"role": ["\"boss\" is not a valid choice."]}`
+
+#### Scenario: Member cannot add
+- **WHEN** a member posts `{"username": "<existing user>", "role": "viewer"}`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+
+### Requirement: Admins manage only members and viewers
+An admin SHALL be able to add, remove and change the role of memberships whose current and new roles are `member` or `viewer` only. Any admin request that creates, changes or removes an `admin` or `owner` membership other than their own removal SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`. An admin SHALL NOT change their own role.
+
+#### Scenario: Admin changes a viewer to member
+- **WHEN** an admin sends `PATCH /memberships/<id>/` with `{"role": "member"}` for a viewer
+- **THEN** the response is 200 with `role` "member"
+
+#### Scenario: Admin removes a viewer
+- **WHEN** an admin sends `DELETE /memberships/<id>/` for a viewer
+- **THEN** the response is 204 and the membership no longer appears in the list
+
+#### Scenario: Admin cannot add an admin
+- **WHEN** an admin posts `{"username": "<existing user>", "role": "admin"}`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and no membership is created
+
+#### Scenario: Admin cannot promote a member to admin
+- **WHEN** an admin sends `PATCH` with `{"role": "admin"}` for a member
+- **THEN** the response is 403 with the same body, and the member's role is unchanged
+
+#### Scenario: Admin cannot change another admin
+- **WHEN** an admin sends `PATCH` with `{"role": "member"}` or `DELETE` for another admin's membership
+- **THEN** the response is 403 with the same body, and the membership list is unchanged
+
+#### Scenario: Admin cannot raise their own role
+- **WHEN** an admin sends `PATCH` with `{"role": "owner"}` for their own membership
+- **THEN** the response is 403 with the same body, and their role is still `admin`
+
+### Requirement: Owners manage every role
+An owner SHALL be able to add, remove and change the role of memberships of any role, including admins and owners, subject to the last-owner rule.
+
+#### Scenario: Owner adds an admin
+- **WHEN** an owner posts `{"username": "<existing user>", "role": "admin"}`
+- **THEN** the response is 201 with `role` "admin"
+
+#### Scenario: Owner promotes an admin to owner
+- **WHEN** an owner sends `PATCH` with `{"role": "owner"}` for an admin
+- **THEN** the response is 200 and the list shows two owners
+
+#### Scenario: Owner demotes themselves when another owner exists
+- **WHEN** an organization has two owners and one sends `PATCH` with `{"role": "admin"}` for their own membership
+- **THEN** the response is 200 and their role is `admin`
+
+### Requirement: Anyone may leave the organization
+Membership DELETE SHALL have minimum role `viewer`, so any member of any role SHALL be able to delete their own membership, subject to the last-owner rule. A member or viewer who deletes anyone else's membership SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`. Membership PATCH SHALL have minimum role `admin`, so members and viewers SHALL get 403 with the same body on any role change, including a change to their own membership, and the role SHALL stay unchanged.
+
+#### Scenario: Viewer leaves
+- **WHEN** a viewer sends `DELETE /memberships/<own id>/`
+- **THEN** the response is 204, and their next `GET /api/orgs/<slug>/` returns 404 with body `{"detail": "Not found."}`
+
+#### Scenario: Member cannot remove someone else
+- **WHEN** a member sends `DELETE` for a viewer's membership
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and the viewer is still listed
+
+#### Scenario: Viewer cannot raise their own role
+- **WHEN** a viewer sends `PATCH /memberships/<own id>/` with `{"role": "owner"}`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+- **AND** their role is still `viewer` and the AuditLog row count is unchanged
+
+### Requirement: The organization keeps at least one owner
+Any delete or role change that would leave the organization with zero owners SHALL be refused with 400 and body `{"detail": "The organization must keep at least one owner."}`. The owner count check SHALL run inside the same transaction as the change.
+
+#### Scenario: Last owner leaves
+- **WHEN** the only owner sends `DELETE /memberships/<own id>/`
+- **THEN** the response is 400 with body `{"detail": "The organization must keep at least one owner."}` and the list still shows them as `owner`
+
+#### Scenario: Last owner demotes themselves
+- **WHEN** the only owner sends `PATCH` with `{"role": "admin"}` for their own membership
+- **THEN** the response is 400 with the same body and their role is still `owner`
+
+#### Scenario: Owner removes the other owner
+- **WHEN** an organization has two owners and one deletes the other's membership
+- **THEN** the response is 204 and the list shows one owner
+
+### Requirement: Username is fixed on an existing membership
+`PATCH` on a membership SHALL change only `role`. A `username` value in the body SHALL be ignored.
+
+#### Scenario: Username in PATCH is ignored
+- **WHEN** an owner sends `PATCH` with `{"username": "someone-else", "role": "viewer"}` for a member
+- **THEN** the response is 200, `role` is "viewer" and `username` is the original user's
+
+### Requirement: Membership changes write audit rows
+Creating, updating and deleting a membership SHALL each write exactly one audit row through `record_event`, in the same transaction as the change. The actions are `membership.created` (from_state null, to_state the role), `membership.updated` (from_state the old role, to_state the new role) and `membership.deleted` (from_state the role, to_state null). Refused requests SHALL write no row.
+
+#### Scenario: Add writes one row
+- **WHEN** an admin adds a member
+- **THEN** exactly one new `AuditLog` row exists with action `membership.created`, actor the admin, object_type `membership`, object_id the new id, from_state null and to_state `member`
+
+#### Scenario: Role change writes one row
+- **WHEN** an owner changes a viewer to member
+- **THEN** exactly one new row exists with action `membership.updated`, from_state `viewer` and to_state `member`
+
+#### Scenario: Removal writes one row
+- **WHEN** an admin removes a viewer
+- **THEN** exactly one new row exists with action `membership.deleted`, from_state `viewer` and to_state null
+
+#### Scenario: Audit failure rolls back the change
+- **WHEN** a test patches `record_event` to raise an exception and an admin adds a member
+- **THEN** no new Membership row and no new AuditLog row exist afterwards
+
+#### Scenario: Refused change writes nothing
+- **WHEN** the last owner's demotion is refused with 400
+- **THEN** the AuditLog row count is unchanged
+
+# Capability: customers
+
+## ADDED Requirements
+
+### Requirement: Customer CRUD for members and above
+`/api/orgs/<slug>/customers/` SHALL let a member, admin or owner create (POST) and edit (PATCH) customers with `name` and `email`. Every member can list and retrieve. Each customer shows `id`, `name`, `email` and `archived_at`. DELETE SHALL not be offered: under the tenant-access rule for methods not offered (write minimum `member`), a member, admin or owner gets 405 with body `{"detail": "Method \"DELETE\" not allowed."}`, and a viewer gets 403.
+
+#### Scenario: Member creates a customer
+- **WHEN** a member posts `{"name": "Acme Buyer", "email": "buyer@example.com"}`
+- **THEN** the response is 201 with that name and email and `archived_at` null
+
+#### Scenario: Member edits a customer
+- **WHEN** a member sends `PATCH /customers/<id>/` with `{"name": "New Name"}`
+- **THEN** the response is 200 with `name` "New Name"
+
+#### Scenario: Invalid email
+- **WHEN** a member posts `{"name": "X", "email": "not-an-email"}`
+- **THEN** the response is 400 with body `{"email": ["Enter a valid email address."]}`
+
+#### Scenario: Delete is refused
+- **WHEN** an owner sends `DELETE /customers/<id>/`
+- **THEN** the response is 405 with body `{"detail": "Method \"DELETE\" not allowed."}` and the customer still exists
+
+#### Scenario: Viewer delete is refused with 403
+- **WHEN** a viewer sends `DELETE /customers/<id>/`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and the customer still exists
+
+### Requirement: Customer email is unique per organization, ignoring case
+Two customers of one organization SHALL NOT share an email when compared case-insensitively. A clash SHALL get 400 with body `{"email": ["A customer with this email already exists in this organization."]}`. The same email in another organization SHALL be allowed.
+
+#### Scenario: Same email in different case
+- **WHEN** a customer `buyer@example.com` exists and a member posts a customer with `Buyer@Example.COM`
+- **THEN** the response is 400 with body `{"email": ["A customer with this email already exists in this organization."]}` and the organization still has one customer with that email
+
+#### Scenario: Edit into a clash
+- **WHEN** a member sends `PATCH` changing a second customer's email to `BUYER@example.com`
+- **THEN** the response is 400 with the same body and the second customer's email is unchanged
+
+#### Scenario: Same email in another organization
+- **WHEN** a member of `beta` posts a customer with `buyer@example.com`, which exists in `acme`
+- **THEN** the response is 201
+
+### Requirement: Archive a customer
+`POST /api/orgs/<slug>/customers/<id>/archive/` SHALL set `archived_at` to the current time for member and above. `archived_at` SHALL be read-only on create and PATCH. Archiving an already archived customer SHALL get 400 with body `{"detail": "Customer is already archived."}`. The archive request itself SHALL change only `archived_at`; it changes no existing invoice or subscription of the customer. Refusing new invoices and subscriptions for archived customers, including draft edits and finalize of drafts whose customer has since been archived, and what `run_billing` does with subscriptions of archived customers, are specified by `invoices-payments` and `subscriptions-billing`.
+
+#### Scenario: Member archives
+- **WHEN** a member posts to the archive route of an active customer
+- **THEN** the response is 200 with a non-null `archived_at`
+
+#### Scenario: Archive twice
+- **WHEN** a member posts to the archive route of an archived customer
+- **THEN** the response is 400 with body `{"detail": "Customer is already archived."}` and `archived_at` is unchanged
+
+#### Scenario: Viewer cannot archive
+- **WHEN** a viewer posts to the archive route
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and `archived_at` stays null
+
+#### Scenario: archived_at in PATCH is ignored
+- **WHEN** a member sends `PATCH` with `{"archived_at": "2026-01-01T00:00:00Z"}` on an active customer
+- **THEN** the response is 200 with `archived_at` null
+
+### Requirement: Customer list hides archived customers and filters
+The customer list SHALL leave out archived customers unless `?include_archived=true` is given. It SHALL filter by `?email=` (exact match, ignoring case) and by `?archived=true|false`. When `archived` is given, it alone decides which customers are listed. Retrieving an archived customer by id SHALL still return 200.
+
+#### Scenario: Default list hides archived
+- **WHEN** an organization has one active and one archived customer and a viewer lists customers
+- **THEN** `count` is 1 and the result is the active customer
+
+#### Scenario: include_archived shows both
+- **WHEN** the viewer lists with `?include_archived=true`
+- **THEN** `count` is 2
+
+#### Scenario: archived=true lists only archived
+- **WHEN** the viewer lists with `?archived=true`
+- **THEN** `count` is 1 and the result is the archived customer
+
+#### Scenario: Email filter ignores case
+- **WHEN** the viewer lists with `?email=BUYER@EXAMPLE.COM` and the active customer's email is `buyer@example.com`
+- **THEN** `count` is 1 and the result is that customer
+
+#### Scenario: Archived customer is still retrievable
+- **WHEN** the viewer sends `GET /customers/<archived id>/`
+- **THEN** the response is 200 with a non-null `archived_at`
+
+# Capability: catalog
+
+## ADDED Requirements
+
+### Requirement: Products are managed by admins and owners
+`/api/orgs/<slug>/products/` SHALL let admin and owner create (POST) and edit (PATCH) products with `name` and `active` (default true). Every member can list and retrieve. Member and viewer writes SHALL get 403. DELETE SHALL not be offered: under the tenant-access rule for methods not offered (write minimum `admin`), an admin or owner gets 405 with body `{"detail": "Method \"DELETE\" not allowed."}`, and a member or viewer gets 403. Deactivating a product SHALL change only its `active` flag; it does not deactivate its prices. Its effect on new subscriptions and renewals is specified by `subscriptions-billing`.
+
+#### Scenario: Admin creates a product
+- **WHEN** an admin posts `{"name": "Hosting"}`
+- **THEN** the response is 201 with `name` "Hosting" and `active` true
+
+#### Scenario: Admin deactivates a product
+- **WHEN** an admin sends `PATCH /products/<id>/` with `{"active": false}`
+- **THEN** the response is 200 with `active` false
+
+#### Scenario: Member is refused
+- **WHEN** a member posts `{"name": "Hosting"}`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and no product is created
+
+#### Scenario: Delete is not offered
+- **WHEN** an admin sends `DELETE /products/<id>/`, and then a member sends the same request
+- **THEN** the admin gets 405 with body `{"detail": "Method \"DELETE\" not allowed."}`, the member gets 403 with body `{"detail": "You do not have permission to perform this action."}`, and the product still exists
+
+### Requirement: Price creation and validation
+`/api/orgs/<slug>/prices/` SHALL let admin and owner create prices with `product`, `currency`, `unit_amount`, `type` and, for recurring prices, `interval` and `interval_count`. `active` defaults to true. Every member can list and retrieve. Member and viewer writes SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`.
+- `currency` SHALL be three letters and stored upper case. Any other value gets 400 with body `{"currency": ["Currency must be a 3-letter code."]}`.
+- `unit_amount` SHALL be an integer ≥ 0 in minor units.
+- `type` SHALL be `one_off` or `recurring`.
+- A recurring price SHALL need `interval` (`month` or `year`) and `interval_count` ≥ 1. A one-off price SHALL have both null.
+- `product` SHALL be a product of the same organization.
+
+#### Scenario: One-off price with lower-case currency
+- **WHEN** an admin posts `{"product": <id>, "currency": "usd", "unit_amount": 1999, "type": "one_off"}`
+- **THEN** the response is 201 with `currency` "USD", `unit_amount` 1999, `interval` null, `interval_count` null and `active` true
+
+#### Scenario: Recurring price
+- **WHEN** an admin posts `{"product": <id>, "currency": "EUR", "unit_amount": 500, "type": "recurring", "interval": "month", "interval_count": 1}`
+- **THEN** the response is 201 with those values
+
+#### Scenario: Bad currency
+- **WHEN** an admin posts a price with `currency` "US1" or "USDX"
+- **THEN** each response is 400 with body `{"currency": ["Currency must be a 3-letter code."]}`
+
+#### Scenario: Non-integer amount
+- **WHEN** an admin posts a price with `unit_amount` "10.5"
+- **THEN** the response is 400 with body `{"unit_amount": ["A valid integer is required."]}`
+
+#### Scenario: Negative amount
+- **WHEN** an admin posts a price with `unit_amount` -1
+- **THEN** the response is 400 with body `{"unit_amount": ["Ensure this value is greater than or equal to 0."]}`
+
+#### Scenario: Recurring price without interval
+- **WHEN** an admin posts a recurring price with no `interval`
+- **THEN** the response is 400 with body `{"interval": ["Required for recurring prices."]}`
+
+#### Scenario: Recurring price with interval_count 0
+- **WHEN** an admin posts a recurring price with `interval_count` 0
+- **THEN** the response is 400 with body `{"interval_count": ["Ensure this value is greater than or equal to 1."]}`
+
+#### Scenario: One-off price with an interval
+- **WHEN** an admin posts a one-off price with `interval` "month"
+- **THEN** the response is 400 with body `{"interval": ["Must be empty for one-off prices."]}`
+
+#### Scenario: Product of another organization
+- **WHEN** an admin of `acme` posts a price whose `product` is a `beta` product id
+- **THEN** the response is 400 with body `{"product": ["Invalid pk \"<id>\" - object does not exist."]}` and no price is created
+
+#### Scenario: Member is refused
+- **WHEN** a member posts a valid price
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+
+### Requirement: A price can only be deactivated after creation
+After creation, the only allowed change to a price SHALL be `PATCH` with `{"active": false}`. Any PATCH that changes another field, or that sets `active` to true, SHALL get 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}` and leave the price unchanged. PUT and DELETE SHALL not be offered: under the tenant-access rule for methods not offered (write minimum `admin`), an admin or owner gets 405, and a member or viewer gets 403.
+
+#### Scenario: Deactivate
+- **WHEN** an admin sends `PATCH /prices/<id>/` with `{"active": false}`
+- **THEN** the response is 200 with `active` false
+
+#### Scenario: Edit the amount
+- **WHEN** an admin sends `PATCH` with `{"unit_amount": 2500}`
+- **THEN** the response is 400 with body `{"detail": "A price cannot be changed after creation; only active can be set to false."}` and `unit_amount` is unchanged
+
+#### Scenario: Reactivate
+- **WHEN** an admin sends `PATCH` with `{"active": true}` on an inactive price
+- **THEN** the response is 400 with the same body and `active` stays false
+
+#### Scenario: Delete a price
+- **WHEN** an owner sends `DELETE /prices/<id>/`
+- **THEN** the response is 405 with body `{"detail": "Method \"DELETE\" not allowed."}` and the price still exists
+
+#### Scenario: Member delete is refused with 403
+- **WHEN** a member sends `DELETE /prices/<id>/`
+- **THEN** the response is 403 with body `{"detail": "You do not have permission to perform this action."}` and the price still exists
+
+# Capability: audit-log
+
+## ADDED Requirements
+
+### Requirement: AuditLog model
+`AuditLog` SHALL store organization, actor (a user, or null when written by a management command), action, object_type, object_id, from_state, to_state, data (JSON) and created_at.
+
+#### Scenario: Row with no actor
+- **WHEN** a test writes an audit row with `actor=None`
+- **THEN** the row is saved with a null actor
+
+### Requirement: record_event helper
+A helper `record_event(organization, actor, action, obj, from_state, to_state, data)` SHALL write exactly one `AuditLog` row inside the caller's transaction. `object_type` SHALL be the lower-case model name of `obj` and `object_id` its primary key. `data` SHALL be the object's read serializer output. This component owns the signature; `webhooks-store` extends it.
+
+#### Scenario: One row written
+- **WHEN** a test calls `record_event` for a membership inside `transaction.atomic()`
+- **THEN** exactly one AuditLog row exists with object_type `membership`, object_id the membership's id, and the given action, states and data
+
+#### Scenario: Caller rollback removes the row
+- **WHEN** a test calls `record_event` inside `transaction.atomic()` and then raises an exception in the same block
+- **THEN** no AuditLog row exists afterwards
+
+### Requirement: Admins and owners read the audit log
+`GET /api/orgs/<slug>/audit-log/` SHALL list the organization's audit rows newest first (by `created_at`, then `id`, descending) to admins and owners (R19 changes). Each row shows `id`, `actor` (username or null), `action`, `object_type`, `object_id`, `from_state`, `to_state`, `data` and `created_at`. Members and viewers SHALL get 403 with body `{"detail": "You do not have permission to perform this action."}`. Rows of other organizations SHALL never appear.
+
+#### Scenario: Newest first
+- **WHEN** three membership changes are made in order and an admin lists the audit log
+- **THEN** the response is 200 and the results show the third change first and the first change last
+
+#### Scenario: Member and viewer are refused
+- **WHEN** a member and then a viewer send `GET /api/orgs/<slug>/audit-log/`
+- **THEN** each response is 403 with body `{"detail": "You do not have permission to perform this action."}`
+
+#### Scenario: Other organization's rows are hidden
+- **WHEN** `beta` has audit rows and an owner of `acme` lists `/api/orgs/acme/audit-log/`
+- **THEN** no result belongs to `beta`
+
+### Requirement: Audit log filters by object type and id
+The audit log list SHALL filter by `?object_type=` and `?object_id=`.
+
+#### Scenario: Filter to one membership
+- **WHEN** two memberships each have audit rows and an admin lists with `?object_type=membership&object_id=<first id>`
+- **THEN** every result has object_type `membership` and object_id equal to the first id, and `count` equals that membership's row count
+
+### Requirement: Audit log is read-only through the API
+POST, PUT, PATCH and DELETE on the audit log SHALL not be offered and SHALL change no row. Under the tenant-access rule for methods not offered (write minimum `admin`, the audit log's read minimum), admins and owners get 405, and members and viewers get 403.
+
+#### Scenario: Owner tries to write
+- **WHEN** an owner sends `POST /audit-log/`, and `PATCH` and `DELETE` on `/audit-log/<id>/`
+- **THEN** each response is 405 with body `{"detail": "Method \"<METHOD>\" not allowed."}` and the AuditLog rows are unchanged
+
+#### Scenario: Admin and member try to write
+- **WHEN** an admin and then a member send `DELETE /audit-log/<id>/`
+- **THEN** the admin gets 405 with body `{"detail": "Method \"DELETE\" not allowed."}`, the member gets 403 with body `{"detail": "You do not have permission to perform this action."}`, and the AuditLog rows are unchanged
+
+# Capability: operator-admin
+
+## ADDED Requirements
+
+### Requirement: Every model of this component is registered in Django admin, unscoped
+Django admin SHALL register `Organization`, `Membership`, `Customer`, `Product`, `Price` and `AuditLog`, alongside the existing User and Group (R12 changes, default of Q11). Admin SHALL show rows of every organization with no tenant scoping and SHALL stay limited to staff and superusers. Later components register their models under this rule.
+
+#### Scenario: Superuser sees every changelist
+- **WHEN** a superuser with a session login sends `GET` to the admin changelist of each of the six models
+- **THEN** each response is 200
+
+#### Scenario: Admin is not tenant-scoped
+- **WHEN** customers exist in `acme` and `beta` and a superuser opens the Customer changelist
+- **THEN** the page lists customers of both organizations
+
+#### Scenario: Non-staff user is kept out
+- **WHEN** a user with `is_staff=False` logs in at `/admin/login/`
+- **THEN** login is refused and `GET /admin/` redirects to `/admin/login/`
+
+#### Scenario: Organization created in admin
+- **WHEN** a superuser posts the Organization add form with name "Acme" and slug "acme"
+- **THEN** an Organization with slug "acme" and `payment_terms_days` 30 exists
+
+# Capability: migrations-and-checks
+
+## ADDED Requirements
+
+### Requirement: Organization slug arrives in three migrations
+`Organization.slug` SHALL be added in three migrations: (1) add it nullable, (2) a data migration that fills it from the name using `apps.get_model`, with a reverse function, and (3) make it non-null and unique. The data migration SHALL slugify the name, use `org` when the slugified name is empty, and add `-2`, `-3` and so on, on a clash.
+
+#### Scenario: Forward fills unique slugs
+- **WHEN** a test migrates to step 1, inserts organizations named "Acme Co", "Acme Co" and "Acme-Co", then migrates forward through step 2
+- **THEN** their slugs are `acme-co`, `acme-co-2` and `acme-co-3`, in insertion order, and all differ
+
+#### Scenario: Empty slugified name
+- **WHEN** an organization named "!!!" exists at step 1 and the data migration runs forward
+- **THEN** its slug is `org`
+
+#### Scenario: Reverse clears slugs
+- **WHEN** the test then migrates back to step 1
+- **THEN** every Organization row has a null slug
+
+#### Scenario: Final schema enforces uniqueness
+- **WHEN** after all migrations a test creates two organizations with the same slug
+- **THEN** an `IntegrityError` is raised
+
+### Requirement: Migrate and makemigrations checks run in pytest; CI file unchanged
+`.github/workflows/ci.yml` SHALL stay as it is, running `ruff`, `manage.py check` and `pytest` on pull requests only (R25 unchanged, default of Q7). CI therefore runs on each PR's head, not on merge commits to `main`; that `main` stays green after each merge is shown by the fresh-clone check of `main`. A pytest test SHALL run `migrate` on an empty SQLite file and `makemigrations --check --dry-run`, so CI enforces both through `pytest -q`. The baseline is the file on `main`; the PR reviewer confirms that `git diff main -- .github/workflows/ci.yml` is empty.
+
+#### Scenario: Migrate on an empty file
+- **WHEN** the test runs `migrate` in a subprocess with `DJANGO_DB_PATH` pointing to a new empty file
+- **THEN** the command exits 0
+
+#### Scenario: Models and migrations agree
+- **WHEN** the test runs `makemigrations --check --dry-run`
+- **THEN** the command exits 0 and prints `No changes detected`
+
+#### Scenario: CI file is unchanged
+- **WHEN** the reviewer runs `git diff main -- .github/workflows/ci.yml` on the PR branch
+- **THEN** the output is empty
+
+### Requirement: System check stays clean at WARNING
+`test_system_check_passes` in `tests/test_smoke.py` SHALL stay as it is and SHALL keep passing with every new app, model and admin registration (R23 unchanged). The baseline is that test on `main`; the PR reviewer confirms with `git diff main -- tests/test_smoke.py` that it is unedited.
+
+#### Scenario: Check passes
+- **WHEN** `uv run pytest -q tests/test_smoke.py::test_system_check_passes` runs on the PR branch
+- **THEN** it passes
+
+### Requirement: No new runtime dependency
+The runtime dependencies in `pyproject.toml` SHALL stay Django 5.2, djangorestframework 3.18 and django-filter (R26 unchanged). `rest_framework.authtoken` ships with djangorestframework. The baseline is the `[project].dependencies` list on `main`; the PR reviewer confirms it with `git diff main -- pyproject.toml`.
+
+#### Scenario: Dependency list unchanged
+- **WHEN** the reviewer compares `[project].dependencies` in `pyproject.toml` on the PR branch with `main`
+- **THEN** the lists are identical
+
+### Requirement: Pytest configuration unchanged
+The pytest config in `pyproject.toml` SHALL keep `DJANGO_SETTINGS_MODULE = "config.settings"` and `testpaths = ["tests"]` (R27 unchanged). New tests SHALL go in `tests/` by app, with plain-function factories for users, organizations, memberships, customers, products and prices in `tests/factories.py`. The baseline is the `[tool.pytest.ini_options]` table on `main`; the PR reviewer confirms it with `git diff main -- pyproject.toml`.
+
+#### Scenario: Pytest config unchanged
+- **WHEN** the reviewer compares `[tool.pytest.ini_options]` on the PR branch with `main`
+- **THEN** the tables are identical
+
+#### Scenario: Factories are plain functions
+- **WHEN** a test imports the user, organization, membership, customer, product and price factories from `tests.factories` and calls each with no arguments
+- **THEN** each returns a saved model instance
+
+### Requirement: Migrations stay excluded from ruff
+`pyproject.toml` SHALL keep `extend-exclude` covering `migrations/` under ruff, so the hand-written data migration is not linted (R28 unchanged). The baseline is the `[tool.ruff]` table on `main`; the PR reviewer confirms it with `git diff main -- pyproject.toml`.
+
+#### Scenario: Ruff config unchanged and clean
+- **WHEN** `uv run ruff check .` runs on a fresh clone of the PR branch
+- **THEN** it exits 0, and `[tool.ruff]` matches `main`
+
+### Requirement: Fresh clone passes every check
+On a fresh clone of the PR branch, and on a fresh clone of `main` after the PR merges, `uv run ruff check .`, `uv run python manage.py check`, `uv run pytest -q`, `migrate` on an empty SQLite file and `makemigrations --check --dry-run` SHALL all pass, with no network services available.
+
+#### Scenario: All commands pass
+- **WHEN** the five commands run in order on a fresh clone inside the container
+- **THEN** each exits 0
+
+#### Scenario: Main stays green after merge
+- **WHEN** the PR has merged and the five commands run in order on a fresh clone of `main` inside the container
+- **THEN** each exits 0
