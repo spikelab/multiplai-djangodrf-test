@@ -15,3 +15,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   (1) Django 5.2's `shell` prints an auto-import banner on stdout, which broke the migrate test's exact-output check; fixed in the test with `--no-imports`. (2) `makemigrations` waits at an interactive prompt when a nullable field becomes required, so 0004 is hand-written; `makemigrations --check` confirms it matches the models. (3) `write_min_role()` falls back to reads only among the `list`/`retrieve` actions the class actually defines, defaulting to viewer when it defines neither. The spec text says "over list and retrieve", which would let an undefined `list` pull the minimum down to viewer. (4) The 404 for an unknown slug or a non-member comes from one membership query joined to the organization by slug, not two lookups; the result is the same. (5) The backfill trims slugs to the field's 50-character limit before adding a suffix; the spec does not cover names longer than that.
+
+## Block 2 — Owner changes organization settings under the write lock, with an audit row (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  Three tests pass before the build because they check behaviour block 1 already delivered: `test_owner_delete_and_put_are_not_offered` and both tests in `tests/test_role_defaults.py`. They are left out of RED_EXPECTED. The settings-PATCH lock-order test is my own: the spec writes that scenario for membership PATCH, but the "Only the owner changes settings" requirement states the same ordering for settings PATCH. It slices the captured SQL inline because `tests.sql.block_statements` does not exist yet.
