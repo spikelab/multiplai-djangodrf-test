@@ -1,16 +1,19 @@
 """Stop and resume: each scenario is compared with one uninterrupted run of the same data."""
 
+from collections import Counter
 from datetime import UTC, datetime
 from io import StringIO
 
 import pytest
 from django.core.management import call_command
+from django.db import OperationalError
 
 from tests.api import client_for
 from tests.billing_support import Fixture, reference_snapshot, snapshot
 from tests.clock import freeze
 from tests.factories import (
     make_customer,
+    make_invoice,
     make_membership,
     make_org,
     make_price,
@@ -228,4 +231,73 @@ def test_S5_price_change_applies_forward_only():
     for invoice in renewals:
         state = _line_state(invoice)
         assert (state[0], state[2], state[3]) == (1500, 1500, new.pk)
+    assert snapshot(fixture, fields) == reference
+
+
+def _pairs(fixture):
+    """Invoice count for each (label, period_start) pair of the fixture's subscriptions."""
+    labels = {sub.pk: label for label, sub in fixture.subscriptions.items()}
+    rows = _invoice_model().objects.filter(subscription_id__in=labels)
+    return Counter(
+        (labels[sid], start) for sid, start in rows.values_list("subscription_id", "period_start")
+    )
+
+
+def test_S4_overlapping_run_skips_invoiced_period():
+    fields = ("period_start", "issued_at", "total")
+    reference = reference_snapshot(_build_three, NOW, fields)
+    fixture = _build_three()
+    a = fixture.subscriptions["a"]
+    skipped = at(2027, 3, 10)
+    inserted = make_invoice(
+        a.organization, a.customer, subscription=a, period_start=skipped,
+        period_end=at(2027, 4, 10), issued_at=skipped, status="open", number="INV-000900",
+        subtotal=1234, total=1234,
+    )  # fmt: skip
+
+    out = _run(NOW)
+
+    assert out.splitlines() == [_line(3, 5, 0, 1)]
+    pair = _invoice_model().objects.filter(subscription_id=a.pk, period_start=skipped)
+    assert list(pair) == [inserted]
+    assert (pair.get().number, pair.get().total) == ("INV-000900", 1234)
+
+    def without_pair(rows):
+        return {row for row in rows if row[:2] != ("a", skipped)}
+
+    result = snapshot(fixture, fields)
+    assert without_pair(result) == without_pair(reference)
+    assert ("a", at(2027, 4, 10), at(2027, 4, 10), 1000) in result
+    assert set(_pairs(fixture).values()) == {1}
+
+
+def test_S4_overlapping_run_skips_locked_period(monkeypatch):
+    fields = ("period_start", "issued_at", "total")
+    reference = reference_snapshot(_build_three, NOW, fields)
+    fixture = _build_three()
+    b = fixture.subscriptions["b"]
+    builders = require("invoicing.builders")
+    real = builders.build_invoice
+    raised = []
+
+    def build_invoice(**kw):
+        sub = kw.get("subscription")
+        if sub is not None and sub.pk == b.pk and not raised:
+            raised.append(kw.get("period_start"))
+            raise OperationalError("database is locked")
+        return real(**kw)
+
+    monkeypatch.setattr(builders, "build_invoice", build_invoice)
+
+    out = _run(NOW)
+
+    assert raised == [at(2027, 4, 5)]
+    assert out.splitlines() == [_line(2, 5, 0, 1)]
+    assert _invoice_ids(b) == set()
+
+    out = _run(NOW)
+
+    assert out.splitlines() == [_line(1, 1, 0, 0)]
+    assert set(_pairs(fixture).values()) == {1}
+    assert len(_pairs(fixture)) == 6
     assert snapshot(fixture, fields) == reference

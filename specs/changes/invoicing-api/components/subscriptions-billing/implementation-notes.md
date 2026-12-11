@@ -55,3 +55,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   `run(*, now, stdout, stderr)` takes `stdout` because the interface requires it, but never writes to it: the command prints the summary line itself and `run` writes only the refusal lines to stderr. The `OutcomeKind` member values (lowercase strings) are my choice; the spec names only the members.
+
+## Block 7 — Skipped periods: locked database and uniqueness conflicts (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  none. The spec doesn't say what `resolve_conflict` does when no invoice exists for the period, so no test covers that case. The test that a locked re-read counts the period once relies on the re-read calling `locking.lock_row` after the `subscriptions.billing_conflict` hook, as the block says.
