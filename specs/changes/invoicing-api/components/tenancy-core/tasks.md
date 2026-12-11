@@ -114,11 +114,13 @@ Acceptance criteria:
   - An organization with no membership gets 404 for any authenticated user.
   - `POST /api/orgs/` with `{"name": "New"}` gets 404, and no Organization row is created.
   - Anonymous `GET /api/orgs/acme/` gets 401.
+  - `django.urls.resolve("/api/orgs/acme/")` returns a view with `kwargs["org_slug"] == "acme"`.
 - **Models** (`tests/tenancy/test_models.py`):
   - A second `Membership` for the same user and organization raises `IntegrityError`.
   - Two organizations with the same slug raise `IntegrityError`.
   - `user.delete()` on a user with a membership raises `django.db.models.ProtectedError`, and the user and the membership remain.
   - After `migrate`, `Token.objects.create(user=...)` succeeds.
+  - `make_user()`, `make_org()` and `make_membership()`, called with no arguments, each return a saved instance.
 - **Migrations** (`tests/test_migrations.py`):
   - **Migrate on an empty file.** A subprocess runs `manage.py migrate` with `DJANGO_DB_PATH=<tmp>/empty.sqlite3`. It exits 0, and `sqlite3` then lists the `authtoken_token` table in that file.
   - **Makemigrations check.** A subprocess runs `makemigrations --check --dry-run` with the same `DJANGO_DB_PATH`. It exits 0 and prints `No changes detected`.
@@ -236,7 +238,7 @@ Interfaces:
 - Produces: `tenancy.hooks.before_transaction(point: str, **context) -> None`
 - Produces: `tenancy.exceptions.Conflict(rest_framework.exceptions.APIException)` with `status_code = 409`, `default_code = "conflict"`
 - Produces: `tenancy.exceptions.BadRequest(rest_framework.exceptions.APIException)` with `status_code = 400`
-- Produces: `tenancy.viewsets.PatchUpdateMixin` with `partial_update(self, request, *args, **kwargs) -> Response` (calls `self.get_object()`, validates `self.get_serializer(instance, data=request.data, partial=True)`, then inside `api_lock_conflict(self.lock_conflict_detail)` calls `self.perform_patch(instance, serializer.validated_data)` and returns 200 with `self.get_serializer(result).data`), subclass hook `perform_patch(self, instance, data: dict) -> Model`, class attribute `lock_conflict_detail: str`
+- Produces: `tenancy.viewsets.PatchUpdateMixin` with `partial_update(self, request, *args, **kwargs) -> Response` (calls `self.get_object()`, validates `self.get_serializer(instance, data=request.data, partial=True)`, then inside `api_lock_conflict(self.lock_conflict_detail)` calls `self.perform_patch(instance, serializer.validated_data)` and returns 200 with `self.get_read_serializer(result).data`), subclass hook `perform_patch(self, instance, data: dict) -> Model`, class attribute `lock_conflict_detail: str`, class attribute `read_serializer_class: type[Serializer] | None = None`, method `get_read_serializer(self, instance) -> Serializer` (returns `read_serializer_class(instance, context=self.get_serializer_context())`, or `self.get_serializer(instance)` when `read_serializer_class` is `None`)
 - Produces: `tenancy.services.update_settings(*, organization, actor, data: dict) -> Organization`
 - Produces: `PATCH /api/orgs/<slug:org_slug>/` (owner) → 200 `{"name": str, "slug": str, "payment_terms_days": int}`
 - Produces: `audit.models.AuditLog(organization: ForeignKey("tenancy.Organization", on_delete=PROTECT, related_name="audit_rows"), actor: ForeignKey(settings.AUTH_USER_MODEL, on_delete=PROTECT, null=True, related_name="+"), action: CharField(max_length=64), object_type: CharField(max_length=64), object_id: PositiveBigIntegerField(), from_state: CharField(max_length=64, null=True), to_state: CharField(max_length=64, null=True), data: JSONField(), created_at: DateTimeField(auto_now_add=True))` with `Meta.ordering = ("-created_at", "-id")` and `Index(fields=["organization", "object_type", "object_id"], name="auditlog_org_object_idx")`
@@ -274,7 +276,8 @@ Settings and viewset:
   - the queryset is `Membership.objects.filter(organization=self.organization).select_related("user").order_by("id")`;
   - it is registered with `tenant_router.register("memberships", MembershipViewSet, basename="memberships")`;
   - the create serializer has `username = CharField()` and `role = ChoiceField(Role.choices)`;
-  - the update serializer has `role = ChoiceField(Role.choices, required=False)` only, so `username` is ignored.
+  - the update serializer has `role = ChoiceField(Role.choices, required=False)` only, so `username` is ignored;
+  - `read_serializer_class = MembershipSerializer`, so `PatchUpdateMixin` renders the PATCH 200 body as `{"id", "username", "role"}`. `create` is overridden: it validates with the create serializer, calls `create_membership` inside `api_lock_conflict(...)`, and returns 201 with `self.get_read_serializer(membership).data`, also `{"id", "username", "role"}`.
 - The views wrap every service call in `api_lock_conflict("The organization is being changed by another request. Try again.")`.
 
 Each service calls `hooks.before_transaction("tenancy.create_membership" | "tenancy.update_membership" | "tenancy.delete_membership", ...)`, then:
@@ -306,12 +309,14 @@ Acceptance criteria (`tests/tenancy/test_memberships.py`):
 - **List and pagination:**
   - A viewer in an organization with one owner, one admin and one viewer gets 200 with `count` 3. Every result has `id`, `username` and `role`, and the body has `count`, `next`, `previous` and `results`.
   - `GET /memberships/<id>/` with an id that no row has gets 404 `{"detail": "Not found."}`. The same body comes back for a `beta` membership id requested by a member of both organizations.
+  - `django.urls.resolve("/api/orgs/acme/memberships/")` has `kwargs["org_slug"] == "acme"`.
+  - A non-member of `acme` listing `/api/orgs/acme/memberships/`, and a member of `acme` listing `/api/orgs/no-such-org/memberships/`, each get 404 `{"detail": "Not found."}`.
 - **Create:**
-  - An admin adding a member gets 201. The added user's token then gets 200 from `GET /api/orgs/<slug>/`.
+  - An admin adding a member gets 201 with a body of exactly the keys `id`, `username` and `role`, where `id` is the new membership's id. The added user's token then gets 200 from `GET /api/orgs/<slug>/`.
   - `"nobody"` gets 400 `{"username": ["No user with this username."]}`, whether the role is `member` or `admin`.
   - An existing member's username gets 400 `{"username": ["This user is already a member of this organization."]}`.
   - `"boss"` as the role gets 400 `{"role": ["\"boss\" is not a valid choice."]}`.
-  - A member's create gets 403.
+  - A member's create gets 403, and a viewer's create gets 403 `{"detail": "You do not have permission to perform this action."}` with no membership created.
   - An admin's create with role `admin` gets 403.
   - An admin posting an existing member's username with role `admin` gets 403.
   - An admin posting an existing admin's or owner's username with role `member` or `viewer` gets 403.
@@ -328,7 +333,7 @@ Acceptance criteria (`tests/tenancy/test_memberships.py`):
   - A viewer can delete their own membership (204). Their next `GET /api/orgs/<slug>/` gets 404.
   - An owner can add an admin (201) and promote an admin to owner (200, and the list shows two owners).
   - An owner who shares ownership can demote themselves to admin (200).
-  - `{"username": "someone-else", "role": "viewer"}` from an owner gets 200 with the original username.
+  - `{"username": "someone-else", "role": "viewer"}` from an owner gets 200 with body exactly `{"id": <membership id>, "username": <original username>, "role": "viewer"}`.
 - **Methods not offered.**
   - `PUT` on a membership gets 405 `{"detail": "Method \"PUT\" not allowed."}` for an owner and for a viewer on their own membership.
   - The role stays `member`.
@@ -348,9 +353,10 @@ Acceptance criteria (`tests/tenancy/test_memberships.py`):
   - It changes the target member to `admin` during an admin's DELETE. The DELETE gets 403, and the membership remains as admin.
 
   In each case the AuditLog count matches the value read before the request.
-- **Lock order.** Under `CaptureQueriesContext`, an owner's membership PATCH is run and the statements are filtered with `tests.sql.block_statements`.
-  - The first statement after the service's transaction starts is `UPDATE "tenancy_organization"`.
-  - Every `SELECT` on `tenancy_membership` made for the checks comes after it.
+- **Lock order.** Under `CaptureQueriesContext`, an owner's membership PATCH is run and `stmts = tests.sql.block_statements(ctx)` is taken. The request-level membership reads made by `resolve_tenant()` and `get_object()` run before the service's `atomic()`, so they fall outside `stmts`.
+  - `stmts[0].startswith('UPDATE "tenancy_organization"')`.
+  - `stmts` contains at least one `SELECT` on `tenancy_membership` (the `recheck_caller` read), and every statement in `stmts` that selects from `tenancy_membership` has an index greater than 0.
+  - A unit test of the helper gives it a stub whose `captured_queries` hold a `SELECT`, `SAVEPOINT "s1"`, an `UPDATE`, a `SELECT`, `RELEASE SAVEPOINT "s1"` and a trailing `SELECT`, and gets back only the inner `UPDATE` and `SELECT`.
 - **Lock conflict.** With `tenancy.locking.lock_row` raising `OperationalError("database is locked")`, POST, PATCH `{"role": "viewer"}` and DELETE each get 409 `{"detail": "The organization is being changed by another request. Try again."}`, not 500. The list and the AuditLog count are unchanged.
 - **Concurrency** (`tests/tenancy/test_memberships_concurrency.py`, through `run_scenario`):
   - `tenancy.owners_demote_themselves`: the responses are 200 and 400 with the last-owner body.
@@ -369,7 +375,7 @@ Interfaces:
 - Produces: `tenancy.serializers.MembershipSerializer(serializers.ModelSerializer)` with `Meta.fields = ("id", "username", "role")`, where `username = serializers.CharField(source="user.username", read_only=True)`
 - Produces: `GET|POST /api/orgs/<slug:org_slug>/memberships/` and `GET|PATCH|DELETE /api/orgs/<slug:org_slug>/memberships/<pk>/` → `tenancy.views.MembershipViewSet` (router basename `memberships`)
 - Produces: `tenancy.viewsets.TenantViewSetMixin.get_object(self) -> Model` (any `Http404` becomes `NotFound()`, body `{"detail": "Not found."}`)
-- Produces: `tests.sql.block_statements(ctx: CaptureQueriesContext) -> list[str]`
+- Produces: `tests.sql.block_statements(ctx: CaptureQueriesContext) -> list[str]` (returns the SQL of the statements after the first `SAVEPOINT` or `BEGIN` in `ctx.captured_queries`. Under pytest-django's outer transaction, that is the service's `atomic()`. The slice runs up to that savepoint's matching `RELEASE SAVEPOINT`, or to the end after a `BEGIN`, and every `SAVEPOINT`, `RELEASE SAVEPOINT` and `BEGIN` line inside it is removed)
 - Consumes: Block 1: `tenancy.models.Membership(user: ForeignKey(settings.AUTH_USER_MODEL, on_delete=PROTECT, related_name="memberships"), organization: ForeignKey("tenancy.Organization", on_delete=PROTECT, related_name="memberships"), role: CharField(max_length=10, choices=Role.choices))` with `UniqueConstraint(fields=["user", "organization"], name="membership_unique_user_org")`
 - Consumes: Block 1: `tenancy.roles.Role(models.TextChoices)` with `OWNER = "owner"`, `ADMIN = "admin"`, `MEMBER = "member"`, `VIEWER = "viewer"`
 - Consumes: Block 1: `config.urls.tenant_router: rest_framework.routers.SimpleRouter`, included at `api/orgs/<slug:org_slug>/`
@@ -379,7 +385,7 @@ Interfaces:
 - Consumes: Block 2: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership` (raises `NotFound()` or `PermissionDenied()`)
 - Consumes: Block 2: `tenancy.hooks.before_transaction(point: str, **context) -> None`
 - Consumes: Block 2: `tenancy.exceptions.BadRequest(rest_framework.exceptions.APIException)` with `status_code = 400`
-- Consumes: Block 2: `tenancy.viewsets.PatchUpdateMixin` with `partial_update(self, request, *args, **kwargs) -> Response` (calls `self.get_object()`, validates `self.get_serializer(instance, data=request.data, partial=True)`, then inside `api_lock_conflict(self.lock_conflict_detail)` calls `self.perform_patch(instance, serializer.validated_data)` and returns 200 with `self.get_serializer(result).data`), subclass hook `perform_patch(self, instance, data: dict) -> Model`, class attribute `lock_conflict_detail: str`
+- Consumes: Block 2: `tenancy.viewsets.PatchUpdateMixin` with `partial_update(self, request, *args, **kwargs) -> Response` (calls `self.get_object()`, validates `self.get_serializer(instance, data=request.data, partial=True)`, then inside `api_lock_conflict(self.lock_conflict_detail)` calls `self.perform_patch(instance, serializer.validated_data)` and returns 200 with `self.get_read_serializer(result).data`), subclass hook `perform_patch(self, instance, data: dict) -> Model`, class attribute `lock_conflict_detail: str`, class attribute `read_serializer_class: type[Serializer] | None = None`, method `get_read_serializer(self, instance) -> Serializer` (returns `read_serializer_class(instance, context=self.get_serializer_context())`, or `self.get_serializer(instance)` when `read_serializer_class` is `None`)
 - Consumes: Block 2: `audit.services.record_event(organization, actor, action: str, obj, from_state: str | None, to_state: str | None, data: dict, *, object_id: int | None = None) -> AuditLog`
 - Consumes: Block 2: `tests.concurrency.run_scenario(name: str, tmp_path: Path, **params) -> dict`
 - Consumes: Block 1: `tests.factories.make_membership(user: User | None = None, organization: Organization | None = None, role: str = "member") -> Membership`
@@ -404,6 +410,7 @@ Acceptance criteria (`tests/audit/test_audit_log_api.py`):
   - A member and a viewer each get 403 `{"detail": "You do not have permission to perform this action."}`.
   - When `beta` has rows, an `acme` owner's list contains none of them.
   - A non-member of `acme`, and a member of `acme` asking for `no-such-org`, each get 404 `{"detail": "Not found."}`.
+  - `django.urls.resolve("/api/orgs/acme/audit-log/")` has `kwargs["org_slug"] == "acme"`.
 - **Filters:**
   - `?object_type=membership&object_id=<first id>` returns only that membership's rows, and `count` equals its row count.
   - After an admin adds a viewer and deletes them, `?object_type=membership&object_id=<deleted id>` gets `count` 2, with `membership.deleted` first and `membership.created` second.
@@ -505,7 +512,10 @@ Acceptance criteria (`tests/customers/test_customers.py`, `tests/customers/test_
 - **Tenant access:**
   - Anonymous `GET /api/orgs/<slug>/customers/` gets 401 `{"detail": "Authentication credentials were not provided."}`.
   - A non-member's GET or POST gets 404, and nothing is created.
+  - A member of `acme` listing `/api/orgs/no-such-org/customers/` gets 404 `{"detail": "Not found."}`, byte-identical to the non-member response.
   - A viewer's POST gets 403, and nothing is created.
+  - `django.urls.resolve("/api/orgs/acme/customers/")` has `kwargs["org_slug"] == "acme"`.
+  - `make_customer()`, called with no arguments, returns a saved instance.
 - **Fresh-read rechecks.** A hook lowers the member to `viewer` before create, PATCH or archive, and each gets 403. A hook deletes the member's membership before create, which gets 404 `{"detail": "Not found."}`. The customer count, the customer fields and the AuditLog count are unchanged.
 - **Lock conflicts.** With `tenancy.locking.lock_row` raising `OperationalError("database is locked")`:
   - create and PATCH get 409 with the organization body;
@@ -535,7 +545,7 @@ Interfaces:
 - Consumes: Block 2: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership` (raises `NotFound()` or `PermissionDenied()`)
 - Consumes: Block 2: `tenancy.hooks.before_transaction(point: str, **context) -> None`
 - Consumes: Block 2: `tenancy.exceptions.BadRequest(rest_framework.exceptions.APIException)` with `status_code = 400`
-- Consumes: Block 2: `tenancy.viewsets.PatchUpdateMixin` with `partial_update(self, request, *args, **kwargs) -> Response` (calls `self.get_object()`, validates `self.get_serializer(instance, data=request.data, partial=True)`, then inside `api_lock_conflict(self.lock_conflict_detail)` calls `self.perform_patch(instance, serializer.validated_data)` and returns 200 with `self.get_serializer(result).data`), subclass hook `perform_patch(self, instance, data: dict) -> Model`, class attribute `lock_conflict_detail: str`
+- Consumes: Block 2: `tenancy.viewsets.PatchUpdateMixin` with `partial_update(self, request, *args, **kwargs) -> Response` (calls `self.get_object()`, validates `self.get_serializer(instance, data=request.data, partial=True)`, then inside `api_lock_conflict(self.lock_conflict_detail)` calls `self.perform_patch(instance, serializer.validated_data)` and returns 200 with `self.get_read_serializer(result).data`), subclass hook `perform_patch(self, instance, data: dict) -> Model`, class attribute `lock_conflict_detail: str`, class attribute `read_serializer_class: type[Serializer] | None = None`, method `get_read_serializer(self, instance) -> Serializer` (returns `read_serializer_class(instance, context=self.get_serializer_context())`, or `self.get_serializer(instance)` when `read_serializer_class` is `None`)
 - Consumes: Block 2: `audit.services.record_event(organization, actor, action: str, obj, from_state: str | None, to_state: str | None, data: dict, *, object_id: int | None = None) -> AuditLog`
 - Consumes: Block 2: `tests.concurrency.run_scenario(name: str, tmp_path: Path, **params) -> dict`
 - Consumes: Block 3: `tenancy.viewsets.TenantViewSetMixin.get_object(self) -> Model` (any `Http404` becomes `NotFound()`, body `{"detail": "Not found."}`)
@@ -581,6 +591,9 @@ Acceptance criteria (`tests/catalog/test_products.py`, `tests/catalog/test_produ
   - Creating a product and renaming it write no row.
   - `GET /products/<id>/` with an unknown id gets 404 `{"detail": "Not found."}`.
   - A non-member and an unknown slug each get 404.
+  - `django.urls.resolve("/api/orgs/acme/products/")` has `kwargs["org_slug"] == "acme"`.
+  - A viewer's `GET /products/` gets 200 with the keys `count`, `next`, `previous` and `results`. A viewer's valid POST gets 403, and no product is created.
+  - `make_product()`, called with no arguments, returns a saved instance.
 - **Fresh-read recheck.** A hook lowers the admin to `member` before create, or before `PATCH {"active": false}`. Each gets 403, and the product rows and the AuditLog count are unchanged.
 - **Lock conflicts.** With `lock_row` raising `OperationalError("database is locked")`, create gets 409 with the organization body and PATCH gets 409 with the product body. Neither is 500, and the count, `active` and the AuditLog count are unchanged.
 - **Concurrency.** `run_scenario("catalog.product_deactivate_twice", tmp_path)` gives two 200s with `active` false, no 500, and exactly one `product.deactivated` row.
@@ -602,7 +615,7 @@ Interfaces:
 - Consumes: Block 2: `tenancy.locking.api_lock_conflict(detail: str)` (context manager; re-raises a locked-database `OperationalError` as `Conflict(detail)`)
 - Consumes: Block 2: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership` (raises `NotFound()` or `PermissionDenied()`)
 - Consumes: Block 2: `tenancy.hooks.before_transaction(point: str, **context) -> None`
-- Consumes: Block 2: `tenancy.viewsets.PatchUpdateMixin` with `partial_update(self, request, *args, **kwargs) -> Response` (calls `self.get_object()`, validates `self.get_serializer(instance, data=request.data, partial=True)`, then inside `api_lock_conflict(self.lock_conflict_detail)` calls `self.perform_patch(instance, serializer.validated_data)` and returns 200 with `self.get_serializer(result).data`), subclass hook `perform_patch(self, instance, data: dict) -> Model`, class attribute `lock_conflict_detail: str`
+- Consumes: Block 2: `tenancy.viewsets.PatchUpdateMixin` with `partial_update(self, request, *args, **kwargs) -> Response` (calls `self.get_object()`, validates `self.get_serializer(instance, data=request.data, partial=True)`, then inside `api_lock_conflict(self.lock_conflict_detail)` calls `self.perform_patch(instance, serializer.validated_data)` and returns 200 with `self.get_read_serializer(result).data`), subclass hook `perform_patch(self, instance, data: dict) -> Model`, class attribute `lock_conflict_detail: str`, class attribute `read_serializer_class: type[Serializer] | None = None`, method `get_read_serializer(self, instance) -> Serializer` (returns `read_serializer_class(instance, context=self.get_serializer_context())`, or `self.get_serializer(instance)` when `read_serializer_class` is `None`)
 - Consumes: Block 2: `audit.services.record_event(organization, actor, action: str, obj, from_state: str | None, to_state: str | None, data: dict, *, object_id: int | None = None) -> AuditLog`
 - Consumes: Block 2: `tests.concurrency.run_scenario(name: str, tmp_path: Path, **params) -> dict`
 - Consumes: Block 3: `tenancy.viewsets.TenantViewSetMixin.get_object(self) -> Model` (any `Http404` becomes `NotFound()`, body `{"detail": "Not found."}`)
@@ -622,7 +635,7 @@ This block adds three shared pieces used by every later tenant serializer:
 - `catalog.validation`;
 - `CurrencyField`.
 
-It also adds `catalog/0002_price` and the sweep tests that cover all six viewsets of this component.
+It also adds `catalog/0002_price` and the price rows of the tenant-access sweep. Blocks 1–6 test the same rows for the viewsets they deliver.
 
 **Model.** `Price` has:
 
@@ -685,13 +698,12 @@ Acceptance criteria (`tests/catalog/test_prices.py`, `tests/catalog/test_prices_
 - **Lock conflicts.** With `lock_row` raising `OperationalError("database is locked")`, create gets 409 with the organization body and PATCH gets 409 with the price body. The count, `active` and the AuditLog count are unchanged.
 - **Concurrency.** `run_scenario("catalog.price_deactivate_twice", tmp_path)` gives two 200s, no 500, and exactly one `price.deactivated` row.
 - **Model protection.** `product.delete()` on a product with a price raises `ProtectedError`. The product and the price remain.
-- **Tenant-access sweep** (`tests/test_tenant_access.py`):
-  - `/api/orgs/acme/`, `/memberships/`, `/customers/`, `/products/`, `/prices/` and `/audit-log/` each resolve through `django.urls.resolve` with `kwargs["org_slug"] == "acme"`.
-  - A non-member of `acme` gets 404 `{"detail": "Not found."}` on all six. A member of `acme` gets the same for slug `no-such-org`.
-  - A viewer gets 200 on GET of the organization, memberships, customers, products and prices.
-  - A viewer gets 403 on a POST to customers, products, prices or memberships, and on a PATCH to the organization, and nothing changes.
-  - The lists of memberships, customers, products, prices and audit log, each called by a caller with enough role, all have the keys `count`, `next`, `previous` and `results`.
-  - `make_user()`, `make_org()`, `make_membership()`, `make_customer()`, `make_product()` and `make_price()`, called with no arguments, each return a saved instance. `make_price()` is one-off, USD, 1000.
+- **Tenant-access sweep, price rows** (`tests/test_tenant_access.py`):
+  - `/api/orgs/acme/prices/` resolves through `django.urls.resolve` with `kwargs["org_slug"] == "acme"`.
+  - A non-member of `acme` gets 404 `{"detail": "Not found."}` on `/api/orgs/acme/prices/` and on `/api/orgs/acme/prices/<id>/` of an `acme` price. A member of `acme` gets the same for `/api/orgs/no-such-org/prices/`.
+  - A viewer gets 200 on `GET /prices/`, and 403 on a valid POST to prices, with no price created.
+  - The prices list, called by a viewer, has the keys `count`, `next`, `previous` and `results`.
+  - `make_price()`, called with no arguments, returns a saved instance that is one-off, USD, 1000.
 
 Exercise: `uv run pytest -q tests/catalog tests/test_tenant_access.py`. Then, with an admin token, POST a price with `"currency": "usd"`, try `PATCH {"unit_amount": 2500}` (400), and then `PATCH {"active": false}` (200).
 
