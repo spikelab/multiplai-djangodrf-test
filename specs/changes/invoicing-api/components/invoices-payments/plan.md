@@ -30,7 +30,7 @@
 - `Invoice`: organization, customer, number, currency, status, discount_percent (`Decimal` 0–100), issued_at, due_at, and nullable `period_start` and `period_end` datetimes. This component creates the two period fields, leaves them null on every invoice it creates, and shows them read-only on every invoice read; `subscriptions-billing` fills them.
 - `LineItem`: invoice, description, quantity ≥ 1, unit_amount in minor units, optional price, tax_rate (`Decimal` 0–100).
 - `InvoiceSequence`: one row per organization.
-- The subscription link and the period fields are added by `subscriptions-billing`.
+- Only the `subscription` link is added by `subscriptions-billing`.
 
 **Money rules**
 
