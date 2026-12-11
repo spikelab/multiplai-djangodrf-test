@@ -48,9 +48,9 @@
 - On failure, it sets `last_error` and schedules `next_attempt_at` with exponential backoff.
 - After 5 failed attempts, the delivery is `failed`.
 - S6: calling it on a delivery that is already `succeeded` or `failed` raises an error and leaves the delivery unchanged.
-- **Open point for specs:** the inputs list five delays (1, 2, 4, 8, 16 minutes) but also say the delivery is failed after the fifth failure, so the 16-minute step is never reached.
-  - Default: failure n = 1–4 sets next_attempt_at = now + 2^(n−1) minutes; failure 5 sets `failed` and clears next_attempt_at.
-  - Confirm this before writing specs.
+- **Confirmed product decision:** failure n = 1–5 sets next_attempt_at = now + 2^(n−1) minutes (1, 2, 4, 8, 16 minutes). Failures 1–4 leave the delivery `pending`; failure 5 sets `failed` and keeps next_attempt_at at now + 16 minutes rather than clearing it.
+  - This replaces the earlier default of clearing next_attempt_at on failure 5, and was confirmed before specs were written.
+  - On a `failed` delivery, next_attempt_at only records when the next attempt would have been due. It schedules nothing: `record_attempt` refuses the delivery (S6) until redeliver resets it.
 
 **Redeliver**
 
@@ -85,7 +85,7 @@
 2. For each of the 13 event types, a test triggers the event and finds exactly one pending delivery per active subscribed endpoint, with the payload form above. An inactive or unsubscribed endpoint gets none.
 3. A test shows that a failure after `record_event` rolls back both the audit row and its deliveries.
 4. The create response contains the signing secret. GET, list and PATCH responses do not.
-5. A backoff test records five failures and asserts each `next_attempt_at` and the final `failed` status, using the confirmed schedule.
+5. A backoff test records five failures and asserts each `next_attempt_at` and the final `failed` status, using the confirmed schedule: T+1, T+2, T+4 and T+8 minutes while `pending`, then `failed` with next_attempt_at kept at T+16 minutes.
 6. `test_S6_…` calls `record_attempt` on a succeeded delivery and on a failed one. Each call raises, and status, attempts, next_attempt_at and last_error are unchanged.
 7. Redelivering a failed delivery leaves it `pending` with attempts 0. Editing or deactivating an endpoint leaves its existing deliveries listed.
 8. Member and viewer get 403 on both webhook viewsets, and a non-member gets 404.
