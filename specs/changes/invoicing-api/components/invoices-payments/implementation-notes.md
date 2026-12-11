@@ -115,3 +115,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The interface says `RunPython(forward, reverse)`, but the functions are named `seed_sequences` / `remove_sequences`, like the existing tenancy data migration (`fill_slugs` / `clear_slugs`). No test or module depends on the names.
+
+## Block 1 — Fix finding afd6e7dde8 (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  I did not test a permission being revoked between the first check and the fresh read. Django's `ModelBackend` caches permissions on `request.user` for the rest of the request, so such a test would pin down caching behaviour rather than this fix.
