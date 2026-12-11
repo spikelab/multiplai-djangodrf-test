@@ -33,3 +33,12 @@ def make_membership(user=None, organization=None, role="member"):
         organization=organization or make_org(),
         role=role,
     )
+
+
+def make_customer(organization=None, **kw):
+    n = next(_counter)
+    kw.setdefault("name", f"Customer {n}")
+    kw.setdefault("email", f"customer{n}@example.com")
+    return require("customers.models").Customer.objects.create(
+        organization=organization or make_org(), **kw
+    )

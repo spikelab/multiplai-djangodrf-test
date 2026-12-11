@@ -50,3 +50,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The shared race helper turned an empty 204 into a 500, because `response.json()` raises TypeError when the response has no Content-Type and `_body` caught only ValueError. I fixed this by adding lines only. Separately, `PatchUpdateMixin`'s generic `partial_update` cannot return `id` and `username` when the update serializer has only `role`, so `MembershipViewSet` overrides `partial_update`.
+
+## Block 5 — Members create, edit and list customers (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec scenario "Clash caught only by the database" says to patch "the serializer's email clash check", but the block says it lives in `customers.services.email_taken`. I patched `customers.services.email_taken`, so the service must call it as a module-level name. The null-name test expects DRF's default message "This field may not be null.", which the spec does not state. The hook tests assume the services call `before_transaction` exactly once per request, with the points `customers.create_customer` and `customers.update_customer`.
