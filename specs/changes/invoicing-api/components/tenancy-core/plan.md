@@ -58,7 +58,7 @@
   - An admin can add, remove and change the role of members and viewers only. An owner can also do this for admins and owners.
   - Anyone can delete their own membership, and an owner can demote themselves.
   - Any change that would leave the organization with zero owners gets 400 with `{"detail": "The organization must keep at least one owner."}`. The owner count is checked in the same transaction as the change.
-  - When two owner-reducing changes run at once, the request that loses the race is checked against the committed state. If its caller is still a member, as when two owners demote themselves, it gets 400 with `{"detail": "The organization must keep at least one owner."}`. If the first change removed the caller's own membership, as when two owners remove each other, it gets 404 with `{"detail": "Not found."}`. Neither gets a database-locked error, and the organization still has at least one owner afterwards.
+  - When two owner-reducing changes run at once, the request that loses the race is checked against the committed state. If its caller is still an owner, as when two owners demote themselves, it gets 400 with `{"detail": "The organization must keep at least one owner."}`. If the first change removed the caller's own membership, as when two owners remove each other, it gets 404 with `{"detail": "Not found."}`. If the first change made the caller an admin, as when two owners demote each other, it gets 403 with `{"detail": "You do not have permission to perform this action."}`, because an admin may not change an owner's membership. Neither gets a database-locked error, and the organization still has at least one owner afterwards.
   - An admin cannot raise their own role.
 - R21: the default User model is unchanged. Accounts are created only through Django admin or `createsuperuser`, and there is no signup endpoint.
 
@@ -124,7 +124,7 @@
    - viewer and member are refused the audit log.
 5. Tests show that:
    - removing or demoting the last owner returns 400 and the owner remains;
-   - when two owners demote themselves at the same moment, the losing request gets 400 with `{"detail": "The organization must keep at least one owner."}`; when two owners remove each other at the same moment, the losing request gets 404 with `{"detail": "Not found."}`; in both cases neither request gets 500 and at least one owner remains;
+   - when two owners demote themselves at the same moment, the losing request gets 400 with `{"detail": "The organization must keep at least one owner."}`; when two owners remove each other at the same moment, the losing request gets 404 with `{"detail": "Not found."}`; when two owners demote each other at the same moment, the losing request gets 403 with `{"detail": "You do not have permission to perform this action."}`; in both cases neither request gets 500 and at least one owner remains;
    - an admin raising their own role, or changing an admin's membership, is refused and the list is unchanged.
 6. Tests show that:
    - a duplicate customer email in different letter case returns 400;

@@ -74,7 +74,7 @@ The `subscriptions` app SHALL provide a `Subscription` model with these fields: 
 - **AND** `GET` on the change page of that subscription returns 200
 
 ### Requirement: Invoices link to a subscription period
-`Invoice` SHALL gain a nullable `subscription` foreign key and nullable `period_start` and `period_end` datetimes. A unique constraint SHALL cover (`subscription`, `period_start`). These fields SHALL arrive in a new `invoicing` migration that depends on the first `subscriptions` migration.
+`Invoice` SHALL gain a nullable `subscription` foreign key. A unique constraint SHALL cover (`subscription`, `period_start`). The field and the constraint SHALL arrive in a new `invoicing` migration that depends on the first `subscriptions` migration. The nullable `period_start` and `period_end` datetimes already exist on `Invoice`: `invoices-payments` creates them, and this component only fills them.
 
 The `subscription` foreign key SHALL use `on_delete=PROTECT`. A subscription that has invoices therefore cannot be deleted, including from Django admin, and its invoices, their numbers and their money records stay as they are.
 

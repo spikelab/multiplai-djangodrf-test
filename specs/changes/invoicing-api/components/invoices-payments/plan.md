@@ -27,7 +27,7 @@
 
 **Models**
 
-- `Invoice`: organization, customer, number, currency, status, discount_percent (`Decimal` 0–100), issued_at, due_at.
+- `Invoice`: organization, customer, number, currency, status, discount_percent (`Decimal` 0–100), issued_at, due_at, and nullable `period_start` and `period_end` datetimes. This component creates the two period fields, leaves them null on every invoice it creates, and shows them read-only on every invoice read; `subscriptions-billing` fills them.
 - `LineItem`: invoice, description, quantity ≥ 1, unit_amount in minor units, optional price, tax_rate (`Decimal` 0–100).
 - `InvoiceSequence`: one row per organization.
 - The subscription link and the period fields are added by `subscriptions-billing`.
@@ -60,7 +60,7 @@
 **Finalize and numbering**
 
 - In one transaction, finalize:
-  1. locks the invoice and the organization's `InvoiceSequence` row with `select_for_update`, creating the sequence row if it is missing;
+  1. takes SQLite's write lock with an update that leaves the stored values unchanged, then re-reads the invoice and the organization's `InvoiceSequence` row, creating the sequence row if it is missing (spec: the re-reads also use row locks, kept for databases that have them);
   2. assigns the next number, `INV-000001` and on;
   3. sets `issued_at` = now and `due_at` = issued_at + `payment_terms_days` (Q4, R16).
 - Numbers are unique per organization and never reused.
@@ -100,7 +100,7 @@
 
 **Locking**
 
-- Every balance or state change runs in `transaction.atomic` with `select_for_update` on the invoice row.
+- Every balance or state change runs in one database transaction whose first statement takes SQLite's write lock with an update that leaves the stored values unchanged; it then re-reads the invoice and checks against that fresh read (the re-reads also use row locks, kept for databases that have them).
 
 **Audit**
 

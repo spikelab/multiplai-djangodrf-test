@@ -18,7 +18,7 @@
 
 - The app `subscriptions` is added (R1).
 - `Subscription`: organization, customer, price, status (`active` or `canceled`), current_period_start, current_period_end, cancel_at_period_end, billing_anchor_day.
-- `Invoice` gains an optional `subscription`, `period_start` and `period_end`, with a unique constraint on (subscription, period_start). These arrive in a new `invoicing` migration that depends on the first `subscriptions` migration.
+- `Invoice` gains an optional `subscription`, with a unique constraint on (subscription, period_start). These arrive in a new `invoicing` migration that depends on the first `subscriptions` migration. The nullable `period_start` and `period_end` fields already exist on `Invoice` (created by `invoices-payments`); this component only fills them.
 
 **Periods**
 
@@ -63,7 +63,7 @@
   - If `cancel_at_period_end` is set, it sets `canceled`, records `subscription.canceled` and bills nothing.
   - Otherwise it creates and finalizes the invoice for the next period at the subscription's current price, with `issued_at` = that period's start, then advances the period and records `subscription.renewed`.
   - It repeats this until the subscription is current, giving one invoice per missed period.
-- Each subscription period is one `transaction.atomic`, with `select_for_update` on the subscription.
+- Each subscription period is one database transaction. Its first statement takes SQLite's write lock with an update to the subscription's row that leaves its values unchanged; only then does it re-read the subscription and check it against that fresh read (spec: "One transaction per subscription period").
 - If an insert hits the (subscription, period_start) constraint:
   - that period's transaction rolls back and the period is counted as skipped;
   - the subscription is re-read, and the run goes on.

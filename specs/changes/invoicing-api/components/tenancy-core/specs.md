@@ -99,7 +99,7 @@ HTTP Basic credentials SHALL NOT authenticate any API request (R6 changes, defau
 ### Requirement: SQLite stays the database
 `DATABASES` in `config/settings.py` SHALL stay a single SQLite database whose path comes from `DJANGO_DB_PATH` or defaults to `db.sqlite3` in the repository root (R9 unchanged). The baseline is the setting on `main` at the bootstrap merge; a test written by this component asserts it.
 
-SQLite has no row locks, so `select_for_update` takes no lock on it and SHALL NOT be relied on to keep concurrent requests apart. With `DATABASES` unchanged, SQLite starts each transaction without taking the write lock, and a transaction that reads first and writes later can be refused at once with `database is locked` instead of waiting. The following rule therefore applies to every change, in this and later components, that is guarded by a check on stored state, such as a limit, a uniqueness rule, a status or a role. Every write through a tenant endpoint of this and later components is checked against the caller's role, which is stored in `Membership`, so every such write is a guarded change, whether or not it also checks other stored state:
+SQLite has no row locks, so Django's row-lock query option takes no lock on it and SHALL NOT be relied on to keep concurrent requests apart. With `DATABASES` unchanged, SQLite starts each transaction without taking the write lock, and a transaction that reads first and writes later can be refused at once with `database is locked` instead of waiting. The following rule therefore applies to every change, in this and later components, that is guarded by a check on stored state, such as a limit, a uniqueness rule, a status or a role. Every write through a tenant endpoint of this and later components is checked against the caller's role, which is stored in `Membership`, so every such write is a guarded change, whether or not it also checks other stored state:
 - The change SHALL run in one transaction.
 - Before reading the state it checks, that transaction SHALL take SQLite's database write lock with an update that leaves the stored values unchanged, such as an update of the organization's or the target's row to its own values.
 - Only then SHALL it re-read the rows it checks, and make every check against that fresh read, never against a value or instance read earlier in the request.
@@ -694,7 +694,7 @@ The rule SHALL hold under concurrent creates and edits. Customer create and PATC
 - **AND** the customer count and the existing customer's fields match what the test read before the requests
 
 ### Requirement: Archive a customer
-`POST /api/orgs/<slug>/customers/<id>/archive/` SHALL set `archived_at` to the current time for member and above. `archived_at` SHALL be read-only on create and PATCH. Archiving an already archived customer SHALL get 400 with body `{"detail": "Customer is already archived."}`. The archive request itself SHALL change only `archived_at`; it changes no existing invoice or subscription of the customer. Refusing new invoices and subscriptions for archived customers, including draft edits and finalize of drafts whose customer has since been archived, and what `run_billing` does with subscriptions of archived customers, are specified by `invoices-payments` and `subscriptions-billing`.
+`POST /api/orgs/<slug>/customers/<id>/archive/` SHALL set `archived_at` to the current time for member and above. `archived_at` SHALL be read-only on create and PATCH. Archiving an already archived customer SHALL get 400 with body `{"detail": "Customer is already archived."}`. The archive request itself SHALL change only `archived_at`; it changes no existing invoice or subscription of the customer. Refusing new invoices and subscriptions for archived customers, including draft edits and finalize of drafts whose customer has since been archived, and what later billing does with subscriptions of archived customers, are specified by the components that add invoices and subscriptions.
 
 Archive is a guarded change under the shared rule in "SQLite stays the database". Its transaction SHALL first take SQLite's write lock with an update to the customer's row that leaves its values unchanged, then re-read the caller's membership and the customer, and make the checks in the shared order, ending with the `archived_at` check, against that fresh read. Of two concurrent archives of the same customer, the loser gets 400 with body `{"detail": "Customer is already archived."}`, changes nothing and writes no audit row. If the write lock still cannot be taken when SQLite's busy timeout expires, the archive SHALL be rolled back and SHALL get 409 with body `{"detail": "The customer is being changed by another request. Try again."}`, leaving `archived_at` unchanged and writing no audit row.
 
@@ -896,11 +896,11 @@ A helper `record_event(organization, actor, action, obj, from_state, to_state, d
 A delete is the one exception to taking `object_id` and `data` after the change, because the row no longer exists and Django clears a deleted instance's primary key. For a delete event, such as `membership.deleted`, the row's `object_id` SHALL be the deleted object's id and its `data` SHALL be the object's read serializer output as it was just before the delete. Both are captured inside the same transaction, after the write lock is taken and before the row is deleted, and the audit row is written in that transaction. A test of a delete event SHALL compare the row's `data` with the object's read output captured just before the delete.
 
 #### Scenario: One row written
-- **WHEN** a test calls `record_event` for a membership inside `transaction.atomic()`
+- **WHEN** a test calls `record_event` for a membership in one database transaction
 - **THEN** exactly one AuditLog row exists with object_type `membership`, object_id the membership's id, and the given action, states and data
 
 #### Scenario: Caller rollback removes the row
-- **WHEN** a test calls `record_event` inside `transaction.atomic()` and then raises an exception in the same block
+- **WHEN** a test calls `record_event` in one database transaction and then raises an exception inside that transaction
 - **THEN** no AuditLog row exists afterwards
 
 #### Scenario: Row keeps its snapshot
