@@ -1,0 +1,136 @@
+{
+  "generated_at": "2026-12-11T12:54:51.189453+00:00",
+  "kind": "review",
+  "block": {
+    "number": 7,
+    "name": "Admins manage products"
+  },
+  "round": 1,
+  "head_sha": "e9d530e0c44fbd8a9540ad3e95fade93e8e7fbb2",
+  "reviewed_sha": "e9d530e0c44fbd8a9540ad3e95fade93e8e7fbb2",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "All guarded writes live in catalog/services.py and follow hook \u2192 atomic \u2192 lock_row \u2192 recheck_caller \u2192 re-read \u2192 save \u2192 audit. Views only wrap service calls in api_lock_conflict. Role checks use Role.ADMIN through recheck_caller, with no string comparisons. catalog imports only tenancy.* and audit.services, which the new layering test enforces. Names match the spec interfaces (create_product, update_product, ProductSerializer, ProductViewSet, make_product). There is no dead code.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Exact status codes and JSON bodies, including byte-identical 404 content. DB state and AuditLog counts are asserted after every refusal. lock_row is patched to raise OperationalError('database is locked'), and both the 409 bodies and the unchanged state are asserted. The hook-seam rechecks use real DB updates and deletes. The concurrency test is real (Barrier, file DB) and asserts exactly one product.deactivated row and zero activated rows. Lock order is checked through captured SQL. One small gap: the order of the membership SELECT relative to the product re-read is not asserted.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 7 build item and acceptance criterion maps to code and a test. INSTALLED_APPS has the final order (config/settings.py, tests/test_settings.py). Products route is registered. Admin/owner create and PATCH, with every member reading. DELETE/PUT give 405 or 403. Tenant scoping, unknown id 404, and a foreign product 404 on GET and PATCH. product.deactivated/activated rows are written; create and rename write none. The hook demotes give 403. The lock_row failure gives the two distinct 409 bodies. The concurrency scenario passes. The test_layering.py assertions match the four spec bullets.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "ProductViewSet is registered on the single tenant_router with basename 'products'. 'catalog' sits between 'customers' and 'audit'. The migration depends on tenancy 0004 and matches the model. Lock-conflict messages match the locked row (organization for create, product for PATCH). api_lock_conflict converts only 'database is locked' errors (tenancy/locking.py:33-36). The concurrency scenario asserts the DB path follows tmp_path.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "lock_row is the first statement in each atomic block, before any re-read (asserted via block_statements). recheck_caller re-reads the membership under select_for_update. The `active` change is decided against the fresh read, so identical concurrent deactivations write exactly one audit row and both return 200. The audit write shares the transaction with the save. The PROTECT FK on organization is verified with ProtectedError in tests.",
+      "confidence": 0.9
+    }
+  ],
+  "weighted_average": 4.8275,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "test_create_locks_the_organization_and_patch_locks_the_product_before_re_reads asserts that the membership SELECT and the catalog_product SELECT both appear after the lock UPDATE. It does not assert their relative order, so swapping recheck_caller and _reread in update_product would not be caught. The required lock-before-re-read order is covered.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "for block in (create_block, patch_block): assert any(sql.startswith(\"SELECT\") and '\"tenancy_membership\"' in sql for sql in block[1:]) ... assert any(sql.startswith(\"SELECT\") and '\"catalog_product\"' in sql for sql in patch_block[1:])",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_products.py",
+      "line": 480,
+      "reviewers": [],
+      "finding_id": "B07-R1-F1",
+      "defect_class": "partial ordering assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "tests/test_layering.py treats the later app names (invoicing, payments, subscriptions, webhooks) as forbidden imports for audit. Under ALLOWED['audit'] = {'tenancy','customers','catalog'}, a later block that adds an audit \u2192 webhooks import (as the test_writer's SURPRISES note anticipates) will fail this test until ALLOWED is updated. This matches the current spec bullet 'audit imports only tenancy, customers and catalog', so it is a forward-compatibility note, not a defect.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "FIRST_PARTY = (*PACKAGES, \"invoicing\", \"payments\", \"subscriptions\", \"webhooks\") ... \"audit\": {\"tenancy\", \"customers\", \"catalog\"}; implementation-notes.md: \"webhooks-store's planned `audit` \u2192 `webhooks` import will need this test updated.\"\nREJECTED: This is not a defect. The block spec says 'audit imports only tenancy, customers and catalog', and `ALLOWED['audit'] = {'tenancy', 'customers', 'catalog'}` implements that exactly. Listing the later app names in FIRST_PARTY is what makes that rule enforceable. The later audit \u2192 webhooks edge belongs to a later block, which is expected to update the layering rule along with its own spec, and the test_writer already recorded this in implementation-notes.md. The reviewer itself calls it a forward-compatibility note.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_layering.py",
+      "line": 13,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "forward-compat coupling in architecture test",
+      "other_locations": [
+        "tests/test_layering.py:20"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is not a defect. The block spec says 'audit imports only tenancy, customers and catalog', and `ALLOWED['audit'] = {'tenancy', 'customers', 'catalog'}` implements that exactly. Listing the later app names in FIRST_PARTY is what makes that rule enforceable. The later audit \u2192 webhooks edge belongs to a later block, which is expected to update the layering rule along with its own spec, and the test_writer already recorded this in implementation-notes.md. The reviewer itself calls it a forward-compatibility note."
+    },
+    {
+      "claim": "The INSTALLED_APPS ordering is asserted twice: tests/test_products.py::test_catalog_app_sits_between_customers_and_audit checks adjacency, and tests/test_settings.py::test_installed_apps_are_complete_for_the_tenant_foundation checks the full list. This is harmless overlap, but a future app insertion needs edits in two places.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "test_products.py: assert apps.index(\"customers\") + 1 == apps.index(\"catalog\"); assert apps.index(\"catalog\") + 1 == apps.index(\"audit\") \u2014 test_settings.py: assert list(settings.INSTALLED_APPS) == [..., \"customers\", \"catalog\", \"audit\"]\nREJECTED: The overlap is harmless and the maintenance cost the reviewer predicts does not exist. The later apps (`invoicing`, `payments`, `subscriptions`, `webhooks`) are appended after `audit`, so `apps.index('catalog') + 1 == apps.index('audit')` and the customers/catalog adjacency stay true. Only the exact-list test in test_settings.py, which the spec requires, would need edits. The remaining complaint is a style preference the project's standards do not ask for.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_products.py",
+      "line": 66,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "duplicated assertion",
+      "other_locations": [
+        "tests/test_settings.py:92"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The overlap is harmless and the maintenance cost the reviewer predicts does not exist. The later apps (`invoicing`, `payments`, `subscriptions`, `webhooks`) are appended after `audit`, so `apps.index('catalog') + 1 == apps.index('audit')` and the customers/catalog adjacency stay true. Only the exact-list test in test_settings.py, which the spec requires, would need edits. The remaining complaint is a style preference the project's standards do not ask for."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "test_create_locks_the_organization_and_patch_locks_the_product_before_re_reads asserts that the membership SELECT and the catalog_product SELECT both appear after the lock UPDATE. It does not assert their relative order, so swapping recheck_caller and _reread in update_product would not be caught. The required lock-before-re-read order is covered.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "for block in (create_block, patch_block): assert any(sql.startswith(\"SELECT\") and '\"tenancy_membership\"' in sql for sql in block[1:]) ... assert any(sql.startswith(\"SELECT\") and '\"catalog_product\"' in sql for sql in patch_block[1:])",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_products.py",
+      "line": 480,
+      "reviewers": [],
+      "finding_id": "B07-R1-F1",
+      "defect_class": "partial ordering assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
