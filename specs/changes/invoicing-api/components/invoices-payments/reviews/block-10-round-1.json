@@ -1,0 +1,102 @@
+{
+  "generated_at": "2026-12-11T17:13:06.398674+00:00",
+  "kind": "review",
+  "block": {
+    "number": 10,
+    "name": "InvoiceSequence seeding data migration"
+  },
+  "round": 1,
+  "head_sha": "2bc2caf9a036763661b11136840f0ee81407122a",
+  "reviewed_sha": "2bc2caf9a036763661b11136840f0ee81407122a",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The migration is small and well named (`highest_numbers`, `seed_sequences`, `remove_sequences`), and `NUMBER_PREFIX_LENGTH = len(\"INV-\")` replaces a magic 4. It imports no app code, which Django data migrations require. The max computation repeats invoicing/services.py:305-310, but migrations must not import live modules, so the repetition is defensible. Naming follows the existing tenancy data migration. Ruff excludes migrations (pyproject.toml:31 `extend-exclude = [\"**/migrations/*.py\"]`).",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Both directions are tested with fresh reads through historical models. Exact-one-row checks use list equality (`== [7]`, `== [0]`), and gamma's full row tuple is compared. Fixture choices are deliberate: out-of-order numbers, a null draft, and gamma's stored value differing from its derived one. Nothing is mocked. The test follows tests/test_migrations.py's MigrationExecutor pattern with `finally` restoration, as the spec directs. The `_migrate` helper is copied from tests/test_migrations.py:60-64 rather than shared, which is minor.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Forward creates one row per unsequenced organization with `last_number = max(int(number[4:]))`, or 0 (lines 9-13, 22-29). Existing rows are untouched (line 23-25). Reverse runs `InvoiceSequence.objects...all().delete()` (line 34). Dependencies are exactly `(\"invoicing\", \"0001_initial\")`. The test covers acme 7, beta 0, gamma unchanged, the backward deletion and invoice numbers preserved, as the scenario lists. The function names differ from the interface's `forward`/`reverse` placeholders, which is disclosed in implementation-notes.md. Nothing references them, so the behavior is unaffected.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "invoicing now has exactly 0001_initial and 0002_seed_invoice_sequences. payments/0001_initial depends on ('invoicing', '0001_initial'), and no other migration depends on invoicing 0002, so the graph has no conflict. RunPython changes no schema, so `makemigrations --check` stays clean. The GREEN evidence shows the full suite passing (795 passed), which includes tests/test_migrations.py.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The seed migration is the database-level guarantee that numbers are never reused. Seeding from the per-organization max of used numbers means the next `bump_sequence` (invoicing/services.py:293-297) issues max+1 and cannot collide with the `invoice_number_unique_per_org` constraint. The migration runs offline inside Django's migration transaction, so it needs no runtime locking. `last_number` values are non-negative integers.",
+      "confidence": 0.7
+    }
+  ],
+  "weighted_average": 4.7299999999999995,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The test file copies the `_migrate` helper verbatim from tests/test_migrations.py instead of sharing it, which is possible duplicated code. This is minor because the spec explicitly says to use MigrationExecutor 'as tests/test_migrations.py does'.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "tests/test_invoice_sequence_migration.py:9-13 `def _migrate(target): executor = MigrationExecutor(connection); executor.migrate([target]); executor.loader.build_graph(); return executor.loader.project_state(target).apps` is identical to tests/test_migrations.py:60-64.\nREJECTED: The spec tells this test to use MigrationExecutor 'as tests/test_migrations.py does', so mirroring that file's four-line `_migrate` helper is the intended approach. Sharing it would mean editing `tests/test_migrations.py` or adding a conftest fixture, both outside this block's deliverables. The project's standards do not require deduplicating small test helpers, so this is a style preference rather than a defect.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_sequence_migration.py",
+      "line": 9,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "duplicated test helper",
+      "other_locations": [
+        "tests/test_migrations.py:60"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec tells this test to use MigrationExecutor 'as tests/test_migrations.py does', so mirroring that file's four-line `_migrate` helper is the intended approach. Sharing it would mean editing `tests/test_migrations.py` or adding a conftest fixture, both outside this block's deliverables. The project's standards do not require deduplicating small test helpers, so this is a style preference rather than a defect."
+    },
+    {
+      "claim": "The rule 'seed last_number from the per-organization max of used invoice numbers' now exists twice, in the migration and in `invoicing.services._ensure_sequence`. A future change to the number format (prefix or width) has to update both places. Repeating it in the migration is standard Django practice, so this is only a note.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "invoicing/migrations/0002_seed_invoice_sequences.py:11 `value = int(number[NUMBER_PREFIX_LENGTH:])` against invoicing/services.py:310 `last_number=max((int(number[4:]) for number in used), default=0)`.\nREJECTED: Data migrations must be frozen snapshots that do not import live application code. They use only `apps.get_model`, which the spec requires explicitly here. If the migration imported `invoicing.services`, it would break when that code changes later. Repeating the `int(number[4:])` logic is therefore deliberate and correct, and the invoice number format `INV-{n:06d}` is fixed by the build context. The reviewer itself calls this standard practice. No change would improve the block.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/migrations/0002_seed_invoice_sequences.py",
+      "line": 11,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible duplicated code (defensible in migration)",
+      "other_locations": [
+        "invoicing/services.py:310"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Data migrations must be frozen snapshots that do not import live application code. They use only `apps.get_model`, which the spec requires explicitly here. If the migration imported `invoicing.services`, it would break when that code changes later. Repeating the `int(number[4:])` logic is therefore deliberate and correct, and the invoice number format `INV-{n:06d}` is fixed by the build context. The reviewer itself calls this standard practice. No change would improve the block."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
