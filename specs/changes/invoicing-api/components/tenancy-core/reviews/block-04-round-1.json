@@ -1,0 +1,151 @@
+{
+  "generated_at": "2026-12-11T12:39:07.656742+00:00",
+  "kind": "review",
+  "block": {
+    "number": 4,
+    "name": "Membership role changes and removals keep at least one owner"
+  },
+  "round": 1,
+  "head_sha": "92132b1d85a795447ef8e24883dd9b716e5730af",
+  "reviewed_sha": "92132b1d85a795447ef8e24883dd9b716e5730af",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Every guarded write is in tenancy/services.py and runs hook \u2192 atomic \u2192 lock_row \u2192 recheck_caller \u2192 fresh read \u2192 validate \u2192 save \u2192 audit. Views only parse, wrap in api_lock_conflict and serialize. The scope rule lives only in may_manage_membership, and audit rows come only from the shared recorders. tenancy imports only audit.services. Small blemishes: PatchUpdateMixin is in the MRO but fully shadowed (the spec requires it), and `_refuse_removing_last_owner` has a precondition stated only in its docstring.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Exact bodies and DB/AuditLog state are asserted on every refusal. The hook-seam tests use real DB mutations, and the lock_row fault uses a real OperationalError. The concurrency tests use the barrier harness with no sleeps and assert winner, loser, owner count and audit-row counts. Lock order is checked with CaptureQueriesContext and block_statements. The recorder unit tests cover the pre-delete snapshot. Gaps (all beyond the spec): no SQL lock-order test for DELETE and no hook test where the caller is removed before a DELETE.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every listed acceptance criterion has a matching test and implementation. Admin scope gives 403 in all five cases plus three extras. Members and viewers cannot change roles, and anyone may leave. The last-owner 400 applies to both PATCH and DELETE, while the no-op owner\u2192owner PATCH gets 200. The no-owner organization flow works. username is ignored, PUT gets 405 for both owner and viewer, an invalid role gets 400, and unknown or foreign ids get 404. Audit rows have the right from/to states and the pre-delete data, and no-op PATCHes write nothing. Lock order, hooks, the 409 and all four races are covered. `min_roles` matches the spec exactly.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The recorders' signatures match the interfaces Block 10 consumes (`audit_membership_updated(m, actor, *, old_role)` and `audit_membership_deleted(m, actor)`, which deletes inside). The 409 detail matches the organization row that is actually locked. The 404 body from `_fresh_target` matches the one from `TenantViewSetMixin.get_object`. The `_body` fix keeps the shared race harness's output unchanged for non-empty bodies.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Both services take `lock_row(Organization)` inside atomic() before re-reading the caller, the target or the owner count. The audit row is written in the same transaction as the save or delete. Race outcomes are deterministic: a self-demotion race gives 400 (the count is seen as 1 after the lock), a mutual removal gives 404 (the caller's recheck finds the membership gone), a mutual demotion gives 403 (the caller is now admin and the target is owner), and an identical change hits the no-op path with one row. None of them produces a 500.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 5.0,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 5.0"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "MembershipViewSet adds PatchUpdateMixin but overrides `partial_update` entirely. The mixin's documented contract (\"The viewset's `perform_update` calls its service and sets `serializer.instance`\") is never used here, so the mixin is effectively a marker in this class.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "tenancy/views.py:37 `PatchUpdateMixin,` and tenancy/views.py:69-77 `def partial_update(self, request, *args, **kwargs): membership = self.get_object() ...`. tenancy/viewsets.py:94-95 documents the perform_update contract.\nREJECTED: The spec requires MembershipViewSet to add PatchUpdateMixin. The implementer's Block 4 note records why partial_update is overridden: the generic path cannot return id and username when the update serializer has only role. The mixin still sets which methods the viewset offers, which is why PUT gets 405. This is a deliberate, documented decision, not a defect.",
+      "dimension": "Code Architecture",
+      "file_path": "tenancy/views.py",
+      "line": 69,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "Shadowed mixin / unused contract",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec requires MembershipViewSet to add PatchUpdateMixin. The implementer's Block 4 note records why partial_update is overridden: the generic path cannot return id and username when the update serializer has only role. The mixin still sets which methods the viewset offers, which is why PUT gets 405. This is a deliberate, documented decision, not a defect."
+    },
+    {
+      "claim": "`_refuse_removing_last_owner` is correct for `update_membership` only because the no-op check (`requested == target.role`) returns earlier. Its precondition (\"call only when it stops being one\") is enforced only by the docstring. If someone reorders the code, an owner\u2192owner PATCH on the only owner would get a wrong 400.",
+      "severity": "Minor",
+      "confidence": 0.35,
+      "evidence": "tenancy/services.py:133 docstring `call only when it stops being one`; services.py:154-156 `if requested == target.role: return target` followed by `_refuse_removing_last_owner(target)`.\nREJECTED: The spec fixes the step order: the no-op return (step 7) comes before the last-owner check (step 8), and the block requires changes to follow that order. Behaviour matches the spec, and test_last_owners_patch_without_a_role_change_is_not_a_last_owner_refusal pins the owner\u2192owner case. The concern only arises if someone later reorders the code against the spec, so no current problem exists in the diff.",
+      "dimension": "Code Architecture",
+      "file_path": "tenancy/services.py",
+      "line": 132,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "Precondition enforced only by docstring",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec fixes the step order: the no-op return (step 7) comes before the last-owner check (step 8), and the block requires changes to follow that order. Behaviour matches the spec, and test_last_owners_patch_without_a_role_change_is_not_a_last_owner_refusal pins the owner\u2192owner case. The concern only arises if someone later reorders the code against the spec, so no current problem exists in the diff."
+    },
+    {
+      "claim": "The lock-order SQL capture covers only the membership PATCH. The DELETE path's lock-before-re-read order, and a caller removed or demoted before a DELETE, have no tests. The spec does not require either, and the 409 test only shows that lock_row is called.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "tests/test_memberships_change.py:412-424 `test_write_lock_is_taken_before_the_patch_re_reads` uses `client.patch(...)` only. The hook tests for `tenancy.delete_membership` cover only the target promoted to admin (lines 486-505).\nREJECTED: The reviewer admits the spec does not require these tests. The acceptance criteria ask for lock-order capture on an owner's membership PATCH only, and list exactly the three hook scenarios that were implemented. This restates the spec's scope rather than identifying a deviation from it.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_memberships_change.py",
+      "line": 412,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "Coverage gap beyond spec (delete path)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The reviewer admits the spec does not require these tests. The acceptance criteria ask for lock-order capture on an owner's membership PATCH only, and list exactly the three hook scenarios that were implemented. This restates the spec's scope rather than identifying a deviation from it."
+    },
+    {
+      "claim": "`audit_membership_updated` and `audit_membership_deleted` leave out the `-> AuditLog` return annotation from the spec interface. This is deliberate, matching the documented layering decision already recorded for `audit_membership_created`.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "tenancy/services.py:64 `def audit_membership_updated(membership: Membership, actor, *, old_role: str):` and :77 `def audit_membership_deleted(membership: Membership, actor):`. implementation-notes Block 3 SURPRISES explains that importing AuditLog would break the layering.\nREJECTED: Leaving out the annotation is a deliberate, recorded decision. The Block 3 implementation note explains that importing AuditLog into tenancy would break the documented layering (tenancy may import only audit.services). These recorders follow the same convention.",
+      "dimension": "Spec Compliance",
+      "file_path": "tenancy/services.py",
+      "line": 64,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "Interface annotation omitted (documented)",
+      "other_locations": [
+        "tenancy/services.py:77"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Leaving out the annotation is a deliberate, recorded decision. The Block 3 implementation note explains that importing AuditLog into tenancy would break the documented layering (tenancy may import only audit.services). These recorders follow the same convention."
+    },
+    {
+      "claim": "The removed docstring text of `audit_membership_created` (\"in the caller's transaction\", \"The only writer of this row: the API service and the admin hooks both call it.\") is still stated, in the section comment above all three recorders, so nothing was lost.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": "tenancy/services.py:47-48 `# Membership audit recorders. They are the only writers of membership audit rows: the API services and the admin hooks both call them. Each runs in the caller's transaction.`\nREJECTED: The finding reports no problem. It confirms that the removed docstring content is preserved in the section comment at services.py:47-48, so there is nothing to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "tenancy/services.py",
+      "line": 47,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "Docstring relocation (accounted for)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The finding reports no problem. It confirms that the removed docstring content is preserved in the section comment at services.py:47-48, so there is nothing to fix."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
