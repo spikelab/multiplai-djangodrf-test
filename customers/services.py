@@ -15,6 +15,7 @@ from tenancy.roles import Role
 
 EDITABLE_FIELDS = ("name", "email")
 EMAIL_CLASH = "A customer with this email already exists in this organization."
+ALREADY_ARCHIVED = "Customer is already archived."
 
 
 def email_taken(*, organization_id: int, email: str, exclude_pk: int | None) -> bool:
@@ -35,6 +36,14 @@ def _refuse_email_clash(*, organization_id: int, data: dict, exclude_pk: int | N
         organization_id=organization_id, email=data["email"], exclude_pk=exclude_pk
     ):
         raise _clash()
+
+
+def _reread(queryset, *, pk: int, organization_id: int) -> Customer:
+    """The customer's fresh read under the write lock, or `NotFound` if it no longer exists."""
+    fresh = queryset.select_for_update().filter(pk=pk, organization_id=organization_id).first()
+    if fresh is None:
+        raise NotFound()
+    return fresh
 
 
 def _save(customer: Customer, **save_kwargs) -> None:
@@ -69,13 +78,7 @@ def update_customer(*, customer: Customer, actor, data: dict) -> Customer:
     with transaction.atomic():
         locking.lock_row(Organization, organization_id)
         recheck_caller(organization_id=organization_id, user=actor, min_role=Role.MEMBER)
-        fresh = (
-            Customer.objects.select_for_update()
-            .filter(pk=customer.pk, organization_id=organization_id)
-            .first()
-        )
-        if fresh is None:
-            raise NotFound()
+        fresh = _reread(Customer.objects, pk=customer.pk, organization_id=organization_id)
         _refuse_email_clash(organization_id=organization_id, data=data, exclude_pk=fresh.pk)
         sent = [field for field in EDITABLE_FIELDS if field in data]
         for field in sent:
@@ -87,20 +90,18 @@ def update_customer(*, customer: Customer, actor, data: dict) -> Customer:
 
 def archive_customer(*, customer: Customer, actor) -> Customer:
     """Archive a customer, locking its row and checking against the fresh read."""
+    organization_id = customer.organization_id
     hooks.before_transaction("customers.archive_customer", customer_id=customer.pk)
     with transaction.atomic():
         locking.lock_row(Customer, customer.pk)
-        recheck_caller(organization_id=customer.organization_id, user=actor, min_role=Role.MEMBER)
-        fresh = (
-            Customer.objects.select_for_update()
-            .select_related("organization")
-            .filter(pk=customer.pk, organization_id=customer.organization_id)
-            .first()
+        recheck_caller(organization_id=organization_id, user=actor, min_role=Role.MEMBER)
+        fresh = _reread(
+            Customer.objects.select_related("organization"),
+            pk=customer.pk,
+            organization_id=organization_id,
         )
-        if fresh is None:
-            raise NotFound()
         if fresh.archived_at is not None:
-            raise BadRequest("Customer is already archived.")
+            raise BadRequest(ALREADY_ARCHIVED)
         fresh.archived_at = timezone.now()
         fresh.save(update_fields=["archived_at"])
         audit_services.record_event(
