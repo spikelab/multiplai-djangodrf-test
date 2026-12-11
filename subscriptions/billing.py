@@ -12,6 +12,7 @@ from datetime import datetime
 from django.db import transaction
 
 from audit import services as audit_services
+from catalog.models import Price
 from invoicing import services as invoicing_services
 from subscriptions import messages, services
 from subscriptions.models import Subscription, SubscriptionStatus
@@ -61,17 +62,22 @@ def _end_of_period_from(subscription: Subscription, start: datetime) -> datetime
     )
 
 
+def _has_valid_interval(price: Price) -> bool:
+    """Whether the price is recurring with an interval the period rules can compute."""
+    return (
+        price.type == "recurring"
+        and price.interval in MONTHS_PER_INTERVAL
+        and (price.interval_count or 0) >= 1
+    )
+
+
 def refusal_reason(subscription: Subscription) -> str | None:
     """Why the subscription's rows cannot be billed, or `None`; the first failing check wins.
 
     Only code that writes the rows directly (such as the shell) can make one of these fail.
     """
     price = subscription.price
-    if (
-        price.type != "recurring"
-        or price.interval not in MONTHS_PER_INTERVAL
-        or (price.interval_count or 0) < 1
-    ):
+    if not _has_valid_interval(price):
         return messages.REASON_BAD_INTERVAL.format(price_id=price.pk)
     organization_id = subscription.organization_id
     if (
@@ -169,7 +175,9 @@ def _count(summary: Summary, subscription_id: int, outcome: PeriodOutcome, stder
     return False
 
 
-def _bill_subscription(summary: Summary, subscription_id: int, expected: datetime, *, now, stderr):
+def _bill_subscription(
+    summary: Summary, subscription_id: int, expected: datetime, *, now: datetime, stderr
+) -> None:
     """Bill the subscription's due periods one transaction at a time until it stops."""
     while True:
         hooks.before_transaction("subscriptions.billing_period", subscription_id=subscription_id)
