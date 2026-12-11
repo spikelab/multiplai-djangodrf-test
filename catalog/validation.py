@@ -21,7 +21,7 @@ def validate_price_fields(type: str, interval: str | None, interval_count: int |
     """Tie `interval` and `interval_count` to `type`; raises a field-keyed `ValidationError`."""
     errors: dict[str, list[str]] = {}
     if type == "recurring":
-        if interval is None:
+        if not interval:
             errors["interval"] = [REQUIRED_FOR_RECURRING]
         if interval_count is None:
             errors["interval_count"] = [REQUIRED_FOR_RECURRING]

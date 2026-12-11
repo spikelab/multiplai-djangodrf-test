@@ -13,12 +13,20 @@ class ProductSerializer(serializers.ModelSerializer):
         read_only_fields = ("id",)
 
 
+# Upper bounds of the columns (PositiveIntegerField, PositiveSmallIntegerField), so an oversized
+# integer gets a 400 instead of overflowing SQLite's INTEGER on insert.
+MAX_UNIT_AMOUNT = 2_147_483_647
+MAX_INTERVAL_COUNT = 32_767
+
+
 class PriceSerializer(serializers.ModelSerializer):
     product = TenantPrimaryKeyRelatedField(queryset=Product.objects.all())
     currency = CurrencyField()
-    unit_amount = serializers.IntegerField(min_value=0)
+    unit_amount = serializers.IntegerField(min_value=0, max_value=MAX_UNIT_AMOUNT)
     # No min_value: the >= 1 rule comes from validate_price_fields.
-    interval_count = serializers.IntegerField(allow_null=True, required=False)
+    interval_count = serializers.IntegerField(
+        allow_null=True, required=False, max_value=MAX_INTERVAL_COUNT
+    )
 
     class Meta:
         model = Price
@@ -33,6 +41,8 @@ class PriceSerializer(serializers.ModelSerializer):
             "active",
         )
         read_only_fields = ("id",)
+        # The model field is blank=True only to pair with null=True; "" is never an interval.
+        extra_kwargs = {"interval": {"allow_blank": False}}
 
     def validate(self, attrs: dict) -> dict:
         validate_price_fields(attrs["type"], attrs.get("interval"), attrs.get("interval_count"))

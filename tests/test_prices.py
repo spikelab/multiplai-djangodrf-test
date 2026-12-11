@@ -118,6 +118,8 @@ def test_database_refuses_interval_that_does_not_match_the_type():
         {"type": "one_off", "interval": None, "interval_count": 1},
         {"type": "recurring", "interval": None, "interval_count": 1},
         {"type": "recurring", "interval": "month", "interval_count": 0},
+        {"type": "recurring", "interval": "", "interval_count": 1},
+        {"type": "one_off", "interval": "", "interval_count": None},
     ]
 
     for row in bad_rows:
@@ -156,6 +158,8 @@ def test_normalize_currency_upper_cases_three_letters_and_refuses_the_rest():
     ("args", "errors"),
     [
         (("recurring", None, 1), {"interval": ["Required for recurring prices."]}),
+        (("recurring", "", 1), {"interval": ["Required for recurring prices."]}),
+        (("one_off", "", None), {"interval": ["Must be empty for one-off prices."]}),
         (("recurring", "month", None), {"interval_count": ["Required for recurring prices."]}),
         (("one_off", "month", None), {"interval": ["Must be empty for one-off prices."]}),
         (("one_off", None, 1), {"interval_count": ["Must be empty for one-off prices."]}),
@@ -238,6 +242,7 @@ def test_owner_creates_a_recurring_price():
     [
         ({"currency": "US1"}, {"currency": ["Currency must be a 3-letter code."]}),
         ({"currency": "USDX"}, {"currency": ["Currency must be a 3-letter code."]}),
+        ({"currency": ""}, {"currency": ["Currency must be a 3-letter code."]}),
         ({"unit_amount": "10.5"}, {"unit_amount": ["A valid integer is required."]}),
         (
             {"unit_amount": -1},
@@ -252,7 +257,21 @@ def test_owner_creates_a_recurring_price():
             {"interval_count": ["Ensure this value is greater than or equal to 1."]},
         ),
         ({"interval": "month"}, {"interval": ["Must be empty for one-off prices."]}),
+        (
+            {"type": "recurring", "interval": "", "interval_count": 1},
+            {"interval": ['"" is not a valid choice.']},
+        ),
+        ({"interval": ""}, {"interval": ['"" is not a valid choice.']}),
+        (
+            {"unit_amount": 2**63},
+            {"unit_amount": ["Ensure this value is less than or equal to 2147483647."]},
+        ),
+        (
+            {"type": "recurring", "interval": "month", "interval_count": 2**63},
+            {"interval_count": ["Ensure this value is less than or equal to 32767."]},
+        ),
     ],
+    ids=repr,
 )
 def test_invalid_create_is_refused_with_the_field_error(changes, errors):
     org = _acme()
@@ -379,6 +398,8 @@ def test_admin_deactivates_a_price():
         {"unit_amount": 1999.5},
         {"unit_amount": 1999.5, "active": False},
         {"unit_amount": True, "active": False},
+        {"unit_amount": 2**63, "active": False},
+        {"interval": "", "active": False},
     ],
     ids=repr,
 )
@@ -465,6 +486,26 @@ def test_invalid_active_value_gets_the_boolean_error():
     assert response.status_code == 400
     assert response.json() == {"active": ["Must be a valid boolean."]}
     assert _fields(price)["active"] is True
+
+
+@pytest.mark.parametrize(
+    ("body", "type_name"), [(5, "int"), ("active", "str"), (["active"], "list")], ids=repr
+)
+def test_patch_body_that_is_not_an_object_is_refused(body, type_name):
+    org = _acme()
+    price = _usd_price(org)
+    _, client = _client(org)
+    before = _fields(price)
+    audit_before = _audit_count()
+
+    response = client.patch(_url(price), body, format="json")
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "non_field_errors": [f"Invalid data. Expected a dictionary, but got {type_name}."]
+    }
+    assert _fields(price) == before
+    assert _audit_count() == audit_before
 
 
 def test_product_sent_on_patch_is_never_looked_up():

@@ -35,7 +35,14 @@ class Price(models.Model):
                 condition=models.Q(
                     type="one_off", interval__isnull=True, interval_count__isnull=True
                 )
-                | models.Q(type="recurring", interval__isnull=False, interval_count__gte=1),
+                | models.Q(
+                    type="recurring",
+                    # `in` refuses a blank interval; `isnull` is still needed because a CHECK
+                    # passes when `NULL IN (...)` is unknown.
+                    interval__isnull=False,
+                    interval__in=["month", "year"],
+                    interval_count__gte=1,
+                ),
                 name="price_interval_matches_type",
             )
         ]

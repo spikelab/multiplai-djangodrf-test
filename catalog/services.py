@@ -1,5 +1,7 @@
 """Guarded writes of the catalog app."""
 
+from collections.abc import Mapping
+
 from django.db import transaction
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, ValidationError
@@ -107,6 +109,14 @@ def create_price(*, organization: Organization, actor, data: dict) -> Price:
 def update_price(*, price: Price, actor, raw_data) -> Price:
     """Apply the one change a price allows, `{"active": false}`. Every other sent field must
     equal the fresh read once parsed the way create parses it."""
+    if not isinstance(raw_data, Mapping):
+        raise ValidationError(
+            {
+                "non_field_errors": [
+                    f"Invalid data. Expected a dictionary, but got {type(raw_data).__name__}."
+                ]
+            }
+        )
     organization_id = price.organization_id
     hooks.before_transaction("catalog.update_price", price_id=price.pk)
     with transaction.atomic():
