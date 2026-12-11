@@ -325,7 +325,9 @@ When a due `active` subscription has `cancel_at_period_end` set, the run SHALL s
 ### Requirement: One transaction per subscription period
 Each period billed or canceled SHALL run inside its own `transaction.atomic` block that first re-reads the subscription with `select_for_update` and checks that it is still due. For a billed period, the invoice, its `invoice.finalized` audit row (written by the finalize service with a null actor), the period advance and the `subscription.renewed` row are committed together or not at all. For a period-end cancel, the status change and the `subscription.canceled` row are committed together or not at all.
 
-The database is SQLite only, and Django ignores `select_for_update` on SQLite, so no row lock is taken. Double billing SHALL instead be prevented by the (`subscription`, `period_start`) unique constraint and by SQLite allowing only one writer at a time. If the database reports that it is locked (`django.db.OperationalError` whose message contains `database is locked`) during a period's transaction, the run SHALL roll back that period, count it as skipped, leave the subscription unadvanced, and go on with the next subscription. A later run bills that period.
+The database is SQLite only, and Django ignores `select_for_update` on SQLite, so no row lock is taken. Double billing SHALL instead be prevented by the (`subscription`, `period_start`) unique constraint and by SQLite allowing only one writer at a time. If the database reports that it is locked (`django.db.OperationalError` whose message contains `database is locked`) anywhere in a period's work, the run SHALL roll back that period, count it as skipped, leave the subscription unadvanced, and go on with the next subscription. A later run bills that period.
+
+"Anywhere in a period's work" includes the writes the `invoices-payments` finalize service makes, such as its `InvoiceSequence` update. A locked database met inside the finalize service SHALL count as a locked-database skip whatever form the finalize service reports it in: the `OperationalError` itself, or the lost-write-race conflict that `invoices-payments` turns into its 409 response. That 409 response applies only to API requests. `run_billing` writes no HTTP response, and a lost write race inside the finalize service never ends the run.
 
 #### Scenario: Earlier periods survive a later failure
 - **WHEN** a subscription is two periods behind and the finalize service is patched to raise on the second period
@@ -336,6 +338,13 @@ The database is SQLite only, and Django ignores `select_for_update` on SQLite, s
 - **WHEN** two subscriptions are due, and invoice creation for the first one's next period is patched to raise `OperationalError("database is locked")` once
 - **THEN** the run completes and reports `periods_skipped=1`
 - **AND** the first subscription has no invoice for that period and the period fields the test read before the run
+- **AND** the second subscription is billed
+- **AND** a second run at the same `--now`, without the patch, bills the first subscription's period and reports `periods_skipped=0`
+
+#### Scenario: Locked database inside the finalize service skips the period
+- **WHEN** two subscriptions are due, and the finalize service's `InvoiceSequence` update for the first one's next period is patched to raise `OperationalError("database is locked")` once; and, in a separate run on fresh data, the finalize service is patched to report that same lock as the lost-write-race conflict it uses for its 409 response
+- **THEN** each run completes without raising and reports `periods_skipped=1`
+- **AND** the first subscription has no invoice, no `invoice.finalized` row and no `subscription.renewed` row for that period, and the period fields the test read before the run
 - **AND** the second subscription is billed
 - **AND** a second run at the same `--now`, without the patch, bills the first subscription's period and reports `periods_skipped=0`
 

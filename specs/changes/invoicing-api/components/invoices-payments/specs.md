@@ -698,7 +698,9 @@ These operations SHALL each run inside one `transaction.atomic` block:
 
 Inside that block, each operation SHALL re-read the invoice from the database and check its status and limits against that fresh read, never against an instance the caller passed in. Finalize SHALL also read the organization's `InvoiceSequence` row inside the same block. These re-reads SHALL use `select_for_update`, which is kept so the code stays correct on databases with row locks. On SQLite, which this project uses, `select_for_update` takes no lock. Two concurrent writers are kept apart only by SQLite's database-wide write lock.
 
-A request that loses that race gets an `OperationalError` with message `database is locked`. The operation SHALL then be rolled back, and the API SHALL respond 409 with body `{"detail": "The invoice is being changed by another request. Try again."}`. Nothing is changed and no audit row is written.
+An operation that loses that race gets an `OperationalError` with message `database is locked`. The operation SHALL then be rolled back. Nothing is changed and no audit row is written. The services, including the finalize service, SHALL not catch or convert that error: they pass the `django.db.OperationalError` on to their caller unchanged, with its `database is locked` message.
+
+Only the API turns that error into a response. For an API request, the API SHALL respond 409 with body `{"detail": "The invoice is being changed by another request. Try again."}`. This 409 response applies only to API requests. Callers outside the API, such as `run_billing` in `subscriptions-billing`, receive the `OperationalError` itself, and what they do with it is specified by `subscriptions-billing`.
 
 #### Scenario: Services re-read inside the transaction
 - **WHEN** a test wraps `QuerySet.select_for_update` with a spy and performs each of the six operations
@@ -714,6 +716,11 @@ A request that loses that race gets an `OperationalError` with message `database
 - **WHEN** a test patches the payment service so that its write raises `django.db.OperationalError("database is locked")`, and a member records a payment of 100 on an open invoice
 - **THEN** the response is 409 with body `{"detail": "The invoice is being changed by another request. Try again."}`
 - **AND** the invoice's `amount_paid`, `amount_due` and status match what the test read before the request, and no `Payment` row and no `payment.created` audit row exist for it
+
+#### Scenario: Finalize service passes a locked database on to its caller
+- **WHEN** a test patches the `InvoiceSequence` update inside the finalize service to raise `django.db.OperationalError("database is locked")`, and calls the finalize service directly for a draft with one line and `actor` None
+- **THEN** the call raises `django.db.OperationalError` whose message contains `database is locked`
+- **AND** the invoice still reads `draft` with `number`, `issued_at` and `due_at` null, the organization's `InvoiceSequence` row matches what the test read before the call, and no `invoice.finalized` audit row exists for the invoice
 
 # Capability: invoicing-audit
 
