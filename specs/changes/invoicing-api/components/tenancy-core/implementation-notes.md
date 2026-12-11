@@ -25,3 +25,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The test-writing pass had already written all five test-support modules (the role-defaults URLconf and the four concurrency-harness files), so this block added only production code. `PatchUpdateMixin` depends on each viewset defining `perform_update`; it is not inherited from DRF's `UpdateModelMixin`.
+
+## Block 3 — Admins add members by username (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The acceptance criterion "`{"role": "boss"}` gets 400 `{"role": [...]}`" leaves out `username`. Sent as written, the body would also contain a username required error. I followed the spec scenario instead: an existing username with role `boss`, expecting a body with only the `role` key. In the rollback test, a `record_event` that raises a plain `RuntimeError` propagates through APIClient as an exception rather than a 500 response, so the test asserts the raise and then checks the database state.
