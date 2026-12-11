@@ -98,11 +98,11 @@ This block delivers the walking skeleton.
   - A spy on `QuerySet.select_for_update` records a call on the `Customer` queryset (create) or the `Invoice` queryset (PATCH/DELETE) made while `transaction.get_connection().in_atomic_block` is true.
 - **Race and lock conflict:**
   - A hook at `"invoicing.create_invoice"` that archives the customer turns the create into 400 `{"customer": ["Customer is archived."]}`, and the invoice count is unchanged.
-  - Patching `tenancy.locking.lock_row` to raise `OperationalError("database is locked")` makes invoice create, draft PATCH and draft DELETE each return 409 `{"detail": "The invoice is being changed by another request. Try again."}`, and nothing changes.
+- **Locked database** (new `tests/test_invoice_locked_db.py`): one test, `test_locked_database_gives_409`, is parametrized over API operations. Each case builds its data, sends one request from a caller with the operation's minimum role while `tenancy.locking.lock_row` is patched to raise `OperationalError("database is locked")`, and expects 409 `{"detail": "The invoice is being changed by another request. Try again."}`. The row counts of every invoicing and payments table installed so far, every invoice's status, number and amounts, and the audit row count all match what the test read before the request. This block adds the cases invoice create, draft PATCH and draft DELETE (member). Blocks 2–7 each add only their own operations' cases to the same parametrize list.
 - `make_invoice()` returns a saved row whose `full_clean()` passes.
 - `tests/test_layering.py` passes with `invoicing` added.
 
-**Exercise:** `uv run pytest tests/test_invoice_drafts.py tests/test_layering.py tests/test_smoke.py -q`.
+**Exercise:** `uv run pytest tests/test_invoice_drafts.py tests/test_invoice_locked_db.py tests/test_layering.py tests/test_smoke.py -q`.
 
 Interfaces:
 - Produces: `invoicing.models.InvoiceStatus(models.TextChoices)` with `DRAFT="draft"`, `OPEN="open"`, `PAID="paid"`, `VOID="void"`, `UNCOLLECTIBLE="uncollectible"`
@@ -233,11 +233,11 @@ This block delivers `POST/GET/PATCH/DELETE /api/orgs/<slug>/invoice-lines/`, wit
 - **Write lock and races:**
   - Lock-order SQL tests for line create, edit and delete: the first block statement is an `UPDATE` of the invoice row.
   - A hook at `"invoicing.update_line"` that deletes the draft gives 404 `{"detail": "Not found."}`. A hook at `"invoicing.add_line"` that deletes the draft gives `{"invoice": [Invalid pk]}`, and no `LineItem` row exists for either draft.
-  - Patching `tenancy.locking.lock_row` to raise `OperationalError("database is locked")` on line add, line edit and line delete each gives 409 with the invoice-locked body, and the lines and totals are unchanged.
+  - Add the cases line create, line edit and line delete (member) to the parametrized `test_locked_database_gives_409` in `tests/test_invoice_locked_db.py`. Each gives 409 with the invoice-locked body, and the lines and totals are unchanged.
 - `assert_invoice_consistent` passes at the end of every money test.
 - `make_line()` passes `full_clean()`, and `tests/test_no_float.py` passes.
 
-**Exercise:** `uv run pytest tests/test_invoice_lines.py tests/test_invoice_money.py tests/test_no_float.py -q`.
+**Exercise:** `uv run pytest tests/test_invoice_lines.py tests/test_invoice_money.py tests/test_invoice_locked_db.py tests/test_no_float.py -q`.
 
 Interfaces:
 - Produces: `invoicing.money.LineAmounts(NamedTuple)` with `subtotal: int`, `discount: int`, `tax: int`, `total: int`
@@ -324,6 +324,7 @@ This block delivers `POST /api/orgs/<slug>/invoices/<id>/finalize/` (admin and a
   - A hook at `"invoicing.add_line"` that finalizes the draft gives 409 `DRAFT_ONLY`. The invoice reads `open` with one line and `total` 1000, and its `invoice.finalized` `data.total` is 1000.
   - Hooks at `"invoicing.update_draft"` and `"invoicing.delete_draft"` that finalize give 409 `DRAFT_ONLY`, and both invoices read `open`.
 - **Locked database:** patching `invoicing.services.bump_sequence` to raise `OperationalError("database is locked")` and calling the service with `actor=None` raises that `OperationalError`. The invoice stays a draft with null number and dates, the sequence row is unchanged, and no audit row is written.
+- **Locked database, API:** add the case finalize (admin) to the parametrized `test_locked_database_gives_409` in `tests/test_invoice_locked_db.py`. It gives 409 with the invoice-locked body, and the invoice stays a draft with a null number.
 - **File-based races** (new `tests/concurrent_scenarios/invoicing.py`, run with `run_scenario`):
   - `concurrent_finalize_two_drafts`: both return 200 with `INV-000001` and `INV-000002`, and exactly one sequence row exists.
   - `concurrent_finalize_same_draft`: one 200 and one 409 `Cannot finalize an invoice with status 'open'.`, one number and one audit row.
@@ -331,7 +332,7 @@ This block delivers `POST /api/orgs/<slug>/invoices/<id>/finalize/` (admin and a
 
 - **Migrations:** `tests/test_migrations.py` passes, and `invoicing/migrations/` holds only `0001_initial.py`, with no `0002_invoicesequence`.
 
-**Exercise:** `uv run pytest tests/test_invoice_finalize.py tests/test_migrations.py -q`.
+**Exercise:** `uv run pytest tests/test_invoice_finalize.py tests/test_invoice_locked_db.py tests/test_migrations.py -q`.
 
 Interfaces:
 - Produces: `invoicing.models.InvoiceSequence` (`organization` OneToOne PROTECT, `last_number: PositiveIntegerField`)
@@ -387,9 +388,9 @@ This block delivers `POST …/invoices/<id>/void/` and `POST …/invoices/<id>/m
 - **Number not reused:** finalize `INV-000001`, void it, finalize another draft → `INV-000002`.
 - **Roles:** a member and a viewer get 403 `{"detail": "You do not have permission to perform this action."}` on both actions, with the invoice unchanged. An admin and an owner succeed.
 - **Lock order:** the first block statement is an `UPDATE` of the invoice row, and the `Invoice` `select_for_update` spy fires inside the atomic block.
-- **Locked database:** patching `tenancy.locking.lock_row` to raise `OperationalError("database is locked")` gives 409 with the invoice-locked body.
+- **Locked database:** add the cases void and mark-uncollectible (admin) to the parametrized `test_locked_database_gives_409` in `tests/test_invoice_locked_db.py`. Each gives 409 with the invoice-locked body.
 
-**Exercise:** `uv run pytest tests/test_invoice_void.py -q`.
+**Exercise:** `uv run pytest tests/test_invoice_void.py tests/test_invoice_locked_db.py -q`.
 
 Interfaces:
 - Produces: `invoicing.services.void_invoice(*, invoice, actor) -> Invoice`
@@ -495,12 +496,12 @@ All checks use only the fresh read, never the instance passed in.
 - **Rollback:** patching `audit.services.record_event` to write its row and then raise makes the request fail. `amount_paid` is unchanged, and no `Payment` and no `payment.created` row exist.
 - **Stale instance:** calling `record_payment` with a stale in-memory invoice (loaded at due 1000) and amount 500, after a 600 API payment, raises the "(400)" error. The invoice reads `open`, 600 and 400.
 - **Caller removed:** a hook at `"payments.record_payment"` that deletes the member's membership gives 404 `{"detail": "Not found."}`, with no Payment row and no audit row.
-- **Locked database:** patching `tenancy.locking.lock_row` gives 409 with the invoice-locked body, and nothing is written.
+- **Locked database:** add the case payment (member) to the parametrized `test_locked_database_gives_409` in `tests/test_invoice_locked_db.py`. It gives 409 with the invoice-locked body, and nothing is written.
 - **Lock order:** the first block statement is an `UPDATE` of the invoice row, and the `Invoice` spy fires in the atomic block.
 - **File-based race:** `invoicing.concurrent_payments` (two threads paying 600 against 1000) gives one 201 and one 400 with the "(400)" body, no 500 or 409. The invoice reads 600 paid and 400 due, with exactly one `Payment` and one `payment.created`.
 - `make_payment()` passes `full_clean()`, the layering test passes, the no-float test passes, and `makemigrations --check` passes.
 
-**Exercise:** `uv run pytest tests/test_payments.py tests/test_layering.py tests/test_no_float.py -q`.
+**Exercise:** `uv run pytest tests/test_payments.py tests/test_invoice_locked_db.py tests/test_layering.py tests/test_no_float.py -q`.
 
 Interfaces:
 - Produces: `payments.models.Payment` (fields above)
@@ -584,10 +585,10 @@ This block delivers `GET/POST /api/orgs/<slug>/refunds/` plus detail (admin and 
 - **PROTECT:** `delete()` on a payment that has a refund raises `ProtectedError`.
 - **Audit:** one `refund.created` row whose `data` equals the detail `GET`.
 - **Lock order:** the first block statement is an `UPDATE` of the payment's invoice row, and the `Invoice` spy fires inside the atomic block.
-- **Locked database:** patching `lock_row` gives 409 with the invoice-locked body.
+- **Locked database:** add the case refund (admin) to the parametrized `test_locked_database_gives_409` in `tests/test_invoice_locked_db.py`. It gives 409 with the invoice-locked body, and `amount_refunded` is unchanged.
 - `make_refund()` passes `full_clean()`.
 
-**Exercise:** `uv run pytest tests/test_refunds.py -q`.
+**Exercise:** `uv run pytest tests/test_refunds.py tests/test_invoice_locked_db.py -q`.
 
 Interfaces:
 - Produces: `payments.models.Refund` (fields above)
@@ -664,10 +665,10 @@ This block delivers `GET/POST /api/orgs/<slug>/credit-notes/` plus detail (admin
 - **Immutability:** an owner's `PUT`, `PATCH` and `DELETE` on a credit note get 405.
 - **PROTECT:** `delete()` on a price linked by a finalized line, on a payment with a refund, and on an open invoice with a payment and a credit note each raise `ProtectedError`. Everything still exists, and the totals are unchanged.
 - **Lock order:** the first block statement is an `UPDATE` of the invoice row, and the `Invoice` spy fires inside the atomic block.
-- **Locked database, all twelve API operations** (`tests/test_invoicing_flows.py`): one test is parametrized over invoice create, draft PATCH, draft DELETE, line create, line edit, line delete, finalize, void, mark-uncollectible, payment, refund and credit note. Each operation is sent by a caller with the operation's minimum role while `tenancy.locking.lock_row` is patched to raise `OperationalError("database is locked")`. Each response is 409 `{"detail": "The invoice is being changed by another request. Try again."}`. The row counts of the six invoicing tables, every invoice's status, number and amounts, and the audit row count all match what the test read before the request.
+- **Locked database, credit note** (`tests/test_invoice_locked_db.py`): add the case credit note (admin) to the parametrized `test_locked_database_gives_409`. It gives 409 `{"detail": "The invoice is being changed by another request. Try again."}`. The test now covers all twelve API operations, and its unchanged-data check covers the row counts of all six invoicing tables.
 - **Factories:** all five factories called with only their parents return rows that pass `full_clean()`.
 
-**Exercise:** `uv run pytest tests/test_credit_notes.py tests/test_invoicing_flows.py -q`.
+**Exercise:** `uv run pytest tests/test_credit_notes.py tests/test_invoicing_flows.py tests/test_invoice_locked_db.py -q`.
 
 Interfaces:
 - Produces: `payments.models.CreditNote` (fields above)
@@ -688,7 +689,7 @@ Interfaces:
 - Consumes: Block 2: `tests.factories.make_line(invoice=None, **kw) -> LineItem`
 - Consumes: Block 6: `tests.factories.make_refund(payment=None, **kw) -> Refund`
 
-Satisfies: invoice-credit-notes (all requirements and scenarios), invoice-money ("Invoice amount fields": Amounts after mixed movements), invoice-lifecycle ("Voiding keeps existing money records"), invoicing-access (all requirements: cross-organization 404 and link scenarios for every viewset, Viewer reads, Viewer write refused, Member refused privileged actions, Admin and owner allowed privileged actions, immutability for credit notes), invoicing-audit (`credit_note.created`; One row per event), invoicing-concurrency ("Services take the write lock first" for credit notes; the API's 409 on a locked database for all twelve operations: "Write lock not obtained in time", "Draft write lock not obtained in time"), invoice-numbering ("Deleting a referenced price, payment or invoice is refused"), invoicing-wiring ("Routes resolve"; "Factories build valid rows")
+Satisfies: invoice-credit-notes (all requirements and scenarios), invoice-money ("Invoice amount fields": Amounts after mixed movements), invoice-lifecycle ("Voiding keeps existing money records"), invoicing-access (all requirements: cross-organization 404 and link scenarios for every viewset, Viewer reads, Viewer write refused, Member refused privileged actions, Admin and owner allowed privileged actions, immutability for credit notes), invoicing-audit (`credit_note.created`; One row per event), invoicing-concurrency ("Services take the write lock first" for credit notes; the API's 409 on a locked database for credit notes, completing the twelve-operation parametrized test: "Write lock not obtained in time", "Draft write lock not obtained in time"), invoice-numbering ("Deleting a referenced price, payment or invoice is refused"), invoicing-wiring ("Routes resolve"; "Factories build valid rows")
 
 ## 8. Django admin: view-only invoicing records and the guarded draft delete
 
