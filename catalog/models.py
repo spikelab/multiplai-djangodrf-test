@@ -10,3 +10,35 @@ class Product(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class Price(models.Model):
+    TYPE_CHOICES = [("one_off", "One-off"), ("recurring", "Recurring")]
+    INTERVAL_CHOICES = [("month", "Month"), ("year", "Year")]
+
+    organization = models.ForeignKey(
+        "tenancy.Organization", on_delete=models.PROTECT, related_name="prices"
+    )
+    product = models.ForeignKey("catalog.Product", on_delete=models.PROTECT, related_name="prices")
+    currency = models.CharField(max_length=3)
+    unit_amount = models.PositiveIntegerField()
+    type = models.CharField(max_length=10, choices=TYPE_CHOICES)
+    interval = models.CharField(  # noqa: DJ001
+        max_length=5, choices=INTERVAL_CHOICES, null=True, blank=True
+    )
+    interval_count = models.PositiveSmallIntegerField(null=True, blank=True)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    type="one_off", interval__isnull=True, interval_count__isnull=True
+                )
+                | models.Q(type="recurring", interval__isnull=False, interval_count__gte=1),
+                name="price_interval_matches_type",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.unit_amount} {self.currency} ({self.get_type_display()})"

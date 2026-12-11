@@ -1,15 +1,20 @@
 """Guarded writes of the catalog app."""
 
 from django.db import transaction
-from rest_framework.exceptions import NotFound
+from rest_framework import serializers
+from rest_framework.exceptions import NotFound, ValidationError
 
 from audit import services as audit_services
-from catalog.models import Product
-from catalog.serializers import ProductSerializer
+from catalog.models import Price, Product
+from catalog.serializers import PriceSerializer, ProductSerializer
 from tenancy import hooks, locking
+from tenancy.exceptions import BadRequest
 from tenancy.guard import recheck_caller
 from tenancy.models import Organization
 from tenancy.roles import Role
+
+PRICE_IMMUTABLE = "A price cannot be changed after creation; only active can be set to false."
+PRICE_FIELDS = ("currency", "unit_amount", "type", "interval", "interval_count", "active")
 
 PRODUCT_FIELDS = ("name", "active")
 
@@ -76,3 +81,94 @@ def _record_active_change(product: Product, actor) -> None:
         to_state,
         ProductSerializer(product).data,
     )
+
+
+def create_price(*, organization: Organization, actor, data: dict) -> Price:
+    """Create a price for a product of the organization, both re-read under the lock."""
+    product_id = data["product"].pk
+    hooks.before_transaction("catalog.create_price", organization_id=organization.pk)
+    with transaction.atomic():
+        locking.lock_row(Organization, organization.pk)
+        recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.ADMIN)
+        product = Product.objects.filter(pk=product_id, organization=organization).first()
+        if product is None:
+            raise ValidationError(
+                {"product": [f'Invalid pk "{product_id}" - object does not exist.']}
+            )
+        return Price.objects.create(
+            organization=product.organization,
+            product=product,
+            **{field: data[field] for field in PRICE_FIELDS if field in data},
+        )
+
+
+def update_price(*, price: Price, actor, raw_data) -> Price:
+    """Apply the one change a price allows, `{"active": false}`. Every other sent field must
+    equal the fresh read once parsed the way create parses it."""
+    organization_id = price.organization_id
+    hooks.before_transaction("catalog.update_price", price_id=price.pk)
+    with transaction.atomic():
+        locking.lock_row(Price, price.pk)
+        recheck_caller(organization_id=organization_id, user=actor, min_role=Role.ADMIN)
+        fresh = (
+            Price.objects.select_related("organization")
+            .select_for_update()
+            .filter(pk=price.pk, organization_id=organization_id)
+            .first()
+        )
+        if fresh is None:
+            raise NotFound()
+        fields = PriceSerializer().fields
+        active = _parse_active(fields["active"], raw_data)
+        if _changes_other_field(fields, raw_data, fresh) or (active and not fresh.active):
+            raise BadRequest(PRICE_IMMUTABLE)
+        if active is False and fresh.active:
+            fresh.active = False
+            fresh.save(update_fields=["active"])
+            audit_services.record_event(
+                fresh.organization,
+                actor,
+                "price.deactivated",
+                fresh,
+                "active",
+                "inactive",
+                PriceSerializer(fresh).data,
+            )
+    return fresh
+
+
+def _parse_active(field, raw_data) -> bool | None:
+    """The sent `active` as a bool, or `None` when not sent."""
+    if "active" not in raw_data:
+        return None
+    try:
+        return field.run_validation(raw_data["active"])
+    except serializers.ValidationError as exc:
+        raise ValidationError({"active": exc.detail}) from exc
+
+
+def _changes_other_field(fields, raw_data, fresh: Price) -> bool:
+    # (parser, stored attribute) per comparable key; `product` is compared by id, never looked up.
+    comparisons = {
+        "currency": (fields["currency"], "currency"),
+        "unit_amount": (fields["unit_amount"], "unit_amount"),
+        "type": (fields["type"], "type"),
+        "interval": (fields["interval"], "interval"),
+        "interval_count": (fields["interval_count"], "interval_count"),
+        "product": (serializers.IntegerField(), "product_id"),
+    }
+    return any(
+        not _parses_equal(parser, raw_data[key], getattr(fresh, attname))
+        for key, (parser, attname) in comparisons.items()
+        if key in raw_data
+    )
+
+
+def _parses_equal(parser, value, stored) -> bool:
+    """A value that fails to parse is a change; `None` stands for null."""
+    if value is None:
+        return stored is None
+    try:
+        return parser.to_internal_value(value) == stored
+    except serializers.ValidationError:
+        return False

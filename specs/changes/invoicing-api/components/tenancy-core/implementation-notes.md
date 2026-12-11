@@ -75,3 +75,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The design's Component section says the price PATCH compares `unit_amount` with Python `int()`. The block's Build section says to use the serializer's field objects and never `int()`. The tests follow the Build section: `1999.5` and `true` count as changes, and `"1999.0"` counts as equal. I also decided that `make_price` sets `organization` from `product.organization`, and that a deleted product at create time gets the `Invalid pk` body.
+
+## Block 8 — Admins create prices that can only be deactivated (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec's check constraint `Q(type="recurring", interval__isnull=False, interval_count__gte=1)` lets a recurring row with a null `interval_count` through, because SQL evaluates `NULL >= 1` as NULL and a CHECK accepts NULL. I implemented the constraint exactly as written. The serializer and the service still refuse such a price, but the database alone does not. Also, unknown keys in a price PATCH are ignored rather than counted as a change; the spec only names `id` and `organization`.
