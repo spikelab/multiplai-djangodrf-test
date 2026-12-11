@@ -15,3 +15,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   `make_subscription` takes `billing_anchor_day` from `current_period_start.day`, which is the UTC day because every datetime is aware UTC. In the Invoice admin test, the add and change posts don't assert a status code; the spec only requires that nothing is linked, so the test checks the database instead.
+
+## Block 2 — Subscription model, invoice period link, view-only admin and factory (implementer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  `make_subscription` worked out `current_period_end` even when the caller passed one, so the anchor-day-0 test failed with a `ValueError` from the period function instead of the database's `IntegrityError`. Django's generated `invoicing/0003` also had extra dependencies on `customers` and `tenancy`, which I removed to match the spec.

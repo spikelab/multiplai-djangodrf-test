@@ -162,12 +162,10 @@ def make_subscription(organization, customer, price, **kw):
     period_end = require("subscriptions.periods").period_end
     start = kw.setdefault("current_period_start", timezone.now())
     anchor = kw.setdefault("billing_anchor_day", start.day)
-    kw.setdefault(
-        "current_period_end",
-        period_end(
+    if "current_period_end" not in kw:
+        kw["current_period_end"] = period_end(
             start, interval=price.interval, interval_count=price.interval_count, anchor_day=anchor
-        ),
-    )
+        )
     kw.setdefault("status", subscriptions.SubscriptionStatus.ACTIVE)
     return subscriptions.Subscription.objects.create(
         organization=organization, customer=customer, price=price, **kw

@@ -29,7 +29,7 @@ class InvoiceReadSerializer(serializers.ModelSerializer):
             "id", "organization", "customer", "currency", "discount_percent", "number",
             "status", "subtotal", "discount", "tax", "total", "amount_paid", "amount_credited",
             "amount_refunded", "amount_due", "issued_at", "due_at", "period_start",
-            "period_end", "created_at", "updated_at", "lines",
+            "period_end", "created_at", "updated_at", "lines", "subscription",
         )  # fmt: skip
         read_only_fields = fields
 
