@@ -142,6 +142,20 @@ def _cancel_at_period_end(fresh: Subscription) -> PeriodOutcome:
     return PeriodOutcome(OutcomeKind.CANCELED)
 
 
+def _cancel_or_refuse(fresh: Subscription) -> PeriodOutcome | None:
+    """Cancel a subscription scheduled to cancel, or refuse one whose rows fail a check.
+
+    Returns `None` when the period can go ahead. No period is billed on a cancel, so the
+    refusal checks do not apply to it.
+    """
+    if fresh.cancel_at_period_end:
+        return _cancel_at_period_end(fresh)
+    reason = refusal_reason(fresh)
+    if reason is not None:
+        return PeriodOutcome(OutcomeKind.REFUSED, reason=reason)
+    return None
+
+
 def _bill_period(fresh: Subscription) -> PeriodOutcome:
     """Invoice the period starting at the current period's end, then advance to it."""
     start = fresh.current_period_end
@@ -162,6 +176,24 @@ def _advance(fresh: Subscription, start: datetime, end: datetime) -> None:
     _record(fresh, "subscription.renewed", old_start.isoformat(), start.isoformat())
 
 
+def _take_period_invoice(fresh: Subscription, period_start: datetime) -> PeriodOutcome:
+    """Advance to the period starting at `period_start` over its existing invoice, if usable."""
+    invoice = Invoice.objects.filter(subscription_id=fresh.pk, period_start=period_start).first()
+    if invoice is None:
+        # Deleted since the conflict: continuing from the re-read period bills it.
+        return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=fresh.current_period_end)
+    if not accepted_period_invoice(invoice, fresh):
+        return PeriodOutcome(
+            OutcomeKind.REFUSED,
+            reason=messages.REASON_INVOICE_UNUSABLE.format(
+                invoice_id=invoice.pk, period_start=period_start.isoformat()
+            ),
+        )
+    end = _end_of_period_from(fresh, period_start)
+    _advance(fresh, period_start, end)
+    return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=end)
+
+
 def bill_next_period(
     *, subscription_id: int, now: datetime, expected_start: datetime
 ) -> PeriodOutcome:
@@ -176,12 +208,9 @@ def bill_next_period(
             )
         if fresh.current_period_end > now:
             return PeriodOutcome(OutcomeKind.NOT_DUE)
-        # No period is billed on a cancel, so the refusal checks do not apply to it.
-        if fresh.cancel_at_period_end:
-            return _cancel_at_period_end(fresh)
-        reason = refusal_reason(fresh)
-        if reason is not None:
-            return PeriodOutcome(OutcomeKind.REFUSED, reason=reason)
+        stopped = _cancel_or_refuse(fresh)
+        if stopped is not None:
+            return stopped
         return _bill_period(fresh)
 
 
@@ -199,27 +228,10 @@ def resolve_conflict(
             return PeriodOutcome(OutcomeKind.NOT_ACTIVE)
         if fresh.current_period_start >= period_start:
             return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=fresh.current_period_end)
-        if fresh.cancel_at_period_end:
-            return _cancel_at_period_end(fresh)
-        reason = refusal_reason(fresh)
-        if reason is not None:
-            return PeriodOutcome(OutcomeKind.REFUSED, reason=reason)
-        invoice = Invoice.objects.filter(
-            subscription_id=subscription_id, period_start=period_start
-        ).first()
-        if invoice is None:
-            # Deleted since the conflict: continuing from the re-read period bills it.
-            return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=fresh.current_period_end)
-        if not accepted_period_invoice(invoice, fresh):
-            return PeriodOutcome(
-                OutcomeKind.REFUSED,
-                reason=messages.REASON_INVOICE_UNUSABLE.format(
-                    invoice_id=invoice.pk, period_start=period_start.isoformat()
-                ),
-            )
-        end = _end_of_period_from(fresh, period_start)
-        _advance(fresh, period_start, end)
-        return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=end)
+        stopped = _cancel_or_refuse(fresh)
+        if stopped is not None:
+            return stopped
+        return _take_period_invoice(fresh, period_start)
 
 
 def _count(summary: Summary, subscription_id: int, outcome: PeriodOutcome, stderr) -> bool:

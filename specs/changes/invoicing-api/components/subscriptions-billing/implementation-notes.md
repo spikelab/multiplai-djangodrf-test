@@ -65,3 +65,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec doesn't say what `resolve_conflict` does when the invoice for the period no longer exists. I return `ADVANCED` with the current period end, so the run bills that period. `resolve_conflict`'s `now` parameter is required by the interface but isn't used. Block 6's `test_messages_and_result_types` listed the exact enum members, so it had to change once Block 7 added `ADVANCED`.
+
+## Block 7 — Skipped periods: locked database and uniqueness conflicts (refactorer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec's `resolve_conflict` table doesn't cover a conflicting invoice that has been deleted before the re-read. The code returns `ADVANCED` with the current period end so the run goes on and bills the period, and I left that as it was.
