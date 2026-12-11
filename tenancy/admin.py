@@ -16,6 +16,12 @@ from tenancy.services import (
 )
 
 
+def _initial_role_if_changed(form, membership: Membership) -> str | None:
+    """Return the role the form started with, or None when the save leaves it unchanged."""
+    old_role = form.initial["role"]
+    return old_role if membership.role != old_role else None
+
+
 class MembershipInlineForm(forms.ModelForm):
     class Meta:
         model = Membership
@@ -51,8 +57,8 @@ class OrganizationAdmin(admin.ModelAdmin):
             if row in formset.deleted_forms:
                 continue
             membership = row.instance
-            old_role = row.initial["role"]
-            if membership.role != old_role:
+            old_role = _initial_role_if_changed(row, membership)
+            if old_role is not None:
                 membership.save()
                 audit_membership_updated(membership, actor, old_role=old_role)
         for membership in formset.new_objects:
@@ -76,8 +82,8 @@ class MembershipAdmin(admin.ModelAdmin):
         if not change:
             audit_membership_created(obj, request.user)
             return
-        old_role = form.initial["role"]
-        if obj.role != old_role:
+        old_role = _initial_role_if_changed(form, obj)
+        if old_role is not None:
             audit_membership_updated(obj, request.user, old_role=old_role)
 
     def delete_model(self, request, obj):
