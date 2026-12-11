@@ -10,3 +10,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The project has no property-testing library (Hypothesis is not installed), so the pure functions in `periods.py` have example tests only. I also put the `INSTALLED_APPS` order check in the new test file rather than in `tests/test_settings.py`, because that existing file already passes with `subscriptions` appended after `payments`, and leaving it alone avoids changing another pre-existing test file. Concern: the layering change touches an existing test file whose topic matches no `### Requirement:` heading. The block itself asks for that change. The declaration below cites "Component leaves main green", the closest heading.
+
+## Block 2 — Subscription model, invoice period link, view-only admin and factory (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  `make_subscription` takes `billing_anchor_day` from `current_period_start.day`, which is the UTC day because every datetime is aware UTC. In the Invoice admin test, the add and change posts don't assert a status code; the spec only requires that nothing is linked, so the test checks the database instead.
