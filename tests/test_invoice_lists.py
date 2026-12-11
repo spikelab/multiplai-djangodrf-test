@@ -78,9 +78,13 @@ def test_viewset_uses_the_invoice_filter():
     from invoicing.views import InvoiceViewSet
 
     assert InvoiceViewSet.filterset_class is invoice_filter
-    assert {"status", "customer", "issued_at_after", "issued_at_before"} <= set(
-        invoice_filter().form.fields
-    )
+    fields = invoice_filter().form.fields
+    assert {"status", "customer", "issued_at"} <= set(fields)
+    # One range field; its widget names the query parameters `issued_at_<suffix>`.
+    assert {f"issued_at_{suffix}" for suffix in fields["issued_at"].widget.suffixes} == {
+        "issued_at_after",
+        "issued_at_before",
+    }
 
 
 def test_filter_by_status_and_customer_lists_exactly_x_open_invoices():

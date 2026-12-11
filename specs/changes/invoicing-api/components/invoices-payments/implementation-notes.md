@@ -105,3 +105,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   `InvoiceViewSet.get_queryset()` already uses the block's planned queryset (`prefetch_related("lines").order_by("-id")`), so `test_list_query_count_is_the_same_for_one_and_ten_invoices` passes now and is left out of RED_EXPECTED.
+
+## Block 9 — Invoice list filters and a constant query count (implementer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  django-filter's `DateFromToRangeFilter` adds a single form field, `issued_at`, not two. The parameter names `issued_at_after` and `issued_at_before` come from that field's widget, so the wiring test's check on form field names failed against the filter the plan specifies.

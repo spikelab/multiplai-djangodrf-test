@@ -5,6 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from invoicing import services
+from invoicing.filters import InvoiceFilter
 from invoicing.messages import INVOICE_LOCKED
 from invoicing.models import Invoice, LineItem
 from invoicing.serializers import (
@@ -68,6 +69,7 @@ class InvoiceViewSet(
     edit or delete them; admins and above finalize, void and mark uncollectible."""
 
     read_serializer_class = InvoiceReadSerializer
+    filterset_class = InvoiceFilter
     write_serializer_classes = {
         "create": InvoiceCreateSerializer,
         "partial_update": InvoiceUpdateSerializer,
