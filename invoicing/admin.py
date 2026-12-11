@@ -53,7 +53,7 @@ class InvoiceAdmin(ViewOnlyAdmin):
     def has_delete_permission(self, request, obj=None):
         # Bypass ViewOnlyAdmin's blanket refusal but keep Django's `delete_invoice` model check.
         return (
-            admin.ModelAdmin.has_delete_permission(self, request, obj)
+            super(ViewOnlyAdmin, self).has_delete_permission(request, obj)
             and obj is not None
             and obj.status == InvoiceStatus.DRAFT
         )

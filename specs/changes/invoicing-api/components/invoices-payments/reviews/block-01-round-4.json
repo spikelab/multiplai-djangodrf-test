@@ -1,0 +1,105 @@
+{
+  "generated_at": "2026-12-11T20:20:50.320617+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 1,
+    "name": "Fix finding afd6e7dde8"
+  },
+  "round": 4,
+  "head_sha": "7f4ed0acb03796046c89d6b3d1f20f6bbaf48c1b",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The one-method change stays inside `InvoiceAdmin` (admin.py:53-59). `ViewOnlyAdmin` is still reused unchanged by payments/admin.py:5, and the status is compared against `InvoiceStatus.DRAFT`, not a bare string. The `lock_invoice` path is untouched. `super(ViewOnlyAdmin, self)` is a deliberate, commented skip past the parent class, not a smell.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests make real HTTP requests and check exact status codes, fresh-read state snapshots, the LogEntry count on refusal, a bystander draft that must survive, and the issued-invoice negative case. Small gaps: the success test does not check that exactly one deletion LogEntry was written, and no test covers a permission revoked between the pre-check and the fresh read. The test_writer note gives a reasonable explanation for leaving that last case out.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Spec 1.1 scenario: a staff user who is not a superuser and has no perms gets 403 on POST, keeps the draft and its lines, and gets 403 on GET; once granted `delete_invoice`, the same POST deletes and redirects to the changelist (test lines 60-95). Spec 1.2: the fix matches the intended semantics (admin.py:55-59). Spec 1.3: the other admin delete overrides (audit/admin.py:19, catalog/admin.py:106, LineItemAdmin and the payments admins through ViewOnlyAdmin) all return False, so the same bypass exists nowhere else.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "No wiring changes were made. The new test file uses the existing `tests.factories` (`make_user`, `make_invoice`, `make_line`, `make_org`) and `tests.support.require`. The full suite passes (808).",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The lock-first sequence in `_delete_draft` is unchanged: `lock_invoice` comes first, then `has_delete_permission(request, fresh)` on the fresh read (admin.py:87-88). That check now also enforces the model permission, and the 409 locked-DB path (admin.py:98-101) is unchanged.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.657500000000001,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The implementer report provided for review does not contain the `SEARCHED:` section that spec 1.3 requires, so the search for the same defect elsewhere is not recorded as evidence. My own grep confirms there is nothing left to fix: audit/admin.py:19, catalog/admin.py:106 and every ViewOnlyAdmin subclass return False outright.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "The Implementer Report contains only RED/GREEN evidence. The implementation-notes.md entries (diff lines +119-127) contain only SPEC_IMPACT and SURPRISES slots, with no SEARCHED section.\nREJECTED: This restates B01-R3-X1, which was rejected earlier. Spec 1.3 asks for the SEARCHED: section in the implementer's report to the orchestrator. That report is not part of the committed diff. The implementation-notes.md slot format is SPEC_IMPACT/SURPRISES by design, so a SEARCHED section is not expected at line 124. The reviewer's own grep also confirms nothing is left to fix. Every other ViewOnlyAdmin subclass and the audit/catalog admin overrides return False outright. The perms_needed discard at line 61 is covered by the test asserting `perms_lacking` is empty for a user holding only delete_invoice. No code or test change follows from this finding.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/invoices-payments/implementation-notes.md",
+      "line": 124,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "required report section absent",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B01-R3-X1, which was rejected earlier. Spec 1.3 asks for the SEARCHED: section in the implementer's report to the orchestrator. That report is not part of the committed diff. The implementation-notes.md slot format is SPEC_IMPACT/SURPRISES by design, so a SEARCHED section is not expected at line 124. The reviewer's own grep also confirms nothing is left to fix. Every other ViewOnlyAdmin subclass and the audit/catalog admin overrides return False outright. The perms_needed discard at line 61 is covered by the test asserting `perms_lacking` is empty for a user holding only delete_invoice. No code or test change follows from this finding."
+    },
+    {
+      "claim": "The positive deletion test does not check that the admin deletion was logged: it does not assert that exactly one `LogEntry` was added for the deleted draft. A regression that drops `self.log_deletions` from the permission-gated path would go unnoticed here.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "tests/test_admin_invoice_delete_permission.py:89-95 asserts the status, redirect URL and row existence only. `LogEntry` is counted only in the refusal test (line 74).\nREJECTED: This restates B01-R3-X3, which was rejected earlier. The diff changes only the permission predicate in `has_delete_permission` (invoicing/admin.py:53-59). The `log_deletions` call on the permitted path existed before this block and is not touched. The refusal test counts LogEntry rows to show that a refused request has no side effects, which bears directly on the fix. Asserting a LogEntry on the success path would test unchanged earlier behaviour, not this defect.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_admin_invoice_delete_permission.py",
+      "line": 89,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "missing outcome assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B01-R3-X3, which was rejected earlier. The diff changes only the permission predicate in `has_delete_permission` (invoicing/admin.py:53-59). The `log_deletions` call on the permitted path existed before this block and is not touched. The refusal test counts LogEntry rows to show that a refused request has no side effects, which bears directly on the fix. Asserting a LogEntry on the success path would test unchanged earlier behaviour, not this defect."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [
+    {
+      "finding_id": "B01-R3-F1",
+      "status": "resolved",
+      "evidence": "invoicing/admin.py:56 now reads `super(ViewOnlyAdmin, self).has_delete_permission(request, obj)`, which matches the note at implementation-notes.md:127: \"The fix uses `super(ViewOnlyAdmin, self)` to reach Django's model-permission check instead.\" The code no longer calls `admin.ModelAdmin.has_delete_permission(self, ...)`."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
