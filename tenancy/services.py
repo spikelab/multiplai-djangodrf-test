@@ -44,11 +44,12 @@ def update_settings(*, organization: Organization, actor, data: dict) -> Organiz
     return fresh
 
 
-def audit_membership_created(membership: Membership, actor):
-    """Write and return the `membership.created` AuditLog row in the caller's transaction.
+# Membership audit recorders. They are the only writers of membership audit rows: the API
+# services and the admin hooks both call them. Each runs in the caller's transaction.
 
-    The only writer of this row: the API service and the admin hooks both call it.
-    """
+
+def audit_membership_created(membership: Membership, actor):
+    """Write and return the `membership.created` AuditLog row."""
     return audit_services.record_event(
         membership.organization,
         actor,
@@ -57,6 +58,34 @@ def audit_membership_created(membership: Membership, actor):
         None,
         membership.role,
         MembershipSerializer(membership).data,
+    )
+
+
+def audit_membership_updated(membership: Membership, actor, *, old_role: str):
+    """Write and return the `membership.updated` row."""
+    return audit_services.record_event(
+        membership.organization,
+        actor,
+        "membership.updated",
+        membership,
+        old_role,
+        membership.role,
+        MembershipSerializer(membership).data,
+    )
+
+
+def audit_membership_deleted(membership: Membership, actor):
+    """Delete the membership, then write and return its `membership.deleted` row.
+
+    The id and read output are captured first: Django clears the pk on delete.
+    """
+    organization = membership.organization
+    data = MembershipSerializer(membership).data
+    pk = membership.pk
+    role = membership.role
+    membership.delete()
+    return audit_services.record_event(
+        organization, actor, "membership.deleted", membership, role, None, data, object_id=pk
     )
 
 
@@ -87,35 +116,8 @@ def create_membership(*, organization: Organization, actor, username: str, role:
     return membership
 
 
-def audit_membership_updated(membership: Membership, actor, *, old_role: str):
-    """Write and return the `membership.updated` row in the caller's transaction."""
-    return audit_services.record_event(
-        membership.organization,
-        actor,
-        "membership.updated",
-        membership,
-        old_role,
-        membership.role,
-        MembershipSerializer(membership).data,
-    )
-
-
-def audit_membership_deleted(membership: Membership, actor):
-    """Delete the membership and write its `membership.deleted` row in the caller's transaction.
-
-    The id and read output are captured first: Django clears the pk on delete.
-    """
-    organization = membership.organization
-    data = MembershipSerializer(membership).data
-    pk = membership.pk
-    role = membership.role
-    membership.delete()
-    return audit_services.record_event(
-        organization, actor, "membership.deleted", membership, role, None, data, object_id=pk
-    )
-
-
 def _fresh_target(membership: Membership) -> Membership:
+    """Re-read the target under the lock; 404 when it has gone."""
     target = (
         Membership.objects.select_for_update()
         .select_related("organization", "user")
@@ -128,6 +130,9 @@ def _fresh_target(membership: Membership) -> Membership:
 
 
 def _refuse_removing_last_owner(target: Membership) -> None:
+    """400 when `target` is the organization's only owner; call only when it stops being one."""
+    if target.role != Role.OWNER:
+        return
     owners = Membership.objects.filter(organization_id=target.organization_id, role=Role.OWNER)
     if owners.count() == 1:
         raise BadRequest(LAST_OWNER)
@@ -148,8 +153,7 @@ def update_membership(*, membership: Membership, actor, data: dict) -> Membershi
             raise PermissionDenied()
         if requested == target.role:
             return target
-        if target.role == Role.OWNER:
-            _refuse_removing_last_owner(target)
+        _refuse_removing_last_owner(target)
         old_role = target.role
         target.role = requested
         target.save(update_fields=["role"])
@@ -169,6 +173,5 @@ def delete_membership(*, membership: Membership, actor) -> None:
         target = _fresh_target(membership)
         if target.pk != caller.pk and not may_manage_membership(caller.role, target.role):
             raise PermissionDenied()
-        if target.role == Role.OWNER:
-            _refuse_removing_last_owner(target)
+        _refuse_removing_last_owner(target)
         audit_membership_deleted(target, actor)
