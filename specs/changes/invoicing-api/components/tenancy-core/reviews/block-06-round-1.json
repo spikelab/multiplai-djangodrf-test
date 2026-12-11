@@ -1,0 +1,98 @@
+{
+  "generated_at": "2026-12-11T12:50:04.295685+00:00",
+  "kind": "review",
+  "block": {
+    "number": 6,
+    "name": "Members archive customers"
+  },
+  "round": 1,
+  "head_sha": "a2ffe0fca2bacef6fccb8ab6e12e6623085ef146",
+  "reviewed_sha": "a2ffe0fca2bacef6fccb8ab6e12e6623085ef146",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The business rule lives in `customers.services.archive_customer` in the required order: hook \u2192 atomic \u2192 lock_row \u2192 recheck_caller \u2192 re-read \u2192 validate \u2192 save \u2192 audit. The view (customers/views.py:57-62) only fetches, calls the service inside `api_lock_conflict`, and serializes. The role is compared only through `Role.MEMBER` and `recheck_caller`/`role_at_least`, with no string literals. Imports stay within `tenancy` and `audit.services`, which respects the layering. `_reread` removes duplication instead of adding it. One small inconsistency: `CUSTOMER_LOCKED` is defined in customers/views.py:13, while the organization equivalent `ORGANIZATION_LOCKED` lives in tenancy/locking.py:15.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Every acceptance criterion has a test that asserts the status, the exact body and the DB state, including `archived_at` and the AuditLog count on refusals. Fault injection uses the real `OperationalError` contract. Fresh-read cases use the hook seam with real DB mutations. Lock order is checked via `block_statements`. Concurrency runs through the subprocess harness with a barrier. Tests the spec does not list are also there: the 404 for another organization's customer, the 404 when the customer is deleted before the transaction, and the 400 when it is archived before the transaction. Test names describe what each test asserts.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Route `POST /customers/<pk>/archive/` returns 200 with CustomerSerializer output. Archiving sets `archived_at = timezone.now()` and writes one audit row: `customer.archived`, `active` \u2192 `archived`, with a snapshot. A repeat or a lost race gets 400 `Customer is already archived.`. A viewer gets 403. A lock failure gets 409 with the customer message. The hook context is exactly `{\"customer_id\": pk}`, and the lock target is `(Customer, pk)`. The first test shows that the default list then hides the customer and `include_archived=true` shows it. The `archived_at in PATCH is ignored` scenario is already covered in tests/test_customers.py:193 (serializer `read_only_fields` includes `archived_at`).",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The action is registered through the existing `CustomerViewSet` on `tenant_router`, with `url_path=\"archive\"` matching the global action segment. `TenantViewSetMixin._unsafe_actions` picks up the new POST extra action. Because `archive` maps to member, `write_min_role` stays member and the 405/403 split is unchanged. The 409 message names the row actually locked (customer, not organization). `api_lock_conflict` turns only locked-database `OperationalError`s into 409. The concurrency scenario uses the same harness pattern as tests/concurrent_scenarios/tenancy.py.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "`lock_row(Customer, customer.pk)` is the first statement inside `atomic()`. The membership recheck (`select_for_update`) and the customer re-read come after it, and the SQL-order test confirms this. The already-archived check runs on the post-lock read, so the race loser deterministically gets 400 with no audit row; the concurrency test confirms this. The audit row is written in the same transaction as the save, and its snapshot is JSON-normalised and does not change after later edits (tested).",
+      "confidence": 0.85
+    }
+  ],
+  "weighted_average": 4.76,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The customer lock-conflict message constant is defined in customers/views.py instead of beside `ORGANIZATION_LOCKED` in tenancy/locking.py. The lock-conflict messages now live in two places, so later blocks (product, price, invoice) have no single convention to follow.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "customers/views.py:13 `CUSTOMER_LOCKED = \"The customer is being changed by another request. Try again.\"` vs tenancy/locking.py:15 `ORGANIZATION_LOCKED = \"The organization is being changed by another request. Try again.\"`; the existing customer create/PATCH views use `locking.ORGANIZATION_LOCKED` (customers/views.py:42,50).\nREJECTED: This is a style preference, not a defect. The spec only requires the archive action to be wrapped in `api_lock_conflict(\"The customer is being changed by another request. Try again.\")`, and the diff does exactly that with the exact required string. The build context lists the 409 bodies as per-row messages, and no project standard says they must sit together in `tenancy/locking.py`. `ORGANIZATION_LOCKED` lives in tenancy because the organization row belongs to tenancy. A customer-specific message defined next to the customer view that uses it is a reasonable choice. Moving it would not change behaviour or fix any spec deviation.",
+      "dimension": "Code Architecture",
+      "file_path": "customers/views.py",
+      "line": 13,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "inconsistent constant placement",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a style preference, not a defect. The spec only requires the archive action to be wrapped in `api_lock_conflict(\"The customer is being changed by another request. Try again.\")`, and the diff does exactly that with the exact required string. The build context lists the 409 bodies as per-row messages, and no project standard says they must sit together in `tenancy/locking.py`. `ORGANIZATION_LOCKED` lives in tenancy because the organization row belongs to tenancy. A customer-specific message defined next to the customer view that uses it is a reasonable choice. Moving it would not change behaviour or fix any spec deviation."
+    },
+    {
+      "claim": "`_reread` combines `select_related(\"organization\")` with `select_for_update()`. On a backend that supports row locks, this would also lock the joined organization row, because no `of=(\"self\",)` is given. SQLite ignores `select_for_update`, and the project requires SQLite, so this has no effect today.",
+      "severity": "Note",
+      "confidence": 0.2,
+      "evidence": "customers/services.py:43 `queryset.select_for_update().filter(...)` called at customers/services.py:98-102 with `Customer.objects.select_related(\"organization\")`.\nREJECTED: The reviewer admits this has no effect: SQLite ignores `select_for_update`, and the build context makes SQLite a fixed constraint that must not change. Under SQLite the real write lock is the `UPDATE` issued by `locking.lock_row(Customer, customer.pk)` before the re-read, as the block-statement test checks. A hypothetical lock on the organization row under another database is not a problem this block can have. The `select_related` only saves a query for `fresh.organization` in `record_event`.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "customers/services.py",
+      "line": 98,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "latent over-broad lock on non-SQLite backends",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The reviewer admits this has no effect: SQLite ignores `select_for_update`, and the build context makes SQLite a fixed constraint that must not change. Under SQLite the real write lock is the `UPDATE` issued by `locking.lock_row(Customer, customer.pk)` before the re-read, as the block-statement test checks. A hypothetical lock on the organization row under another database is not a problem this block can have. The `select_related` only saves a query for `fresh.organization` in `record_event`."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
