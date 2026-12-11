@@ -5,6 +5,9 @@ import django_filters
 from audit.models import AuditLog
 
 MAX_OBJECT_ID = 2**63 - 1
+# Leading zeros, then at most as many digits as MAX_OBJECT_ID has: int() never sees an
+# unbounded string, which Python refuses past 4300 digits.
+OBJECT_ID_PATTERN = re.compile(rf"0*([0-9]{{1,{len(str(MAX_OBJECT_ID))}}})")
 
 
 class AuditLogFilter(django_filters.FilterSet):
@@ -20,6 +23,7 @@ class AuditLogFilter(django_filters.FilterSet):
         fields = ("object_type", "object_id")
 
     def filter_object_id(self, queryset, name, value):
-        if not re.fullmatch(r"[0-9]+", value) or int(value) > MAX_OBJECT_ID:
+        match = OBJECT_ID_PATTERN.fullmatch(value)
+        if match is None or int(match[1]) > MAX_OBJECT_ID:
             return queryset.none()
-        return queryset.filter(object_id=int(value))
+        return queryset.filter(object_id=int(match[1]))

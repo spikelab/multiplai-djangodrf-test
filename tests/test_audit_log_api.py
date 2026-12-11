@@ -380,6 +380,32 @@ def test_object_id_at_the_largest_stored_integer_is_applied():
     assert body["results"][0]["id"] == row.pk
 
 
+def test_object_id_longer_than_int_accepts_gives_an_empty_page():
+    org = _acme()
+    owner = _member_of(org, "owner")
+    _audit_log().objects.create(
+        organization=org, actor=None, action="x", object_type="customer", object_id=1, data={}
+    )
+
+    response = _list(client_for(owner), f"?object_id={'9' * 5000}")
+
+    assert response.status_code == 200
+    assert response.json() == EMPTY_PAGE
+
+
+def test_object_id_with_many_leading_zeros_is_applied():
+    org = _acme()
+    owner = _member_of(org, "owner")
+    row = _audit_log().objects.create(
+        organization=org, actor=None, action="x", object_type="customer", object_id=1, data={}
+    )
+
+    body = _list(client_for(owner), f"?object_id={'0' * 5000}1").json()
+
+    assert body["count"] == 1
+    assert body["results"][0]["id"] == row.pk
+
+
 # --- delete snapshot through the API --------------------------------------------------------
 
 
