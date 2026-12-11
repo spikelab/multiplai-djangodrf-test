@@ -1,0 +1,147 @@
+{
+  "generated_at": "2026-12-11T13:15:34.227383+00:00",
+  "kind": "review",
+  "block": {
+    "number": 9,
+    "name": "Admins read the audit log"
+  },
+  "round": 1,
+  "head_sha": "a7ad3f8fabd595cef02743d4c2753c94b85d2ebf",
+  "reviewed_sha": "a7ad3f8fabd595cef02743d4c2753c94b85d2ebf",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "audit/views.py only declares its parts: serializer, filterset, min_roles and a scoped queryset. Tenant resolution and role mapping come from TenantViewSetMixin, with no override. audit imports only tenancy.roles and tenancy.viewsets, which tests/test_layering.py:20 allows (`\"audit\": {\"tenancy\", \"customers\", \"catalog\"}`). The roles use `Role.ADMIN`, not string literals. There is no dead code.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Every acceptance criterion has a test that asserts exact statuses and bodies (FORBIDDEN, NOT_FOUND, EMPTY_PAGE and `Method \"X\" not allowed.`). `_rows_snapshot()` checks that rows are unchanged after refused writes. The tests use no mocks. They go beyond the spec with the junk values `1e3` and `9223372036854775808`, the 2**63-1 boundary, ties on `created_at`, the query count, and 51-row pagination. One gap: no object_id longer than 4300 digits is tested (see findings).",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 9 scenario is implemented and tested. Admin and owner can read and members get 403. Rows come newest first, then by id descending. Results are scoped to the organization. Filters on stored values give an empty 200 for foreign, unknown or junk ids. Methods the route does not offer give 405 or 403 by role. Routes resolve with org_slug, and the 404 sweep covers all six endpoints. The only gap is a filter value longer than 4300 digits, which gives a 500. That comes from the spec's own prescribed check and is an edge case.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The viewset is registered on the shared tenant_router after the settings route. It reuses TenantGenericViewSet and the global DjangoFilterBackend and pagination settings. The delete-snapshot test runs the real membership DELETE service through the API and compares `data` with the captured serializer output.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The block is read-only and adds no write paths, so there is nothing to lock or recheck. Writes are refused before any handler runs, and tests/test_audit_log_api.py:425-468 checks that rows are unchanged. This dimension is mostly not applicable to the block.",
+      "confidence": 0.7
+    }
+  ],
+  "weighted_average": 4.745,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "In AuditLogFilter.filter_object_id, a value of more than 4300 digits passes the regex check, then `int(value)` raises ValueError and the request answers 500 instead of an empty 200 page.",
+      "severity": "Minor",
+      "confidence": 0.85,
+      "evidence": "audit/filters.py:23 `if not re.fullmatch(r\"[0-9]+\", value) or int(value) > MAX_OBJECT_ID:`. The regex has no length limit, and Python 3.12's int() refuses decimal strings over 4300 digits by default. Nothing in the method or in DjangoFilterBackend catches ValueError.",
+      "dimension": "Spec Compliance",
+      "file_path": "audit/filters.py",
+      "line": 23,
+      "reviewers": [],
+      "finding_id": "B09-R1-F1",
+      "defect_class": "unbounded input to int() conversion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "The object_id junk-value tests do not cover a value of more than 4300 digits, so nothing would catch a 500 on that path.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": "tests/test_audit_log_api.py:347-349 parametrize covers `[\"abc\", \"-1\", \"1.5\", \"99999999999999999999\", \"9223372036854775808\", \"1e3\"]` and nothing longer than 20 digits.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_audit_log_api.py",
+      "line": 347,
+      "reviewers": [],
+      "finding_id": "B09-R1-F2",
+      "defect_class": "missing boundary case",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "Unoffered methods on the read-only audit-log viewset give 405 to admins and owners and 403 to members and viewers. This comes from the base viewset's write_min_role fallback, with no special case in this viewset.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "audit/views.py:15 `min_roles = {\"list\": Role.ADMIN, \"retrieve\": Role.ADMIN}`. In tenancy/viewsets.py:47-49, `if self.action is None: return self.write_min_role()`, and lines 60-61 take the lowest read minimum when no unsafe actions exist. tests/test_audit_log_api.py:425-468 checks the outcomes.\nREJECTED: This reports no defect. It describes correct behaviour that the spec requires: 'Members and viewers get 403 on every method. Admins and owners get 405 on writes.' The diff sets `min_roles = {\"list\": Role.ADMIN, \"retrieve\": Role.ADMIN}`, and the block's Build section says the write minimum is therefore `admin`. Tests at lines 425-468 confirm both outcomes, so nothing needs fixing.",
+      "dimension": "Spec Compliance",
+      "file_path": "audit/views.py",
+      "line": 15,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "verified behaviour",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This reports no defect. It describes correct behaviour that the spec requires: 'Members and viewers get 403 on every method. Admins and owners get 405 on writes.' The diff sets `min_roles = {\"list\": Role.ADMIN, \"retrieve\": Role.ADMIN}`, and the block's Build section says the write minimum is therefore `admin`. Tests at lines 425-468 confirm both outcomes, so nothing needs fixing."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "In AuditLogFilter.filter_object_id, a value of more than 4300 digits passes the regex check, then `int(value)` raises ValueError and the request answers 500 instead of an empty 200 page.",
+      "severity": "Minor",
+      "confidence": 0.85,
+      "evidence": "audit/filters.py:23 `if not re.fullmatch(r\"[0-9]+\", value) or int(value) > MAX_OBJECT_ID:`. The regex has no length limit, and Python 3.12's int() refuses decimal strings over 4300 digits by default. Nothing in the method or in DjangoFilterBackend catches ValueError.",
+      "dimension": "Spec Compliance",
+      "file_path": "audit/filters.py",
+      "line": 23,
+      "reviewers": [],
+      "finding_id": "B09-R1-F1",
+      "defect_class": "unbounded input to int() conversion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "The object_id junk-value tests do not cover a value of more than 4300 digits, so nothing would catch a 500 on that path.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": "tests/test_audit_log_api.py:347-349 parametrize covers `[\"abc\", \"-1\", \"1.5\", \"99999999999999999999\", \"9223372036854775808\", \"1e3\"]` and nothing longer than 20 digits.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_audit_log_api.py",
+      "line": 347,
+      "reviewers": [],
+      "finding_id": "B09-R1-F2",
+      "defect_class": "missing boundary case",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
