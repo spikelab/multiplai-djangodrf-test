@@ -110,3 +110,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   `audit_membership_deleted` deletes the membership row itself after capturing its id and data, so `delete_model` and `delete_queryset` never call `obj.delete()` directly. The spec's wording ("`delete_model` calls `audit_membership_deleted`") fits this, but it doesn't say that the recorder does the delete.
+
+## Block 11 — Operators view customers, catalogue and audit rows in Django admin; prices stay immutable (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  A 4-letter currency such as `USDX` on the Price add page is refused by the model's `max_length=3` with Django's "Ensure this value has at most 3 characters (it has 4)." before `clean_currency` runs. The spec requires the API message "Currency must be a 3-letter code.", so the form's currency field must not apply its own max-length check first. The block's build list doesn't mention this. The fresh-clone and "git diff main" criteria are left to the reviewer and the existing test_migrations.py and test_smoke.py; no new test covers them.
