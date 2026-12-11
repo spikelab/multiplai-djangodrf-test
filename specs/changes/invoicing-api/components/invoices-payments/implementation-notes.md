@@ -60,3 +60,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   `Payment.organization` has `related_name="payments"`, which the spec's field list doesn't mention. I left it alone because removing it would mean a new migration.
+
+## Block 6 — Refunds limited by their payment (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  (1) The spec doesn't say what happens when a payment is deleted between validation and the transaction. I assumed the refund gets 400 `{"payment": [Invalid pk]}` (step 3). (2) Admin registration for `Refund`, required by invoicing-wiring, is not tested here because no `admin.py` exists in `invoicing` or `payments` yet. (3) The existing `make_payment` body is not `ruff format`-clean. I left it unchanged because CI only runs `ruff check`.

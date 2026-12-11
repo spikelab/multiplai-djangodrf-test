@@ -112,3 +112,22 @@ def make_payment(invoice=None, **kw):
     type(invoice).objects.filter(pk=invoice.pk).update(amount_paid=F("amount_paid") + kw["amount"])
     invoice.refresh_from_db()
     return payment
+
+
+def make_refund(payment=None, **kw):
+    """A refund of `payment` (a new payment by default), raising its invoice's `amount_refunded`
+    with an `F()` update; the payment's cached invoice is refreshed."""
+    from django.db.models import F
+
+    refund_model = getattr(require("payments.models"), "Refund", None)
+    assert refund_model is not None, "Implement payments.models.Refund"
+    payment = payment or make_payment()
+    kw.setdefault("amount", 50)
+    kw.setdefault("reason", "Refund")
+    refund = refund_model.objects.create(organization=payment.organization, payment=payment, **kw)
+    invoice = payment.invoice
+    type(invoice).objects.filter(pk=invoice.pk).update(
+        amount_refunded=F("amount_refunded") + kw["amount"]
+    )
+    invoice.refresh_from_db()
+    return refund

@@ -43,3 +43,14 @@ def assert_invoice_consistent(invoice) -> None:
 
     paid = fresh.payments.aggregate(s=Sum("amount"))["s"] if apps.is_installed("payments") else 0
     assert fresh.amount_paid == (paid or 0), (fresh.amount_paid, paid)
+    # Before the Refund model exists no refund rows can exist, so nothing may have been refunded.
+    try:
+        refund_model = apps.get_model("payments", "Refund")
+    except LookupError:
+        refund_model = None
+    refunded = (
+        refund_model.objects.filter(payment__invoice=fresh).aggregate(s=Sum("amount"))["s"]
+        if refund_model is not None
+        else 0
+    )
+    assert fresh.amount_refunded == (refunded or 0), (fresh.amount_refunded, refunded)

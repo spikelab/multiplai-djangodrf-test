@@ -95,6 +95,14 @@ def _payment(org):
     return "post", f"/api/orgs/{org.slug}/payments/", payload
 
 
+def _refund(org):
+    from tests.factories import make_payment
+
+    payment = make_payment(invoice=_open_invoice(org), amount=1000)
+    payload = {"payment": payment.pk, "amount": 100, "reason": "Duplicate charge"}
+    return "post", f"/api/orgs/{org.slug}/refunds/", payload
+
+
 # (builder, minimum role): builder(org) -> (method, url, payload)
 CASES = [
     pytest.param(_invoice_create, "member", id="invoice-create"),
@@ -107,6 +115,7 @@ CASES = [
     pytest.param(_void, "admin", id="void"),
     pytest.param(_mark_uncollectible, "admin", id="mark-uncollectible"),
     pytest.param(_payment, "member", id="payment"),
+    pytest.param(_refund, "admin", id="refund"),
 ]
 
 
