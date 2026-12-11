@@ -1,0 +1,139 @@
+{
+  "generated_at": "2026-12-11T16:14:02.980006+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 1,
+    "name": "Draft invoices: create, read, PATCH and DELETE under the tenant router"
+  },
+  "round": 2,
+  "head_sha": "fc7366149fb906e80386a6a330d10f3189306a70",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "`invoicing` imports only tenancy, customers and catalog (via `catalog.fields`). test_layering's ALLOWED['invoicing'] matches the spec. Views are thin: they validate with the write serializer, make one service call inside `api_lock_conflict`, and respond with `_read()` through `InvoiceReadSerializer`. The lock \u2192 recheck \u2192 re-read sequence exists once, in `lock_invoice`. `_lock_draft` and `_invoiceable_customer` share the draft and customer checks between services. One possible smell: `InvoiceViewSet.partial_update` (views.py:56-60) repeats the body of `PatchUpdateMixin.partial_update` (tenancy/viewsets.py:98-102) only to change the response serializer. The implementation notes explain why, and `catalog/views.py:75-80` already overrides `partial_update` the same way.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Tests check exact status codes and bodies, the 22-key and 11-key sets, a fresh DB read after each write, and unchanged `_state()` on each refusal. Lock order is checked with `block_statements` plus a `select_for_update` spy. Races are driven by hooks at the named points, and the locked-DB parametrization covers create, PATCH and DELETE. One coverage gap: the PATCH lock-order test sends only `discount_percent`, so the customer re-read in `update_draft` (spec: 'every SELECT of ... the customer ... comes after that UPDATE') is never captured.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 1 acceptance item is implemented and tested: create defaults and 201 body, currency required, lower case normalised and bad codes refused, the discount range and decimal-place messages, archived and foreign customers on create and PATCH, the since-archived current customer allowed, server-set keys ignored, 409 DRAFT_ONLY on an open invoice, delete cascades to lines, PUT returns 405 for member, admin and owner and 403 for a viewer, a beta owner gets 404, customer PROTECT, lock-first, hook races, and the locked DB. Discount recomputation is deferred, which the implementer declared and which matches Block 2's spec ('update_draft from Block 1 now calls recalculate_totals when discount_percent changes').",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "`invoicing` is appended right after `audit` in INSTALLED_APPS, and the router entry `tenant_router.register(\"invoices\", InvoiceViewSet, basename=\"invoices\")` is in place. The viewset inherits `TenantGenericViewSet` and `PatchUpdateMixin`. The migration matches the models; the implementer reports the full suite (472) green and tests/test_migrations.py exists. The interface signatures for `lock_invoice`, `build_invoice`, `create_invoice`, `update_draft`, `delete_draft` and `make_invoice` match the declared contracts that later blocks consume.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Each of the three draft operations runs in one `transaction.atomic`, with `lock_row` as the first in-block statement, then `recheck_caller`, then the fresh `select_for_update` re-read. Every check uses the fresh read: `fresh.status`, `fresh.customer_id`, and the fresh customer's `archived_at`. The passed-in instance supplies only its pk and organization_id. The locked DB maps to a 409 through `api_lock_conflict`, and other OperationalErrors pass through. Amount fields are `PositiveBigIntegerField`. No money math happens in this block.",
+      "confidence": 0.85
+    }
+  ],
+  "weighted_average": 4.655,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The PATCH lock-order test sends only `discount_percent`, so the customer re-read that `update_draft` makes when the customer changes is never captured. The spec's 'every SELECT of the ... customer ... comes after that UPDATE' therefore has no test for draft PATCH. The code itself is correct: `_invoiceable_customer` runs inside the atomic block after `lock_invoice`. To close the gap, add a parametrized case that PATCHes `{\"customer\": other.pk}` and include `customers_customer` in `reads`.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_invoice_drafts.py `test_patch_and_delete_take_the_invoice_write_lock_first`: `response = client.patch(_url(draft), {\"discount_percent\": \"50\"})` with `reads` = `[\"tenancy_membership\", \"invoicing_invoice\"]`. invoicing/services.py:98-102 is the customer re-read path that this test never runs.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_drafts.py",
+      "line": 749,
+      "reviewers": [],
+      "finding_id": "B01-R2-F1",
+      "defect_class": "lock-order coverage gap",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`InvoiceViewSet.partial_update` repeats the body of `PatchUpdateMixin.partial_update` (get_object \u2192 validate partial \u2192 perform_update) only to answer with the read serializer instead of the write serializer. This is possible Duplicated Code: a later change to the mixin's flow would not reach this override.",
+      "severity": "Note",
+      "confidence": 0.45,
+      "evidence": "invoicing/views.py:56-60 `serializer = self.get_serializer(self.get_object(), data=request.data, partial=True)` / `serializer.is_valid(raise_exception=True)` / `self.perform_update(serializer)` / `return Response(self._read(serializer.instance))` vs tenancy/viewsets.py:98-102, which is the same except it returns `Response(serializer.data)`. The implementation notes declare the override, and catalog/views.py:75-80 also overrides partial_update.\nREJECTED: This restates rejected finding B01-R1-X1: the same partial_update override at invoicing/views.py:56, with the same Duplicated Code concern. The spec requires the view to validate with InvoiceUpdateSerializer and respond with InvoiceReadSerializer. PatchUpdateMixin responds with the serializer it validated with, so an override is needed, and this one still goes through perform_update. Removing the copy would mean changing tenancy/viewsets.py, which belongs to another component.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/views.py",
+      "line": 56,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible Duplicated Code",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates rejected finding B01-R1-X1: the same partial_update override at invoicing/views.py:56, with the same Duplicated Code concern. The spec requires the view to validate with InvoiceUpdateSerializer and respond with InvoiceReadSerializer. PatchUpdateMixin responds with the serializer it validated with, so an override is needed, and this one still goes through perform_update. Removing the copy would mean changing tenancy/viewsets.py, which belongs to another component."
+    },
+    {
+      "claim": "Until Block 2 lands, `update_draft` stores a new `discount_percent` without recomputing line or invoice amounts. A draft that already has lines therefore keeps stale `discount` and `total` values after a PATCH. This was declared, and Block 2's spec makes `update_draft` call `recalculate_totals`, so it is not a defect of this block.",
+      "severity": "Note",
+      "confidence": 0.7,
+      "evidence": "invoicing/services.py:103-105 `if \"discount_percent\" in data: fresh.discount_percent = data[\"discount_percent\"]; changed.append(\"discount_percent\")`. implementation-notes.md: 'update_draft only stores the new percentage.'\nREJECTED: The finding itself says this is not a defect of this block. Block 1's spec for update_draft asks only that it store the field with update_fields and says nothing about recomputing amounts. recalculate_totals arrives in Block 2, which wires it into update_draft. The deferral is recorded in implementation-notes.md. Asking for the recompute now would restate a later block's spec rather than point to a deviation in this one.",
+      "dimension": "Spec Compliance",
+      "file_path": "invoicing/services.py",
+      "line": 103,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "declared deferral",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The finding itself says this is not a defect of this block. Block 1's spec for update_draft asks only that it store the field with update_fields and says nothing about recomputing amounts. recalculate_totals arrives in Block 2, which wires it into update_draft. The deferral is recorded in implementation-notes.md. Asking for the recompute now would restate a later block's spec rather than point to a deviation in this one."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The PATCH lock-order test sends only `discount_percent`, so the customer re-read that `update_draft` makes when the customer changes is never captured. The spec's 'every SELECT of the ... customer ... comes after that UPDATE' therefore has no test for draft PATCH. The code itself is correct: `_invoiceable_customer` runs inside the atomic block after `lock_invoice`. To close the gap, add a parametrized case that PATCHes `{\"customer\": other.pk}` and include `customers_customer` in `reads`.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_invoice_drafts.py `test_patch_and_delete_take_the_invoice_write_lock_first`: `response = client.patch(_url(draft), {\"discount_percent\": \"50\"})` with `reads` = `[\"tenancy_membership\", \"invoicing_invoice\"]`. invoicing/services.py:98-102 is the customer re-read path that this test never runs.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_drafts.py",
+      "line": 749,
+      "reviewers": [],
+      "finding_id": "B01-R2-F1",
+      "defect_class": "lock-order coverage gap",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B01-R1-F1",
+      "status": "resolved",
+      "evidence": "tests/test_settings.py:112-118 now slices `apps[: len(TENANT_FOUNDATION_APPS)]` and asserts it equals the exact 13-entry foundation list, then asserts `appended == LATER_COMPONENT_APPS[: len(appended)]`. An app inserted anywhere in the foundation (for example between 'rest_framework.authtoken' and 'tenancy') shifts the slice and fails, and an unexpected appended app also fails. The exact-pin guarantee is restored while R1's appends are still allowed."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

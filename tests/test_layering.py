@@ -1,15 +1,15 @@
 """The import graph of the tenant-foundation apps, read with `ast` (no import-linter dependency).
 
-Layers: tenancy <- customers, catalog <- audit. Any app may import `audit.services` for its
-`record_event` calls.
+Layers: tenancy <- customers, catalog <- audit <- invoicing <- payments. Any app may import
+`audit.services` for its `record_event` calls.
 """
 
 import ast
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-PACKAGES = ("tenancy", "customers", "catalog", "audit")
-FIRST_PARTY = (*PACKAGES, "invoicing", "payments", "subscriptions", "webhooks")
+PACKAGES = ("tenancy", "customers", "catalog", "audit", "invoicing", "payments")
+FIRST_PARTY = (*PACKAGES, "subscriptions", "webhooks")
 SANCTIONED = "audit.services"
 
 # Other first-party packages each package may import, besides itself and audit.services.
@@ -18,6 +18,8 @@ ALLOWED = {
     "customers": {"tenancy"},
     "catalog": {"tenancy"},
     "audit": {"tenancy", "customers", "catalog"},
+    "invoicing": {"tenancy", "customers", "catalog", "audit"},
+    "payments": {"tenancy", "customers", "catalog", "audit", "invoicing"},
 }
 
 

@@ -1,0 +1,98 @@
+{
+  "generated_at": "2026-12-11T16:33:51.867017+00:00",
+  "kind": "review",
+  "block": {
+    "number": 3,
+    "name": "Finalize: numbering, dates, zero-total settlement and audit"
+  },
+  "round": 1,
+  "head_sha": "6423ee5c47a38708acf0875d1b2d11af3ff8dc12",
+  "reviewed_sha": "6423ee5c47a38708acf0875d1b2d11af3ff8dc12",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Finalize reuses `lock_invoice` (services.py:339). `settle_if_due` is the only place an invoice becomes paid (services.py:271). Messages live in `invoicing/messages.py` (TRANSITION_REFUSED, NO_LINES). `InvoiceStateConflict` subclasses `tenancy.exceptions.Conflict`. Statuses are `InvoiceStatus` members. `bump_sequence` is module-level. Small private helpers (`_record_invoice_event`, `_ensure_sequence`, `_issue`) keep `finalize_invoice` readable. The view is thin. Imports respect `ALLOWED`.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Exact JSON bodies (NO_LINES, the TRANSITION_REFUSED variants, FORBIDDEN, DRAFT_ONLY). Refusals check that status, number, dates, sequence row and audit count are unchanged. `assert_invoice_consistent` runs on the money paths. Lock order is proven through captured SQL plus a spy that checks `in_atomic_block` and UPDATE-first ordering. Hook races fire at the named points. The three file-based races go through `run_scenario`. The only mock is `bump_sequence` raising, and that test still checks DB state. The added locked-DB case is purely additive.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 3 acceptance scenario has code and a matching test: transition, numbering (consecutive, per-org, duplicate IntegrityError, OneToOne IntegrityError, reseed from max, first row, deleted number not reissued), the empty draft gets 400, non-drafts get 409, dates (frozen clock, changed terms, explicit issued_at), zero total and full discount go to paid with two audit rows, null and admin actors, archived customer and deactivated price, roles, lock order, hook races, locked DB at both the service and the API, and the file-based races. InvoiceSequence lands in the regenerated 0001_initial and no 0002_invoicesequence is added.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Interfaces match their declared signatures: `finalize_invoice(invoice, *, actor, issued_at=None, require_role=None)`, `settle_if_due(invoice, *, actor)`, `bump_sequence(organization_id) -> int`. `InvoiceSequence` uses a OneToOne with PROTECT to `tenancy.Organization` and `last_number` is a PositiveIntegerField(default=0). The migration is regenerated in 0001_initial, so payments' later dependency on (`invoicing`, `0001_initial`) holds. The audit `data` reuses `InvoiceReadSerializer`. The reported full suite is 621 passed.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The write lock (`lock_row` UPDATE) comes first, then the recheck, then the `select_for_update` re-read, all inside one atomic block. The sequence is read and created after the lock, and the increment is an F() update. The audit row is written in the same transaction. `OperationalError` is never caught in the service (services.py:325-356 has no try/except), and the view maps it through `api_lock_conflict`. The refusals (409, 400) are raised before anything is written, so no number is used and no audit row is created.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 5.0,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 5.0"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "`bump_sequence` is a public interface (other blocks may patch it or call it), but if the organization has no InvoiceSequence row it raises `InvoiceSequence.DoesNotExist` from `.get()`. The `update` before it has already matched 0 rows and done nothing silently. Finalize always calls `_ensure_sequence` first, so the current code path is safe. The precondition is only implied by the docstring.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "invoicing/services.py:287-291: `sequence.update(last_number=F(\"last_number\") + 1)` then `return sequence.values_list(\"last_number\", flat=True).get()`. Its only caller, `_issue` (services.py:314-315), calls `_ensure_sequence(organization_id)` first.\nREJECTED: The code does what the spec says. Step 4 creates the missing sequence row before step 5 calls `bump_sequence`, which runs `update(last_number=F(\"last_number\") + 1)` and reads the value back. `_issue` keeps that order (services.py:314-315), and Block 10 seeds sequence rows for existing organizations. Raising `DoesNotExist` when the row is missing is an honest failure, not a silent one: a missing row is a caller bug, and the error is not swallowed. The test that patches `bump_sequence` replaces it outright, so it never depends on that path. The reviewer names no deviation and no failing path, so this is not a defect.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/services.py",
+      "line": 287,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "implicit precondition on public helper",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The code does what the spec says. Step 4 creates the missing sequence row before step 5 calls `bump_sequence`, which runs `update(last_number=F(\"last_number\") + 1)` and reads the value back. `_issue` keeps that order (services.py:314-315), and Block 10 seeds sequence rows for existing organizations. Raising `DoesNotExist` when the row is missing is an honest failure, not a silent one: a missing row is a caller bug, and the error is not swallowed. The test that patches `bump_sequence` replaces it outright, so it never depends on that path. The reviewer names no deviation and no failing path, so this is not a defect."
+    },
+    {
+      "claim": "`_ensure_sequence` parses every existing number with `int(number[4:])`. It assumes every non-null `Invoice.number` follows `INV-NNNNNN`, and nothing in the database enforces that format. Today numbers are only assigned by finalize, and the spec makes admin view-only, so the risk is theoretical.",
+      "severity": "Note",
+      "confidence": 0.25,
+      "evidence": "invoicing/services.py:302-305: `last_number=max((int(number[4:]) for number in used), default=0)`. The spec gives the same formula (\"max(int(n[4:]) over the organization's non-null numbers, default 0)\").\nREJECTED: This repeats the spec instead of finding a deviation from it. Step 4 gives the formula literally as `max(int(n[4:]) over the organization's non-null numbers, default 0)`. The build fixes the number format as `f\"INV-{n:06d}\"`, and only finalize assigns numbers. The reviewer agrees the risk is theoretical.",
+      "dimension": "Concurrency & Money Integrity",
+      "file_path": "invoicing/services.py",
+      "line": 304,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unvalidated parse of stored format",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This repeats the spec instead of finding a deviation from it. Step 4 gives the formula literally as `max(int(n[4:]) over the organization's non-null numbers, default 0)`. The build fixes the number format as `f\"INV-{n:06d}\"`, and only finalize assigns numbers. The reviewer agrees the risk is theoretical."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

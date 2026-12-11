@@ -1,0 +1,115 @@
+{
+  "generated_at": "2026-12-11T17:10:39.440268+00:00",
+  "kind": "review",
+  "block": {
+    "number": 9,
+    "name": "Invoice list filters and a constant query count"
+  },
+  "round": 1,
+  "head_sha": "781981026de2c46c6dd41003b407cb9b4f6b73ee",
+  "reviewed_sha": "781981026de2c46c6dd41003b407cb9b4f6b73ee",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "invoicing/filters.py imports only `django_filters` and `invoicing.models`, which is within ALLOWED['invoicing'] in tests/test_layering.py:21. The view change is one declarative attribute. The filter module mirrors the existing customers/payments filter modules, including the comment convention for id filters. Statuses come from `InvoiceStatus.choices` rather than literals. No smells found.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests drive every filter through real HTTP requests and assert exact id lists in `-id` order, exact counts and the exact EMPTY_PAGE body. The date tests hit the inclusive 23:59:59Z edge. The query-count test checks real balances. The declared test change (form-field check to widget-suffix check) is valid: `DateFromToRangeFilter` creates a single `issued_at` form field whose `DateRangeWidget.suffixes` are ('after', 'before'). The behavioural tests still exercise `issued_at_after`/`issued_at_before` end to end, so the bar was not lowered. Small gaps: no negative case for an invalid `status` value or a non-numeric `customer` (neither is spec'd), and the 1-invoice baseline is measured with CaptureQueriesContext rather than `django_assert_num_queries`.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "All three filter scenarios and the query-count scenario are implemented and tested. Status+customer gives exactly X's open invoices (test lines 89-107). Foreign and unknown customers each give 200 with an identical EMPTY_PAGE (lines 124-141). The date range keeps exactly the 03-01 and 03-31 invoices, including 23:59:59Z (lines 145-156). The query count is equal for 1 and 10 invoices with movements (lines 180-209). `get_queryset()` already matches the planned queryset (views.py:86-91), as the test_writer note records.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The filter uses the global `DEFAULT_FILTER_BACKENDS` (config/settings.py:96) with no local override. The viewset keeps `TenantGenericViewSet` and its org-scoped queryset. Pagination is unchanged (the test sees `count`/`next`/`previous`). The tests use the factories as the interface signatures declare them: `make_payment(invoice=\u2026)`, `make_refund(payment=\u2026)`, `make_credit_note(invoice=\u2026)`, `make_line(invoice=\u2026)`. The GREEN run reports 794 passed.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "This block is read-only. It adds no writes, locks or money math, and it touches no service or lock path. The query-count test confirms that stored balances match the movements created through the factories (300/200/100).",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 4.9,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.9"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The declared post-RED test change to `test_viewset_uses_the_invoice_filter` keeps the original intent and does not weaken the test.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "tests/test_invoice_lists.py:81-87 now asserts `{\"status\", \"customer\", \"issued_at\"} <= set(fields)` and that `fields[\"issued_at\"].widget.suffixes` produce exactly {issued_at_after, issued_at_before}. django-filter's `DateFromToRangeFilter` uses `DateRangeField` with `DateRangeWidget(suffixes=['after','before'])`, so the original form-field check could never pass against the spec'd filter. The parameter names are also exercised over HTTP at lines 152-154 and 167-168.\nREJECTED: This finding reports no defect. It confirms the post-RED change is sound. DateFromToRangeFilter gives one form field, `issued_at`, whose DateRangeWidget has suffixes after/before. The implementer's note in implementation-notes.md records exactly this. The test still pins all three filters and both parameter names, and lines 152-154 and 167-168 exercise them over HTTP. The observation is correct, but there is nothing to fix.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_lists.py",
+      "line": 82,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "declared test change (verified sound)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding reports no defect. It confirms the post-RED change is sound. DateFromToRangeFilter gives one form field, `issued_at`, whose DateRangeWidget has suffixes after/before. The implementer's note in implementation-notes.md records exactly this. The test still pins all three filters and both parameter names, and lines 152-154 and 167-168 exercise them over HTTP. The observation is correct, but there is nothing to fix."
+    },
+    {
+      "claim": "The query-count test measures the 1-invoice run with `CaptureQueriesContext` and only the 10-invoice run with `django_assert_num_queries`. The spec wording says `django_assert_num_queries` measures both runs.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "tests/test_invoice_lists.py:186 `with CaptureQueriesContext(connection) as one:` then line 195 `with django_assert_num_queries(len(one.captured_queries)):`. The check is the same (equal counts), so the scenario's THEN is met. Only the tool used for the first measurement differs from the scenario text.\nREJECTED: This is a wording difference, not a behavioural one. The acceptance criterion is that both runs use the same number of queries. Line 186 captures the 1-invoice count with CaptureQueriesContext, and line 195 asserts the 10-invoice run against it with django_assert_num_queries. That enforces exact equality, and django_assert_num_queries is built on CaptureQueriesContext anyway. Using django_assert_num_queries for the first run would mean hard-coding a query count. That is more brittle and checks the same property no better.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_lists.py",
+      "line": 186,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "test wording drift from spec",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a wording difference, not a behavioural one. The acceptance criterion is that both runs use the same number of queries. Line 186 captures the 1-invoice count with CaptureQueriesContext, and line 195 asserts the 10-invoice run against it with django_assert_num_queries. That enforces exact equality, and django_assert_num_queries is built on CaptureQueriesContext anyway. Using django_assert_num_queries for the first run would mean hard-coding a query count. That is more brittle and checks the same property no better."
+    },
+    {
+      "claim": "There is no negative test for malformed filter values (`?status=bogus` or `?customer=abc`). With `DjangoFilterBackend` these give 400 with a field-keyed error, and that behaviour is unpinned. The spec does not define it, so this is coverage, not compliance.",
+      "severity": "Minor",
+      "confidence": 0.3,
+      "evidence": "invoicing/filters.py:7 `ChoiceFilter(choices=InvoiceStatus.choices)` and :9 `NumberFilter(field_name=\"customer_id\")` reject invalid input through form validation. No test in tests/test_invoice_lists.py sends an invalid value.\nREJECTED: The block spec defines no behaviour for malformed `status` or `customer` values. Its only error-path requirement is that a foreign or unknown customer id gives an empty 200 page, and lines 127-145 test that. The 400 for invalid input is stock django-filter/DRF behaviour. Pinning it would add a contract the spec does not ask for. The reviewer itself calls this coverage rather than compliance.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_lists.py",
+      "line": 110,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "missing negative case",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The block spec defines no behaviour for malformed `status` or `customer` values. Its only error-path requirement is that a foreign or unknown customer id gives an empty 200 page, and lines 127-145 test that. The 400 for invalid input is stock django-filter/DRF behaviour. Pinning it would add a contract the spec does not ask for. The reviewer itself calls this coverage rather than compliance."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

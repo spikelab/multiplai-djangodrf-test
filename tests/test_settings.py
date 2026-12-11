@@ -89,19 +89,30 @@ def test_database_path_follows_django_db_path(tmp_path):
     assert result.stdout.strip() == db_path
 
 
-def test_installed_apps_are_complete_for_the_tenant_foundation():
-    assert list(settings.INSTALLED_APPS) == [
-        "django.contrib.admin",
-        "django.contrib.auth",
-        "django.contrib.contenttypes",
-        "django.contrib.sessions",
-        "django.contrib.messages",
-        "django.contrib.staticfiles",
-        "rest_framework",
-        "django_filters",
-        "rest_framework.authtoken",
-        "tenancy",
-        "customers",
-        "catalog",
-        "audit",
-    ]
+TENANT_FOUNDATION_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "rest_framework",
+    "django_filters",
+    "rest_framework.authtoken",
+    "tenancy",
+    "customers",
+    "catalog",
+    "audit",
+]
+
+
+LATER_COMPONENT_APPS = ["invoicing", "payments", "subscriptions", "webhooks"]
+
+
+def test_installed_apps_are_the_tenant_foundation_then_later_apps_in_order():
+    # Later components append their own apps (plan R1), so the list is the
+    # exact foundation followed by a leading slice of the later apps' order.
+    apps = list(settings.INSTALLED_APPS)
+    foundation, appended = apps[: len(TENANT_FOUNDATION_APPS)], apps[len(TENANT_FOUNDATION_APPS) :]
+    assert foundation == TENANT_FOUNDATION_APPS
+    assert appended == LATER_COMPONENT_APPS[: len(appended)]

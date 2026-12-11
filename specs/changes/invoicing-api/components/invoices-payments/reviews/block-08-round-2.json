@@ -1,0 +1,164 @@
+{
+  "generated_at": "2026-12-11T17:07:39.470717+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 8,
+    "name": "Django admin: view-only invoicing records and the guarded draft delete"
+  },
+  "round": 2,
+  "head_sha": "dbd5dde98a2495a69d021eaab2699ea2f86132f5",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The draft delete goes through the shared `invoicing.services.lock_invoice` instead of hand-rolling lock \u2192 re-read. `ViewOnlyAdmin` is reused by payments/admin.py. Statuses use `InvoiceStatus.DRAFT`. The locked message comes from `invoicing.messages.INVOICE_LOCKED`. The imports obey tests/test_layering.py `ALLOWED` (invoicing \u2192 tenancy only; payments \u2192 invoicing). One small note: the success message at line 98 is an inline f-string. It copies Django's admin wording rather than a domain message.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "All ten acceptance scenarios have tests that assert status, redirect target, fresh DB state, row counts and audit counts. Lock order is proven with `block_statements`, and the locked-DB test asserts the template, the message and unchanged state. Gaps: the bulk-delete POSTs (tests/test_admin_invoicing.py:226-228, 236-239) never assert a response status, and nothing tests the new protected/perms_needed refusal branch (invoicing/admin.py:86-88).",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 8 item is implemented as specified: the view-only base with `delete_selected` removed, six registrations with no inlines, `InvoiceAdmin.has_delete_permission` exactly as specified, the `get_deleted_objects` discard, and the POST-only override. The POST follows the spec's order: read \u2192 missing redirect \u2192 403 \u2192 hook \u2192 atomic { lock_row, fresh read, missing redirect / 403 / delete } \u2192 changelist redirect. A locked DB gives a 409 using the template path the spec names, which extends `admin/base_site.html`. The one deviation (`lock_invoice` instead of a direct `lock_row` call) gives the same SQL order and is recorded in the implementation notes.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "All six models are registered (invoicing/admin.py:47,121,127; payments/admin.py:9,15,21). The test calls `call_command(\"check\", fail_level=\"WARNING\")`. The block consumes `lock_invoice`, `INVOICE_LOCKED`, `InvoiceStatus` and the factories as its interfaces declare. The template sits under invoicing/templates/admin/invoicing/invoice/, so app-directory template loading finds it. This fixes the SURPRISE from an earlier block: payments/admin.py was missing.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The write lock is the first statement in the atomic block (via `lock_invoice` \u2192 `locking.lock_row`). The status check uses only the fresh read. `log_deletions` and `delete()` run in the same transaction, so `PermissionDenied` and `_InvoiceGone` both roll back. A locked DB becomes a 409 page, never a 500, and any other OperationalError is re-raised. A finalize that commits first gives 403 with nothing deleted.",
+      "confidence": 0.85
+    }
+  ],
+  "weighted_average": 4.71,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [
+    "invoicing/admin.py:85-88 adds a check that the spec does not list. Inside the transaction, `get_deleted_objects([fresh], request)` is re-run, and the view raises `PermissionDenied` (403) when `perms_needed or protected`. This resolves the earlier 500-on-ProtectedError finding, but Django's own view handles a protected dependent differently: it re-renders the 'Cannot delete' page with status 200."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The new protected/perms_needed refusal branch has no test, and the bulk-delete POSTs never assert a response status. A regression in those paths would only show up as unchanged row counts.",
+      "severity": "Minor",
+      "confidence": 0.4,
+      "evidence": "tests/test_admin_invoicing.py:226-228 and 236-239 call `admin_client.post(changelist, {\"action\": \"delete_selected\", ...})` and ignore the response. No test creates a draft with a PROTECTed dependent and POSTs its delete (invoicing/admin.py:86-88).",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_admin_invoicing.py",
+      "line": 226,
+      "reviewers": [],
+      "finding_id": "B08-R2-F1",
+      "defect_class": "untested refusal branch",
+      "other_locations": [
+        "tests/test_admin_invoicing.py:236",
+        "invoicing/admin.py:87"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`InvoiceAdmin.has_delete_permission` replaces Django's model-permission check (`request.user.has_perm('invoicing.delete_invoice')`) instead of combining with it. Any active staff user who can reach the admin can delete any draft invoice, even with no invoicing permissions at all. The spec dictates this exact body, so this is a spec-level gap, not an implementation error.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "invoicing/admin.py:53-54 `def has_delete_permission(self, request, obj=None): return obj is not None and obj.status == InvoiceStatus.DRAFT`. Django's default `ModelAdmin.has_delete_permission` checks `request.user.has_perm(...)`. `AdminSite.has_permission` only requires `is_active and is_staff`. The tests only use a superuser, so they cannot detect this.\nREJECTED: This restates B08-R1-X1. The block spec prescribes the exact body `return obj is not None and obj.status == InvoiceStatus.DRAFT`, and invoicing/admin.py:53-54 matches it word for word. The reviewer itself calls this a spec-level gap rather than an implementation error. If staff permission scoping matters, it belongs against the spec, not this block's diff.",
+      "dimension": "Spec Compliance",
+      "file_path": "invoicing/admin.py",
+      "line": 54,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "authorization check dropped by override",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B08-R1-X1. The block spec prescribes the exact body `return obj is not None and obj.status == InvoiceStatus.DRAFT`, and invoicing/admin.py:53-54 matches it word for word. The reviewer itself calls this a spec-level gap rather than an implementation error. If staff permission scoping matters, it belongs against the spec, not this block's diff."
+    },
+    {
+      "claim": "If a draft has a PROTECTed dependent or is missing a permission, the custom POST path returns a bare 403. Django's own delete view instead re-renders its 'Cannot delete' page listing the protected objects. This is better than the earlier 500, but the operator is not told why the delete was refused.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "invoicing/admin.py:86-88 `_, _, perms_needed, protected = self.get_deleted_objects([fresh], request)` / `if perms_needed or protected: raise PermissionDenied`. Compare django/contrib/admin/options.py:2244 `if request.POST and not protected:`, which falls through to render the page with `perms_lacking`/`protected`.\nREJECTED: The diff now resolves B08-R1-F1. invoicing/admin.py:86-88 calls `get_deleted_objects` on the fresh row and raises `PermissionDenied` before `fresh.delete()`, so a draft with a PROTECTed dependent no longer causes a 500. The spec refuses a disallowed delete with 403 / `PermissionDenied` (step 1 and step 3) and asks for no explanatory 'Cannot delete' page on the POST path. The GET path still shows Django's page with `perms_lacking` and `protected`, so the operator can see why before posting. Wanting a richer POST refusal page is a UX preference beyond the spec, not a defect.",
+      "dimension": "Spec Compliance",
+      "file_path": "invoicing/admin.py",
+      "line": 87,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "uninformative refusal response",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The diff now resolves B08-R1-F1. invoicing/admin.py:86-88 calls `get_deleted_objects` on the fresh row and raises `PermissionDenied` before `fresh.delete()`, so a draft with a PROTECTed dependent no longer causes a 500. The spec refuses a disallowed delete with 403 / `PermissionDenied` (step 1 and step 3) and asks for no explanatory 'Cannot delete' page on the POST path. The GET path still shows Django's page with `perms_lacking` and `protected`, so the operator can see why before posting. Wanting a richer POST refusal page is a UX preference beyond the spec, not a defect."
+    },
+    {
+      "claim": "The success message is a hard-coded, untranslated f-string. It copies Django's `'The %(name)s \u201c%(obj)s\u201d was deleted successfully.'` instead of using gettext or a shared constant.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "invoicing/admin.py:98 `self.message_user(request, f\"The {opts.verbose_name} \u201c{obj}\u201d was deleted successfully.\")`\nREJECTED: This is a style preference. Nothing in the spec or the project standards requires gettext or i18n for admin messages, and no test depends on the message text. The f-string at invoicing/admin.py:98 produces the same English text Django would.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/admin.py",
+      "line": 98,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "inline user-facing string",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a style preference. Nothing in the spec or the project standards requires gettext or i18n for admin messages, and no test depends on the message text. The f-string at invoicing/admin.py:98 produces the same English text Django would."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The new protected/perms_needed refusal branch has no test, and the bulk-delete POSTs never assert a response status. A regression in those paths would only show up as unchanged row counts.",
+      "severity": "Minor",
+      "confidence": 0.4,
+      "evidence": "tests/test_admin_invoicing.py:226-228 and 236-239 call `admin_client.post(changelist, {\"action\": \"delete_selected\", ...})` and ignore the response. No test creates a draft with a PROTECTed dependent and POSTs its delete (invoicing/admin.py:86-88).",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_admin_invoicing.py",
+      "line": 226,
+      "reviewers": [],
+      "finding_id": "B08-R2-F1",
+      "defect_class": "untested refusal branch",
+      "other_locations": [
+        "tests/test_admin_invoicing.py:236",
+        "invoicing/admin.py:87"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B08-R1-F1",
+      "status": "resolved",
+      "evidence": "invoicing/admin.py:85-88 now re-runs `self.get_deleted_objects([fresh], request)` inside the transaction, against the fresh row. It raises `PermissionDenied` when `perms_needed or protected`, before `fresh.delete()` at line 90 runs, so a PROTECTed dependent can no longer reach `ProtectedError` and become a 500. The leftover difference is that the response is a 403, not Django's 'Cannot delete' page; it is logged as a separate Note finding."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

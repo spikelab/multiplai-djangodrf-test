@@ -53,12 +53,30 @@ everything except the audit log.
 | `products/` | GET, POST, PATCH | Admins and owners. |
 | `prices/` | GET, POST, PATCH | Admins and owners. After creation, a price only accepts `{"active": false}`. |
 | `audit-log/` | GET | Read-only, and only admins and owners can read it. Filter with `?object_type=` and `?object_id=`. |
+| `invoices/` | GET, POST, PATCH, DELETE | Members and above create drafts for an active `customer` with a `currency` and an optional `discount_percent`. While an invoice is a draft they can PATCH its `customer` and `discount_percent` or delete it. Admins and owners use `POST invoices/<id>/finalize/` to give a draft with at least one line the next number (`INV-000001`, `INV-000002`, …), set `issued_at`, set `due_at` from the organization's `payment_terms_days`, and open it. A finalized invoice with nothing due is paid at once. They also use `POST invoices/<id>/void/` on open or uncollectible invoices and `POST invoices/<id>/mark-uncollectible/` on open ones. The newest invoices come first. Filter with `?status=`, `?customer=`, `?issued_at_after=` and `?issued_at_before=` (dates). |
+| `invoice-lines/` | GET, POST, PATCH, DELETE | Members and above, on draft invoices only. A line linked to a `price` takes its `unit_amount` from the price, which must be active and in the invoice's currency. Without a price, `unit_amount` is required. Every line change recomputes the invoice's totals. |
+| `payments/` | GET, POST | Members and above record an `amount` and a `method` (optionally `currency` and `received_at`) on an open or uncollectible `invoice`, up to its amount due. A payment that clears the amount due marks the invoice paid. Filter with `?invoice=`. |
+| `refunds/` | GET, POST | Admins and owners refund part of a `payment` and give a `reason`. Refunds of a payment cannot add up to more than the payment. The invoice's status and amount due stay the same. |
+| `credit-notes/` | GET, POST | Admins and owners take an `amount` off an open `invoice`'s amount due and give a `reason`. A credit note that clears the amount due marks the invoice paid. |
 
-No route accepts PUT, and customers, products and prices cannot be deleted. The
-audit log records organization settings changes, membership changes, customer
-archives, product activation and deactivation, and price deactivation. In
-Django admin, membership changes are audited, but edits to customers, products
-and prices are not.
+Amounts are integers in minor units (cents, for example). The invoice's
+`discount_percent` comes off each line first, then the line's `tax_rate` is
+added, and both round half up. An invoice's `amount_due` is its `total` minus
+`amount_paid` and `amount_credited`. Changing a draft-only record after its
+invoice has left draft, or asking for a status change that the invoice's
+current status does not allow, gets a 409. So does a request that finds the
+invoice being changed by another request.
+
+No route accepts PUT. Customers, products and prices cannot be deleted. Only
+draft invoices and their lines can be changed or deleted, and payments, refunds
+and credit notes can never be changed or deleted. The audit log records
+organization settings changes, membership changes, customer archives, product
+activation and deactivation, price deactivation, invoices being finalized,
+voided, marked uncollectible or paid, and every payment, refund and credit
+note. In Django admin, membership changes are audited, but edits to customers,
+products and prices are not. Invoices, invoice lines, invoice sequences,
+payments, refunds and credit notes are view-only in Django admin. The one
+exception is a draft invoice, which can be deleted from its own delete page.
 
 ## Check it
 

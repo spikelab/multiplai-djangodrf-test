@@ -60,3 +60,94 @@ def make_price(product=None, **kw):
     kw.setdefault("unit_amount", 1000)
     kw.setdefault("type", "one_off")
     return price_model.objects.create(organization=product.organization, product=product, **kw)
+
+
+def make_invoice(organization=None, customer=None, **kw):
+    if organization is None:
+        organization = customer.organization if customer is not None else make_org()
+    customer = customer or make_customer(organization=organization)
+    kw.setdefault("currency", "USD")
+    kw.setdefault("status", "draft")
+    return require("invoicing.models").Invoice.objects.create(
+        organization=organization, customer=customer, **kw
+    )
+
+
+def make_line(invoice=None, **kw):
+    """A line built through `build_line`, with the invoice's totals recalculated."""
+    builders = require("invoicing.builders")
+    for name in ("build_line", "recalculate_totals"):
+        assert callable(getattr(builders, name, None)), f"Implement invoicing.builders.{name}"
+    from decimal import Decimal
+
+    n = next(_counter)
+    invoice = invoice or make_invoice()
+    kw.setdefault("description", f"Line {n}")
+    kw.setdefault("quantity", 1)
+    kw.setdefault("unit_amount", 1000)
+    kw.setdefault("tax_rate", Decimal("0"))
+    line = builders.build_line(invoice=invoice, **kw)
+    builders.recalculate_totals(invoice)
+    invoice.refresh_from_db()
+    line.refresh_from_db()
+    return line
+
+
+def make_payment(invoice=None, **kw):
+    """A payment on `invoice` (an open invoice by default), raising its `amount_paid` with an
+    `F()` update; the passed invoice is refreshed."""
+    from django.db.models import F
+    from django.utils import timezone
+
+    payment_model = getattr(require("payments.models"), "Payment", None)
+    assert payment_model is not None, "Implement payments.models.Payment"
+    invoice = invoice or make_invoice(status="open")
+    kw.setdefault("amount", 100)
+    kw.setdefault("currency", invoice.currency)
+    kw.setdefault("method", "card")
+    kw.setdefault("received_at", timezone.now())
+    payment = payment_model.objects.create(
+        organization=invoice.organization, invoice=invoice, **kw
+    )
+    type(invoice).objects.filter(pk=invoice.pk).update(amount_paid=F("amount_paid") + kw["amount"])
+    invoice.refresh_from_db()
+    return payment
+
+
+def make_refund(payment=None, **kw):
+    """A refund of `payment` (a new payment by default), raising its invoice's `amount_refunded`
+    with an `F()` update; the payment's cached invoice is refreshed."""
+    from django.db.models import F
+
+    refund_model = getattr(require("payments.models"), "Refund", None)
+    assert refund_model is not None, "Implement payments.models.Refund"
+    payment = payment or make_payment()
+    kw.setdefault("amount", 50)
+    kw.setdefault("reason", "Refund")
+    refund = refund_model.objects.create(organization=payment.organization, payment=payment, **kw)
+    invoice = payment.invoice
+    type(invoice).objects.filter(pk=invoice.pk).update(
+        amount_refunded=F("amount_refunded") + kw["amount"]
+    )
+    invoice.refresh_from_db()
+    return refund
+
+
+def make_credit_note(invoice=None, **kw):
+    """A credit note on `invoice` (an open invoice by default), raising its `amount_credited`
+    with an `F()` update; the passed invoice is refreshed."""
+    from django.db.models import F
+
+    credit_note_model = getattr(require("payments.models"), "CreditNote", None)
+    assert credit_note_model is not None, "Implement payments.models.CreditNote"
+    invoice = invoice or make_invoice(status="open")
+    kw.setdefault("amount", 100)
+    kw.setdefault("reason", "Credit")
+    credit_note = credit_note_model.objects.create(
+        organization=invoice.organization, invoice=invoice, **kw
+    )
+    type(invoice).objects.filter(pk=invoice.pk).update(
+        amount_credited=F("amount_credited") + kw["amount"]
+    )
+    invoice.refresh_from_db()
+    return credit_note

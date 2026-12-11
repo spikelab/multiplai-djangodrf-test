@@ -1,0 +1,167 @@
+{
+  "generated_at": "2026-12-11T16:26:49.018598+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 2,
+    "name": "Invoice lines with half-up money arithmetic"
+  },
+  "round": 2,
+  "head_sha": "11bd2d82df87331573d23d1f16e2763dfddb28fd",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Every new service locks through `lock_invoice` (via `_lock_draft` and `_lock_draft_line`). `create_invoice` keeps its customer lock as the spec allows. Amounts are computed only in `compute_line`/`recalculate_totals`. The new messages live in invoicing/messages.py. Status checks use `InvoiceStatus.DRAFT`. The new imports (`catalog.models.Price`) fit `ALLOWED`. Views stay thin through `ReadFormMixin`. One minor possible duplication: the four-field amount unpacking appears twice in builders.py (lines 59 and 70).",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Tests use real HTTP with exact bodies, the 11-key line set and fresh DB reads (`_lines`, `_line_state`, `_totals`). Refusals assert state is unchanged. Rounding edges are covered (25 at 10% gives discount 3; two lines give 6, not 5). Lock order is checked with `block_statements` plus an atomic-block spy, and hook races are covered. Small gaps against the spec text: the move-to-another-invoice scenario always sends `quantity: 3`, so the `{\"invoice\": <USD draft>}`-only request and the quantity-2-then-4 foreign/unknown sequence are not tested literally. The no-op-discount behaviour has no test.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "All Block 2 scenarios are implemented and tested: the money formula and sums, line create validation (including the custom `unit_amount` required message), the price rules (inactive, then currency mismatch, then foreign Invalid pk), the five PATCH rules, `invoice` ignored on edit, 409 for every non-draft line change, `update_draft` calling `recalculate_totals` on a discount change, embedded lines, viewer/PUT/cross-org access, PROTECT on price, lock order, hook races, three new locked-DB cases, `make_line`, `assert_invoice_consistent` and `test_no_float`.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "config/urls.py registers `invoice-lines` with basename `invoice-lines`. `LineItemViewSet` inherits `TenantGenericViewSet` and links `invoice` and `price` through `TenantPrimaryKeyRelatedField`. `LineItemReadSerializer` is reused, and the invoice read embeds lines. Each item in the Interfaces list matches the declared signatures (`build_line`, `recalculate_totals`, `add_line`/`update_line`/`delete_line`, `make_line`, `assert_invoice_consistent`). `_lock_draft`'s new required `not_found` parameter is passed at every call site (services.py:109, 133, 159).",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Every line write runs in one `transaction.atomic` and takes `lock_row` first, then `recheck_caller`, then fresh `select_for_update` re-reads of the invoice, line and price. All checks use the fresh reads. The organization id read before the hook comes from the tenant-scoped line, so it can't be stale in a way that matters. Locked DB maps to 409 through `api_lock_conflict`. Amounts are integers computed with Decimal half-up, and invoice totals are exact sums of the lines inside the same transaction.",
+      "confidence": 0.85
+    }
+  ],
+  "weighted_average": 4.6875,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [
+    "invoicing/serializers.py:59-61: `description` gets `max_length=500` from the model field, where the spec says only `CharField()`. The implementer declared it; it keeps an over-long description from being stored as a line that then fails `full_clean()`.",
+    "invoicing/views.py:71-76: `InvoiceViewSet.get_queryset` adds `prefetch_related(\"lines\")`, which the spec assigns to Block 9. Harmless and declared.",
+    "invoicing/services.py:118-121: `update_draft` now skips writing `discount_percent` (and bumping `updated_at`) when the value sent equals the stored one. Declared, and no test covers it.",
+    "invoicing/views.py:22: `ReadFormMixin` comes first in both viewsets' bases, ahead of the spec's base list. The refactorer declared this and the spec's bases are kept after it."
+  ],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The line-edit 'invoice is ignored' tests don't exercise the spec's literal requests. Every PATCH sends `quantity: 3`. The spec's second request `{\"invoice\": <id of another USD draft>}` with no other field, and the foreign/unknown sequence showing quantity 2 then 4, are not tested as written.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "tests/test_invoice_lines.py test_invoice_sent_on_edit_is_ignored: `client.patch(_line_url(line), {\"invoice\": other.pk if other else 999999, \"quantity\": 3})` for all four targets.\nREJECTED: This block's acceptance criterion reads: \"`PATCH` with an open invoice's id plus `quantity` 3, with another draft's id, with a `beta` draft's id or with an unknown id: each is 200, the line stays on its draft, and the other invoices are unchanged.\" It does not call for a PATCH carrying only `invoice`, and it has no quantity 2-then-4 sequence. `test_invoice_sent_on_edit_is_ignored` covers all four targets: open-eur, usd-draft, beta-draft and unknown. For each it asserts 200, that the line stays on its draft, the draft totals, and that the other invoice's lines and totals are unchanged. The test matches the spec as written.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_lines.py",
+      "line": 400,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "scenario covered only approximately",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This block's acceptance criterion reads: \"`PATCH` with an open invoice's id plus `quantity` 3, with another draft's id, with a `beta` draft's id or with an unknown id: each is 200, the line stays on its draft, and the other invoices are unchanged.\" It does not call for a PATCH carrying only `invoice`, and it has no quantity 2-then-4 sequence. `test_invoice_sent_on_edit_is_ignored` covers all four targets: open-eur, usd-draft, beta-draft and unknown. For each it asserts 200, that the line stays on its draft, the draft totals, and that the other invoice's lines and totals are unchanged. The test matches the spec as written."
+    },
+    {
+      "claim": "The new `update_draft` behaviour, where a `discount_percent` equal to the stored value writes nothing and does not bump `updated_at`, has no test.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "invoicing/services.py:118-121 `if discount_percent is not None and discount_percent != fresh.discount_percent:`. No test in the diff PATCHes the same discount and checks `updated_at`.\nREJECTED: This restates B02-R1-X1: the same no-op `discount_percent` write skip at services.py:119, which that round already noted has no test either way. X1 was rejected because the behaviour follows the spec's wording, \"calls `recalculate_totals` when `discount_percent` changes\". The change is declared as surprise 3, and no spec scenario requires a no-op PATCH to bump `updated_at`, so a dedicated test is not required.",
+      "dimension": "Test Quality",
+      "file_path": "invoicing/services.py",
+      "line": 119,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "untested behaviour change",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B02-R1-X1: the same no-op `discount_percent` write skip at services.py:119, which that round already noted has no test either way. X1 was rejected because the behaviour follows the spec's wording, \"calls `recalculate_totals` when `discount_percent` changes\". The change is declared as surprise 3, and no spec scenario requires a no-op PATCH to bump `updated_at`, so a dedicated test is not required."
+    },
+    {
+      "claim": "The assignment that unpacks line amounts is duplicated between `build_line` and `recalculate_totals`. `add_line` also computes and saves the new line's amounts twice: once in `build_line`, then again in `recalculate_totals`.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "invoicing/builders.py:59 `line.subtotal, line.discount, line.tax, line.total = _line_amounts(line, invoice)` and builders.py:70 (same statement). services.py:169-177 calls `build_line` then `recalculate_totals(fresh)`.\nREJECTED: The spec requires this shape. `build_line` \"inserts a line ... and computes its amounts\", and `add_line` step 7 \"calls `build_line` and then `recalculate_totals`\". `recalculate_totals` must recompute every line. Both call sites already share the `_line_amounts` helper, so the only repeated code is a one-line tuple unpack. The second compute and save of the new line is a cheap consequence of the specified interfaces, not a defect.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/builders.py",
+      "line": 70,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible Duplicated Code",
+      "other_locations": [
+        "invoicing/builders.py:59"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec requires this shape. `build_line` \"inserts a line ... and computes its amounts\", and `add_line` step 7 \"calls `build_line` and then `recalculate_totals`\". `recalculate_totals` must recompute every line. Both call sites already share the `_line_amounts` helper, so the only repeated code is a one-line tuple unpack. The second compute and save of the new line is a cheap consequence of the specified interfaces, not a defect."
+    },
+    {
+      "claim": "`update_line` and `delete_line` lazily load `line.invoice` only to get `organization_id`. That costs an extra query per request, when the line's queryset is already scoped to the view's organization.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "invoicing/services.py:221 `organization_id = line.invoice.organization_id` and :240. views.py:122 `LineItem.objects.filter(invoice__organization=self.organization)` without `select_related`.\nREJECTED: This restates B02-R1-X3: the lazy `line.invoice.organization_id` load at services.py:221/240. X3 was rejected because the spec-fixed signatures carry no organization, and the read must happen before the hook point, which may delete the invoice. This is declared as surprise 2. One extra read outside the transaction is not a correctness issue.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/services.py",
+      "line": 221,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible Message Chain / extra query",
+      "other_locations": [
+        "invoicing/services.py:240"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B02-R1-X3: the lazy `line.invoice.organization_id` load at services.py:221/240. X3 was rejected because the spec-fixed signatures carry no organization, and the read must happen before the hook point, which may delete the invoice. This is declared as surprise 2. One extra read outside the transaction is not a correctness issue."
+    },
+    {
+      "claim": "The removed default `not_found=NotFound()` on `_lock_draft` and the removed `if \"discount_percent\" in data` branch keep their guarantees. Every caller now passes `not_found` explicitly. `data.get(...) is not None` is equivalent because `discount_percent` is a non-nullable DecimalField, so the only behaviour lost is the no-op write.",
+      "severity": "Note",
+      "confidence": 0.8,
+      "evidence": "invoicing/services.py:109 and :133 `not_found=NotFound()`, :159-163 ValidationError. invoicing/serializers.py:41-47 DecimalField without `allow_null`.\nREJECTED: This finding confirms correctness and reports no defect. Every `_lock_draft` caller passes `not_found` explicitly (services.py:109, :133, and `add_line`'s ValidationError). The `data.get(...) is not None` test is equivalent for a non-nullable DecimalField. The one behaviour difference it mentions, the skipped no-op write, was already adjudicated in B02-R1-X1. There is nothing to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "invoicing/services.py",
+      "line": 54,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "removal accounted for",
+      "other_locations": [
+        "invoicing/services.py:118"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding confirms correctness and reports no defect. Every `_lock_draft` caller passes `not_found` explicitly (services.py:109, :133, and `add_line`'s ValidationError). The `data.get(...) is not None` test is equivalent for a non-nullable DecimalField. The one behaviour difference it mentions, the skipped no-op write, was already adjudicated in B02-R1-X1. There is nothing to fix."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [
+    {
+      "finding_id": "B02-R1-F1",
+      "status": "resolved",
+      "evidence": "tests/test_invoice_locked_db.py:23-26 adds `LINE_FIELDS`; line 94 `lines = list(invoicing_models.LineItem.objects.order_by(\"pk\").values_list(\"pk\", *LINE_FIELDS))`; line 96 `return counts, invoices, lines, audit`. The `line-edit` case now checks that the edited line's quantity and amounts are unchanged."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

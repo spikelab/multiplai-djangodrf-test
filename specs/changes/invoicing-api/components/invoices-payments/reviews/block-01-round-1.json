@@ -1,0 +1,144 @@
+{
+  "generated_at": "2026-12-11T16:11:29.974374+00:00",
+  "kind": "review",
+  "block": {
+    "number": 1,
+    "name": "Draft invoices: create, read, PATCH and DELETE under the tenant router"
+  },
+  "round": 1,
+  "head_sha": "70aee1473130acd675086c0c7b712a4253264875",
+  "reviewed_sha": "70aee1473130acd675086c0c7b712a4253264875",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Imports stay within ALLOWED (tenancy, customers, catalog; tests/test_layering.py:21). The views are thin, every message string lives in messages.py, statuses use InvoiceStatus, and lock_invoice is the single lock/recheck/re-read path. Two small smells: InvoiceViewSet.partial_update (views.py:56-60) re-implements PatchUpdateMixin.partial_update (tenancy/viewsets.py:98-102) and differs only in its response line, and the `Decimal('0')` default for discount_percent is repeated in views.py:51 and builders.py:15.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Every acceptance scenario for Block 1 has a test with exact bodies and fresh database reads. Refusals assert unchanged state, including number, total, issued_at, line counts and row counts. The lock-order tests use block_statements plus a spy that checks ordering. Hook races run at each named point. The locked-DB test is parametrized as the spec asks. The only mock is lock_row raising, and that test still checks a full database snapshot.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Each scenario this block owns is implemented and tested: create (201 with defaults, currency required/upper-cased/invalid), discount range and decimal places, archived and foreign customer refusals on create and PATCH, the own-since-archived customer, ignored server-set keys, 22 read keys with embedded lines, 409 DRAFT_ONLY on PATCH and DELETE, 204 delete with cascade, PUT 405/403, viewer 403s, cross-org 404, and ProtectedError on customer delete. The discount recompute is deferred to Block 2, as the plan allows; the implementation notes record this.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "INSTALLED_APPS appends 'invoicing' right after 'audit'. The router registers 'invoices' with basename 'invoices'. The viewset extends TenantGenericViewSet and uses TenantPrimaryKeyRelatedField for customer. The migration depends on the latest tenancy migration (0004) and on catalog/customers 0001, which are the only ones present. lock_invoice, build_invoice(**fields), INVALID_PK and make_invoice match the interfaces declared for later blocks.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "All three operations run in one atomic() with the lock_row UPDATE first, then recheck_caller, then a select_for_update re-read. Every check uses the fresh read, the hook seams sit before the transaction, and api_lock_conflict turns a locked database into 409 INVOICE_LOCKED. Amounts are PositiveBigIntegerField, and no float appears.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 4.8,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "tests/test_settings.py replaced the exact INSTALLED_APPS pin with a check that the foundation apps appear in order. The new test no longer catches an unexpected app inserted anywhere in the list, for example between 'rest_framework.authtoken' and 'tenancy'. The new test_invoice_drafts check `apps.index('invoicing') == apps.index('audit') + 1` restores only part of that guarantee. The declared reason (R1 lets later components append apps) justifies the relaxation, so the loss is small.",
+      "severity": "Minor",
+      "confidence": 0.35,
+      "evidence": "Removed: `assert list(settings.INSTALLED_APPS) == [...13 apps...]`. Added: `missing = [app for app in TENANT_FOUNDATION_APPS if app not in apps]` and `assert [app for app in apps if app in TENANT_FOUNDATION_APPS] == TENANT_FOUNDATION_APPS`.",
+      "dimension": "removed-behavior",
+      "file_path": "tests/test_settings.py",
+      "line": 108,
+      "reviewers": [],
+      "finding_id": "B01-R1-F1",
+      "defect_class": "weakened test assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "InvoiceViewSet.partial_update copies PatchUpdateMixin.partial_update line for line and changes only the response serializer. Any later change to the mixin's validate/perform flow will not reach invoices (possible Duplicated Code). A small seam in the mixin, such as a response-serializer hook, would remove the copy.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "invoicing/views.py:56-60: `serializer = self.get_serializer(self.get_object(), data=request.data, partial=True)` / `serializer.is_valid(raise_exception=True)` / `self.perform_update(serializer)` / `return Response(self._read(serializer.instance))`. tenancy/viewsets.py:98-102 has the same first three lines and ends `return Response(serializer.data)`.\nREJECTED: The spec requires partial_update to validate with InvoiceUpdateSerializer and answer with InvoiceReadSerializer. PatchUpdateMixin answers with the serializer it validated with, as the implementer's notes record. Overriding partial_update and still going through perform_update is the standard DRF way to do this. The 'copy' is three lines of the generic DRF update flow. The proposed fix, a response-serializer hook, would change tenancy/viewsets.py, which belongs to another component and is shared by every tenant viewset. That is outside this block's scope, and the gain is a style preference, not a defect.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/views.py",
+      "line": 56,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible duplicated code",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec requires partial_update to validate with InvoiceUpdateSerializer and answer with InvoiceReadSerializer. PatchUpdateMixin answers with the serializer it validated with, as the implementer's notes record. Overriding partial_update and still going through perform_update is the standard DRF way to do this. The 'copy' is three lines of the generic DRF update flow. The proposed fix, a response-serializer hook, would change tenancy/viewsets.py, which belongs to another component and is shared by every tenant viewset. That is outside this block's scope, and the gain is a style preference, not a defect."
+    },
+    {
+      "claim": "The discount_percent default of Decimal('0') is defined in two places: the view supplies it with `data.get('discount_percent', Decimal('0'))`, and build_invoice also defaults it. The service requires the argument, so the builder's default is not used on this path. Changing the default would mean editing both places (minor Shotgun Surgery risk).",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "invoicing/views.py:51 `discount_percent=data.get(\"discount_percent\", Decimal(\"0\"))`. invoicing/builders.py:15 `discount_percent: Decimal = Decimal(\"0\")`. invoicing/services.py:73 `discount_percent: Decimal,` (no default).\nREJECTED: This layout is what the spec asks for. The Interfaces section fixes `build_invoice(..., discount_percent: Decimal = Decimal(\"0\"), **fields)` with a default. It also fixes `create_invoice(*, organization, customer, currency, discount_percent, actor)` with no default. Since the serializer field is required=False, the view has to supply the value when it is absent. The two defaults come from the specified signatures, not from an accidental duplication.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/views.py",
+      "line": 51,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "duplicated default",
+      "other_locations": [
+        "invoicing/builders.py:15"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This layout is what the spec asks for. The Interfaces section fixes `build_invoice(..., discount_percent: Decimal = Decimal(\"0\"), **fields)` with a default. It also fixes `create_invoice(*, organization, customer, currency, discount_percent, actor)` with no default. Since the serializer field is required=False, the view has to supply the value when it is absent. The two defaults come from the specified signatures, not from an accidental duplication."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "tests/test_settings.py replaced the exact INSTALLED_APPS pin with a check that the foundation apps appear in order. The new test no longer catches an unexpected app inserted anywhere in the list, for example between 'rest_framework.authtoken' and 'tenancy'. The new test_invoice_drafts check `apps.index('invoicing') == apps.index('audit') + 1` restores only part of that guarantee. The declared reason (R1 lets later components append apps) justifies the relaxation, so the loss is small.",
+      "severity": "Minor",
+      "confidence": 0.35,
+      "evidence": "Removed: `assert list(settings.INSTALLED_APPS) == [...13 apps...]`. Added: `missing = [app for app in TENANT_FOUNDATION_APPS if app not in apps]` and `assert [app for app in apps if app in TENANT_FOUNDATION_APPS] == TENANT_FOUNDATION_APPS`.",
+      "dimension": "removed-behavior",
+      "file_path": "tests/test_settings.py",
+      "line": 108,
+      "reviewers": [],
+      "finding_id": "B01-R1-F1",
+      "defect_class": "weakened test assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: The block passed review. The judge accepted these findings and they are still open: fix them, and change nothing else.\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Minor] tests/test_settings.py replaced the exact INSTALLED_APPS pin with a check that the foundation apps appear in order. The new test no longer catches an unexpected app inserted anywhere in the list, for example between 'rest_framework.authtoken' and 'tenancy'. The new test_invoice_drafts check `apps.index('invoicing') == apps.index('audit') + 1` restores only part of that guarantee. The declared reason (R1 lets later components append apps) justifies the relaxation, so the loss is small. (tests/test_settings.py:108)\n  evidence: Removed: `assert list(settings.INSTALLED_APPS) == [...13 apps...]`. Added: `missing = [app for app in TENANT_FOUNDATION_APPS if app not in apps]` and `assert [app for app in apps if app in TENANT_FOUNDATION_APPS] == TENANT_FOUNDATION_APPS`.\n  class: weakened test assertion\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "Now restore the exact pin: the foundation must be the list's exact prefix, and anything after it must be the start of the fixed later-component order from Global Constraints.I fixed the finding by restoring an exact check on `INSTALLED_APPS` in `tests/test_settings.py`; no application code changed. The block's four test files now pass (71 tests), and ruff check and format are clean.\n\nThe order-only test is replaced by `test_installed_apps_are_the_tenant_foundation_then_later_apps_in_order`, which makes two exact checks:\n- **The foundation is the start of the list:** the first 13 entries of `INSTALLED_APPS` must equal the 13 foundation apps exactly. An app inserted anywhere in that range, for example between `rest_framework.authtoken` and `tenancy`, fails again, as it did under the old full-list check.\n- **Everything after the foundation is a leading part of the later apps' list:** that list is `[\"invoicing\", \"payments\", \"subscriptions\", \"webhooks\"]`, the order the project's global constraints fix. Later components can still append their app as plan R1 allows, but a stray, reordered or skipped app fails.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_invoice_drafts.py tests/test_invoice_locked_db.py tests/test_layering.py tests/test_settings.py\nGREEN: 71 passed in 0.45s\nFILES: tests/test_settings.py\nSURPRISES: none\nSPEC_IMPACT: none\n\nSEARCHED:\n- weakened test assertion (`INSTALLED_APPS` pin in `tests/test_settings.py`): I checked the rest of `tests/test_settings.py`, including `test_installed_apps_gain_authtoken_then_tenancy_after_django_filters`, which existed before this block and is now covered by the stricter test. I also checked every test-file change in this block since 640f5d4: `tests/test_layering.py` only adds `invoicing` to `PACKAGES` and `ALLOWED`, which weakens nothing. `tests/test_invoice_drafts.py`, `tests/test_invoice_locked_db.py` and `tests/factories.py` only add lines. Finally I grepped `tests/` for every `INSTALLED_APPS` check; the ones in `test_audit_record_event.py`, `test_customers.py` and `test_products.py` were not touched by this block.\n\nTEST CHANGE REQUIRED: tests/test_settings.py restores an exact INSTALLED_APPS check (the foundation apps must be the list's first entries, followed only by a leading part of the invoicing/payments/subscriptions/webhooks order) for requirement \"Invoicing and payments apps are installed and check clean\", fixing the accepted weakened-assertion finding",
+    "success": true,
+    "timed_out": false,
+    "commit": "11987c18cbc52c6ec8781e874650047710e5fe26",
+    "searched": [
+      "weakened test assertion (`INSTALLED_APPS` pin in `tests/test_settings.py`): I checked the rest of `tests/test_settings.py`, including `test_installed_apps_gain_authtoken_then_tenancy_after_django_filters`, which existed before this block and is now covered by the stricter test. I also checked every test-file change in this block since 640f5d4: `tests/test_layering.py` only adds `invoicing` to `PACKAGES` and `ALLOWED`, which weakens nothing. `tests/test_invoice_drafts.py`, `tests/test_invoice_locked_db.py` and `tests/factories.py` only add lines. Finally I grepped `tests/` for every `INSTALLED_APPS` check; the ones in `test_audit_record_event.py`, `test_customers.py` and `test_products.py` were not touched by this block."
+    ],
+    "pass_kind": "fix_on_pass",
+    "kept": true
+  }
+}
