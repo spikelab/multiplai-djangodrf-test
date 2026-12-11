@@ -231,7 +231,7 @@ Acceptance criteria:
 Exercise: `uv run pytest -q tests/tenancy/test_settings_patch.py tests/tenancy/test_settings_concurrency.py tests/audit tests/test_layering.py`. Then PATCH `/api/orgs/<slug>/` with an owner token and read the `AuditLog` row in the shell.
 
 Interfaces:
-- Produces: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(pk=F("pk"))`)
+- Produces: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(**{model._meta.pk.attname: F(model._meta.pk.attname)})`)
 - Produces: `tenancy.locking.is_database_locked(exc: BaseException) -> bool`
 - Produces: `tenancy.locking.api_lock_conflict(detail: str)` (context manager; re-raises a locked-database `OperationalError` as `Conflict(detail)`)
 - Produces: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership` (raises `NotFound()` or `PermissionDenied()`)
@@ -380,7 +380,7 @@ Interfaces:
 - Consumes: Block 1: `tenancy.roles.Role(models.TextChoices)` with `OWNER = "owner"`, `ADMIN = "admin"`, `MEMBER = "member"`, `VIEWER = "viewer"`
 - Consumes: Block 1: `config.urls.tenant_router: rest_framework.routers.SimpleRouter`, included at `api/orgs/<slug:org_slug>/`
 - Consumes: Block 1: `tenancy.viewsets.TenantGenericViewSet(TenantViewSetMixin, rest_framework.viewsets.GenericViewSet)` with `permission_classes = [TenantRolePermission]`
-- Consumes: Block 2: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(pk=F("pk"))`)
+- Consumes: Block 2: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(**{model._meta.pk.attname: F(model._meta.pk.attname)})`)
 - Consumes: Block 2: `tenancy.locking.api_lock_conflict(detail: str)` (context manager; re-raises a locked-database `OperationalError` as `Conflict(detail)`)
 - Consumes: Block 2: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership` (raises `NotFound()` or `PermissionDenied()`)
 - Consumes: Block 2: `tenancy.hooks.before_transaction(point: str, **context) -> None`
@@ -540,7 +540,7 @@ Interfaces:
 - Consumes: Block 1: `tenancy.models.Organization(name: CharField(max_length=200), slug: SlugField(max_length=220, unique=True), payment_terms_days: PositiveIntegerField(default=30), created_at: DateTimeField(auto_now_add=True))` with `CheckConstraint(condition=Q(payment_terms_days__gte=0), name="organization_payment_terms_days_gte_0")`
 - Consumes: Block 1: `config.urls.tenant_router: rest_framework.routers.SimpleRouter`, included at `api/orgs/<slug:org_slug>/`
 - Consumes: Block 1: `tenancy.viewsets.TenantGenericViewSet(TenantViewSetMixin, rest_framework.viewsets.GenericViewSet)` with `permission_classes = [TenantRolePermission]`
-- Consumes: Block 2: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(pk=F("pk"))`)
+- Consumes: Block 2: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(**{model._meta.pk.attname: F(model._meta.pk.attname)})`)
 - Consumes: Block 2: `tenancy.locking.api_lock_conflict(detail: str)` (context manager; re-raises a locked-database `OperationalError` as `Conflict(detail)`)
 - Consumes: Block 2: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership` (raises `NotFound()` or `PermissionDenied()`)
 - Consumes: Block 2: `tenancy.hooks.before_transaction(point: str, **context) -> None`
@@ -611,7 +611,7 @@ Interfaces:
 - Consumes: Block 1: `tenancy.models.Organization(name: CharField(max_length=200), slug: SlugField(max_length=220, unique=True), payment_terms_days: PositiveIntegerField(default=30), created_at: DateTimeField(auto_now_add=True))` with `CheckConstraint(condition=Q(payment_terms_days__gte=0), name="organization_payment_terms_days_gte_0")`
 - Consumes: Block 1: `config.urls.tenant_router: rest_framework.routers.SimpleRouter`, included at `api/orgs/<slug:org_slug>/`
 - Consumes: Block 1: `tenancy.viewsets.TenantGenericViewSet(TenantViewSetMixin, rest_framework.viewsets.GenericViewSet)` with `permission_classes = [TenantRolePermission]`
-- Consumes: Block 2: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(pk=F("pk"))`)
+- Consumes: Block 2: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(**{model._meta.pk.attname: F(model._meta.pk.attname)})`)
 - Consumes: Block 2: `tenancy.locking.api_lock_conflict(detail: str)` (context manager; re-raises a locked-database `OperationalError` as `Conflict(detail)`)
 - Consumes: Block 2: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership` (raises `NotFound()` or `PermissionDenied()`)
 - Consumes: Block 2: `tenancy.hooks.before_transaction(point: str, **context) -> None`
@@ -722,7 +722,7 @@ Interfaces:
 - Consumes: Block 6: `tests.factories.make_product(organization: Organization | None = None, **kw) -> Product`
 - Consumes: Block 1: `config.urls.tenant_router: rest_framework.routers.SimpleRouter`, included at `api/orgs/<slug:org_slug>/`
 - Consumes: Block 1: `tenancy.viewsets.TenantGenericViewSet(TenantViewSetMixin, rest_framework.viewsets.GenericViewSet)` with `permission_classes = [TenantRolePermission]`
-- Consumes: Block 2: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(pk=F("pk"))`)
+- Consumes: Block 2: `tenancy.locking.lock_row(model: type[Model], pk: int) -> int` (runs `model.objects.filter(pk=pk).update(**{model._meta.pk.attname: F(model._meta.pk.attname)})`)
 - Consumes: Block 2: `tenancy.locking.api_lock_conflict(detail: str)` (context manager; re-raises a locked-database `OperationalError` as `Conflict(detail)`)
 - Consumes: Block 2: `tenancy.guard.recheck_caller(*, organization_id: int, user, min_role: str) -> Membership` (raises `NotFound()` or `PermissionDenied()`)
 - Consumes: Block 2: `tenancy.hooks.before_transaction(point: str, **context) -> None`

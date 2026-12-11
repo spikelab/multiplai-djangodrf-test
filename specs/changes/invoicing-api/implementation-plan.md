@@ -79,7 +79,7 @@ They merge in that order, and `main` must stay green after each merge.
   - `"The webhook endpoint is being changed by another request. Try again."`
   - `"The delivery is being changed by another request. Try again."`
 - Locked-database detection: `isinstance(exc, django.db.OperationalError) and "database is locked" in str(exc)`.
-- Write-lock statement: `Model.objects.filter(pk=pk).update(pk=F("pk"))`, called only through `tenancy.locking.lock_row(model, pk)`.
+- Write-lock statement: `Model.objects.filter(pk=pk).update(**{Model._meta.pk.attname: F(Model._meta.pk.attname)})` (`update(pk=...)` raises `FieldDoesNotExist` in Django 5.2: `pk` is not a field name), called only through `tenancy.locking.lock_row(model, pk)`.
 - Invoice number format: `f"INV-{n:06d}"`, starting at `INV-000001`.
 - Money: integer minor units only. Percentages are `DecimalField(max_digits=5, decimal_places=2)`. Rounding uses `decimal.ROUND_HALF_UP`. The token `float` must not appear in money or percentage code in `invoicing/` or `payments/`.
 - Clock: application code calls `timezone.now()` through `from django.utils import timezone`. Never `from django.utils.timezone import now`, so tests can freeze the clock by monkeypatching `django.utils.timezone.now`.
@@ -352,7 +352,7 @@ A session cookie or Basic header alone gets 401 because neither authentication c
 | `tenancy.viewsets.TenantGenericViewSet` | `TenantViewSetMixin + GenericViewSet`, with `permission_classes = [TenantRolePermission]` | all |
 | `tenancy.viewsets.PatchUpdateMixin` | defines `partial_update` only | all PATCH viewsets |
 | `tenancy.fields.TenantPrimaryKeyRelatedField` | `TenantPrimaryKeyRelatedField(queryset=Model.objects.all())`; `get_queryset()` returns `super().get_queryset().filter(organization=self.context["organization"])` | all tenant serializers |
-| `tenancy.locking.lock_row` | `lock_row(model: type[Model], pk: int) -> int` runs `model.objects.filter(pk=pk).update(pk=F("pk"))` | all guarded services |
+| `tenancy.locking.lock_row` | `lock_row(model: type[Model], pk: int) -> int` runs `model.objects.filter(pk=pk).update(**{model._meta.pk.attname: F(model._meta.pk.attname)})` | all guarded services |
 | `tenancy.locking.is_database_locked` | `(exc: BaseException) -> bool` | views, `run_billing` |
 | `tenancy.locking.api_lock_conflict` | context manager `api_lock_conflict(detail: str)`; re-raises a locked-database `OperationalError` as `Conflict(detail)` | API views only |
 | `tenancy.guard.recheck_caller` | `recheck_caller(*, organization_id: int, user, min_role: str) -> Membership`. Re-reads with `select_for_update`. Raises `NotFound()` (no membership) or `PermissionDenied()` (rank too low). | all guarded API writes |
