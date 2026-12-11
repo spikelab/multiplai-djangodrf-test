@@ -22,7 +22,7 @@ The `webhooks` app SHALL be added to `INSTALLED_APPS` and SHALL define `WebhookE
 - **THEN** the endpoint is created with a non-empty `signing_secret`, and the add form had no `signing_secret` field
 
 ### Requirement: Closed list of event types
-The system SHALL accept exactly these 13 event type names, each equal to the audited action it reports: `invoice.finalized`, `invoice.paid`, `invoice.voided`, `invoice.marked_uncollectible`, `payment.created`, `refund.created`, `credit_note.created`, `subscription.created`, `subscription.renewed`, `subscription.canceled`, `membership.created`, `membership.updated`, `membership.deleted`. This list is the set of webhook event types only; it is not the set of audit actions. Any other audit action that this or another component records SHALL be written to the audit log as specified there, SHALL create no webhook delivery, and SHALL NOT be accepted in `event_types`.
+The system SHALL accept exactly these 13 event type names, each equal to the audited action it reports: `invoice.finalized`, `invoice.paid`, `invoice.voided`, `invoice.marked_uncollectible`, `payment.created`, `refund.created`, `credit_note.created`, `subscription.created`, `subscription.renewed`, `subscription.canceled`, `membership.created`, `membership.updated`, `membership.deleted`. This list is the set of webhook event types only; it is not the set of audit actions. Any other audit action that this or another component records, including the webhook audit actions of this component, SHALL be written to the audit log as specified there, SHALL create no webhook delivery, and SHALL NOT be accepted in `event_types`. Adding an audit action elsewhere SHALL NOT change this list.
 
 #### Scenario: Every known type is accepted
 - **WHEN** an admin creates an endpoint at `POST /api/orgs/<slug>/webhook-endpoints/` with `event_types` set to all 13 names
@@ -35,6 +35,10 @@ The system SHALL accept exactly these 13 event type names, each equal to the aud
 #### Scenario: Audit action outside the list creates no delivery
 - **WHEN** a test calls `record_event` with action `customer.archived` in an organization whose one active endpoint is subscribed to all 13 event types
 - **THEN** exactly one new audit row with action `customer.archived` exists, and the `WebhookDelivery` table row count is unchanged
+
+#### Scenario: Webhook audit action is not an event type
+- **WHEN** an admin creates or updates an endpoint with `event_types` containing `webhook_endpoint.updated`
+- **THEN** the response is 400 with body `{"event_types": ["Unknown event type: webhook_endpoint.updated."]}`, and no endpoint is created or changed
 
 ### Requirement: Create a webhook endpoint
 An admin or owner SHALL create an endpoint with `url` and `event_types`. The server SHALL set `organization` from the URL slug and SHALL ignore any `organization` or `signing_secret` value the client sends.
@@ -80,6 +84,25 @@ An admin or owner SHALL change `url`, `event_types` and `active` with PATCH or P
 #### Scenario: Delete is not offered
 - **WHEN** an owner sends DELETE to an endpoint detail URL
 - **THEN** the response is 405 with body `{"detail": "Method \"DELETE\" not allowed."}` and the endpoint still exists
+
+### Requirement: Webhook state changes are audited
+Every state change of a webhook endpoint or delivery SHALL write one audit row through `record_event`, in the same transaction as the change, with the endpoint or delivery as the audited object. The actions SHALL be: `webhook_endpoint.created` on create; `webhook_endpoint.updated` on every PUT or PATCH, including a change of `active`; `webhook_delivery.redelivered` on redeliver; `webhook_delivery.succeeded` when `record_attempt` sets `status = succeeded`; and `webhook_delivery.failed` when `record_attempt` sets `status = failed`. API changes SHALL record the requesting user as actor; `record_attempt` SHALL record no actor. A failed attempt that leaves the delivery `pending` SHALL write no audit row. Refused requests and refused attempts SHALL write no audit row. No audit row SHALL contain the endpoint's `signing_secret`. These actions are not webhook event types and SHALL create no delivery.
+
+#### Scenario: Deactivating an endpoint is audited
+- **WHEN** an admin PATCHes an endpoint with `{"active": false}`
+- **THEN** exactly one new audit row with action `webhook_endpoint.updated` exists for that endpoint with the admin as actor, it does not contain the endpoint's `signing_secret`, and the `WebhookDelivery` table row count is unchanged
+
+#### Scenario: Redelivery is audited
+- **WHEN** an owner redelivers a `failed` delivery
+- **THEN** exactly one new audit row with action `webhook_delivery.redelivered` exists for that delivery with the owner as actor
+
+#### Scenario: Final attempt outcomes are audited
+- **WHEN** a test calls `record_attempt(ok=True)` on one pending delivery, and calls `record_attempt(ok=False, error="x")` five times on another
+- **THEN** exactly one `webhook_delivery.succeeded` audit row exists for the first delivery, exactly one `webhook_delivery.failed` audit row exists for the second, both have no actor, and the first four failures wrote no audit row
+
+#### Scenario: Refused changes write no audit row
+- **WHEN** an admin redelivers a `pending` delivery and a test calls `record_attempt` on a `succeeded` delivery
+- **THEN** the redeliver returns 409, the call raises `DeliveryNotPending`, and the audit table row count is unchanged
 
 # Capability: webhook-event-fanout
 
