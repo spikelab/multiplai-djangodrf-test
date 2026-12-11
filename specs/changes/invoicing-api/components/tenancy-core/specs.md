@@ -447,7 +447,7 @@ Membership DELETE SHALL have minimum role `viewer`, so any member of any role SH
 - **AND** their role is still `viewer` and the AuditLog row count is unchanged
 
 ### Requirement: The organization keeps at least one owner
-Any delete or role change that would leave the organization with zero owners SHALL be refused with 400 and body `{"detail": "The organization must keep at least one owner."}`. The owner count check SHALL run inside the same transaction as the change.
+Any delete or role change that would leave the organization with zero owners SHALL be refused with 400 and body `{"detail": "The organization must keep at least one owner."}`. The owner count check SHALL run inside the same transaction as the change. That transaction SHALL first take SQLite's write lock with an update to the organization's row that leaves its values unchanged, and only then re-read the caller's membership, the target membership and the owner count, and check the rule against that fresh read. A concurrent owner-reducing change therefore waits until the first one commits and then checks against the committed state: if the caller is still a member and the change would leave zero owners, it gets 400 with the body above; if the first change removed the caller's own membership, it gets 404 with body `{"detail": "Not found."}`. The losing request SHALL NOT get a 500 or a database-locked error, and it SHALL write no change and no audit row. After both requests the organization SHALL still have at least one owner.
 
 #### Scenario: Last owner leaves
 - **WHEN** the only owner sends `DELETE /memberships/<own id>/`
@@ -460,6 +460,16 @@ Any delete or role change that would leave the organization with zero owners SHA
 #### Scenario: Owner removes the other owner
 - **WHEN** an organization has two owners and one deletes the other's membership
 - **THEN** the response is 204 and the list shows one owner
+
+#### Scenario: Two owners demote themselves at the same time
+- **WHEN** an organization on a file-based SQLite database has exactly two owners, and a transactional test releases two threads together, each sending `PATCH` with `{"role": "admin"}` for its own owner's membership
+- **THEN** one response is 200 and the other is 400 with body `{"detail": "The organization must keep at least one owner."}`, and neither is 500
+- **AND** the list shows exactly one owner, and exactly one new `membership.updated` AuditLog row exists
+
+#### Scenario: Two owners remove each other at the same time
+- **WHEN** an organization on a file-based SQLite database has exactly two owners, and a transactional test releases two threads together, each sending `DELETE` for the other owner's membership
+- **THEN** one response is 204 and the other is 404 with body `{"detail": "Not found."}`, and neither is 500
+- **AND** the list shows exactly one owner, and exactly one new `membership.deleted` AuditLog row exists
 
 ### Requirement: Username is fixed on an existing membership
 `PATCH` on a membership SHALL change only `role`. A `username` value in the body SHALL be ignored.

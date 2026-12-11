@@ -57,7 +57,8 @@
   - POST takes an existing username and a role and takes effect at once. An unknown username gets 400.
   - An admin can add, remove and change the role of members and viewers only. An owner can also do this for admins and owners.
   - Anyone can delete their own membership, and an owner can demote themselves.
-  - Any change that would leave the organization with zero owners gets 400.
+  - Any change that would leave the organization with zero owners gets 400 with `{"detail": "The organization must keep at least one owner."}`. The owner count is checked in the same transaction as the change.
+  - When two owner-reducing changes (demotions or removals) run at once, the request that loses the race also gets 400 with `{"detail": "The organization must keep at least one owner."}`, not a database-locked error, and the organization still has at least one owner afterwards.
   - An admin cannot raise their own role.
 - R21: the default User model is unchanged. Accounts are created only through Django admin or `createsuperuser`, and there is no signup endpoint.
 
@@ -123,6 +124,7 @@
    - viewer and member are refused the audit log.
 5. Tests show that:
    - removing or demoting the last owner returns 400 and the owner remains;
+   - when two owners demote or remove each other at the same moment, the losing request gets 400 with `{"detail": "The organization must keep at least one owner."}` and at least one owner remains;
    - an admin raising their own role, or changing an admin's membership, is refused and the list is unchanged.
 6. Tests show that:
    - a duplicate customer email in different letter case returns 400;
