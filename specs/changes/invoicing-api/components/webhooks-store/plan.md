@@ -22,11 +22,12 @@
 
 **Event types**
 
-- There is one event type per audited action, and the type name is the same as the action:
+- Event types are a fixed list of 13 audited actions, and each type name is the same as the action it reports:
   - invoices: `invoice.finalized`, `invoice.paid`, `invoice.voided`, `invoice.marked_uncollectible`;
   - money: `payment.created`, `refund.created`, `credit_note.created`;
   - subscriptions: `subscription.created`, `subscription.renewed`, `subscription.canceled`;
   - memberships: `membership.created`, `membership.updated`, `membership.deleted`.
+- Every other audit action, including the webhook audit actions, is written to the audit log only and produces no deliveries. It is not an event type. Adding an audit action elsewhere does not change this list.
 - An endpoint listing an unknown type gets 400.
 
 **Fan-out**
