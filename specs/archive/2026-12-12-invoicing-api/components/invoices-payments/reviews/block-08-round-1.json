@@ -1,0 +1,178 @@
+{
+  "generated_at": "2026-12-11T17:05:11.218330+00:00",
+  "kind": "review",
+  "block": {
+    "number": 8,
+    "name": "Django admin: view-only invoicing records and the guarded draft delete"
+  },
+  "round": 1,
+  "head_sha": "94aa768b5c2c7c661a0c316145f07fbf479ce9c2",
+  "reviewed_sha": "94aa768b5c2c7c661a0c316145f07fbf479ce9c2",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The layering rules hold: invoicing/admin.py imports only `invoicing.*` and `tenancy`, and payments/admin.py imports `invoicing.admin`, which `ALLOWED` permits. The lock goes through `lock_invoice`, the one lock path. The message comes from `invoicing.messages.INVOICE_LOCKED`, the status comparison uses `InvoiceStatus.DRAFT`, and payments reuses `ViewOnlyAdmin`. The only design note: the custom POST path (admin.py:71-93) re-implements part of Django's `_delete_view` and calls `fresh.delete()` rather than `self.delete_model(...)`. The code comment at lines 66-67 explains why.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Every acceptance scenario has a test that checks real outcomes: status codes, fresh DB reads with `_state`/`model_to_dict`, row counts, audit row lists, and `assert_invoice_consistent`. The lock-order test uses `block_statements`. Hooks are filtered to the named point. There are small gaps: no test that a POST to a draft that has PROTECTed dependents is handled, and no test of a GET on a missing invoice's delete page. In the lock-order test, `min(invoice_selects) > 0` is trivially true once block[0] is the UPDATE, so it adds little.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 8 scenario is implemented and tested: registration of all six models with no inlines, a clean `check`, 403 on add pages and posted change forms, 403 on GET/POST delete for issued records, no `delete_selected`, a draft deleted with its line and redirected to the changelist, 403 when deleting a single line, the UPDATE-first lock order, 403 when a finalize wins, an admin-index redirect when the draft is gone (via the hook or already missing), and 409 with the exact message on a locked DB. The only deviation from the block text is using `lock_invoice` instead of calling `lock_row` directly; it produces the same SQL order and is documented.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "All six models are registered (invoicing/admin.py:48,118,124 and payments/admin.py:9,15,21). The template lives at invoicing/templates/admin/invoicing/invoice/delete_locked.html and extends `admin/base_site.html`. The code consumes `lock_invoice`, `INVOICE_LOCKED` and `InvoiceStatus` as declared in the block interfaces. The reported GREEN run shows 787 passed.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The hook fires before `atomic()`. Inside it, `lock_row` (the UPDATE) runs first, then `select_for_update` re-reads, and the permission check runs against `fresh`, never the stale `obj` (admin.py:82-87). The log entry and the delete happen in the same transaction, and a locked DB gives 409 without deleting anything. Lines go through CASCADE inside the same transaction, so totals can't drift.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 4.9,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.9"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The custom delete POST path drops Django's `protected` and `perms_needed` check. If the draft has any PROTECTed dependent, `fresh.delete()` raises `ProtectedError` and the request fails with an unhandled 500, where Django's own view would show the 'Cannot delete' page.",
+      "severity": "Minor",
+      "confidence": 0.4,
+      "evidence": "invoicing/admin.py:86-87 `self.log_deletions(request, [fresh])` / `fresh.delete()` run with no `get_deleted_objects` / `protected` check. Django's `_delete_view` (django/contrib/admin/options.py:2237-2246) computes `protected` and only deletes when `request.POST and not protected`. payments/models.py:12 and :59 point `Payment.invoice` and `CreditNote.invoice` at Invoice with PROTECT. The service rules make these unreachable for a draft today, which is why confidence is low. Fix: inside the atomic block, call `self.get_deleted_objects([fresh], request)` and raise `PermissionDenied` if `protected` or `perms_needed` is non-empty, before deleting.",
+      "dimension": "Concurrency & Money Integrity",
+      "file_path": "invoicing/admin.py",
+      "line": 87,
+      "reviewers": [],
+      "finding_id": "B08-R1-F1",
+      "defect_class": "dropped framework guard",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`InvoiceAdmin.has_delete_permission` ignores the user's model permissions, so any active staff user, even one without `invoicing.delete_invoice`, can delete a draft invoice in admin.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "invoicing/admin.py:54-55 `return obj is not None and obj.status == InvoiceStatus.DRAFT` replaces Django's default `request.user.has_perm(\"invoicing.delete_invoice\")` (options.py:609-611). The block spec prescribes exactly this expression, so this is spec-compliant and the gap would need to be fixed in the spec. A possible fix: `return obj is not None and obj.status == InvoiceStatus.DRAFT and admin.ModelAdmin.has_delete_permission(self, request, obj)`, plus a spec note.\nREJECTED: The block spec says exactly what `InvoiceAdmin.has_delete_permission` returns: `obj is not None and obj.status == InvoiceStatus.DRAFT`. The diff matches it word for word, and the reviewer agrees the code is spec-compliant. The acceptance tests use a superuser only. This finding questions a deliberate spec decision rather than pointing at a deviation in the diff. If staff permission scoping matters, it should be raised against the spec, not this block.",
+      "dimension": "Spec Compliance",
+      "file_path": "invoicing/admin.py",
+      "line": 54,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "authorization narrower than framework default",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The block spec says exactly what `InvoiceAdmin.has_delete_permission` returns: `obj is not None and obj.status == InvoiceStatus.DRAFT`. The diff matches it word for word, and the reviewer agrees the code is spec-compliant. The acceptance tests use a superuser only. This finding questions a deliberate spec decision rather than pointing at a deviation in the diff. If staff permission scoping matters, it should be raised against the spec, not this block."
+    },
+    {
+      "claim": "The custom POST path deletes on any POST to the delete URL. Django's view requires a non-empty `request.POST` (the confirmation's `post=yes`), and an empty POST only re-renders the confirmation page.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "invoicing/admin.py:68-70 `if request.method != \"POST\": return super()...; return self._delete_draft(...)`, compared with options.py:2244 `if request.POST and not protected:`. CSRF is still enforced by `admin_site.admin_view`, so the impact is small. Fix: when `request.POST` is empty, fall through to `super().delete_view(...)`.\nREJECTED: The spec says `delete_view` is overridden for `POST`, and that POST performs the guarded delete, while `GET` keeps Django's confirmation page. The diff does exactly that. In practice, an admin POST that passes `admin_site.admin_view`'s CSRF check almost always carries `csrfmiddlewaretoken` in the body, so `request.POST` is non-empty anyway. Django's `if request.POST` distinction adds no real protection here.",
+      "dimension": "Spec Compliance",
+      "file_path": "invoicing/admin.py",
+      "line": 68,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "confirmation guard dropped",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec says `delete_view` is overridden for `POST`, and that POST performs the guarded delete, while `GET` keeps Django's confirmation page. The diff does exactly that. In practice, an admin POST that passes `admin_site.admin_view`'s CSRF check almost always carries `csrfmiddlewaretoken` in the body, so `request.POST` is non-empty anyway. Django's `if request.POST` distinction adds no real protection here."
+    },
+    {
+      "claim": "The custom delete path bypasses the `ModelAdmin.delete_model` and `response_delete` hooks. It ignores `_to_field`, popup handling and preserved changelist filters, so the redirect after deleting loses any active changelist filter.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "invoicing/admin.py:87 `fresh.delete()` instead of `self.delete_model(request, fresh)`. invoicing/admin.py:93-102 build a bare changelist URL rather than using `add_preserved_filters`. Fix: call `self.delete_model(request, fresh)` and wrap the URL with `add_preserved_filters({'preserved_filters': self.get_preserved_filters(request), 'opts': self.opts}, url)`.\nREJECTED: The spec names the redirect target exactly: `admin:invoicing_invoice_changelist`. No `delete_model` or `response_delete` customisation exists anywhere for these view-only admins, so going through those hooks would change nothing. Preserved changelist filters and popup or `_to_field` handling are idiomatic niceties that the spec does not ask for. This is a style preference, not a defect.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/admin.py",
+      "line": 87,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "framework hook bypassed",
+      "other_locations": [
+        "invoicing/admin.py:95"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec names the redirect target exactly: `admin:invoicing_invoice_changelist`. No `delete_model` or `response_delete` customisation exists anywhere for these view-only admins, so going through those hooks would change nothing. Preserved changelist filters and popup or `_to_field` handling are idiomatic niceties that the spec does not ask for. This is a style preference, not a defect."
+    },
+    {
+      "claim": "A GET to the delete page of a missing invoice returns 403, not the admin-index redirect. Django's `_delete_view` calls `has_delete_permission(request, None)` before its None check, and the override returns False for `obj=None`.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "invoicing/admin.py:54-55 return False when `obj is None`. Django's options.py:2229-2233 checks the permission before `if obj is None`. The spec covers only the POST path for a missing invoice, and the POST path handles it correctly (admin.py:73-74), so the GET behavior differs from the POST behavior.\nREJECTED: The spec keeps Django's own GET delete view and prescribes `has_delete_permission` returning False for `obj=None`. A 403 for a GET on a missing object is the direct result of those two decisions. Django gives the same answer for any model the user cannot delete. The spec only requires the admin-index redirect for the POST path, and the diff implements that at admin.py:73-74.",
+      "dimension": "Spec Compliance",
+      "file_path": "invoicing/admin.py",
+      "line": 54,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "inconsistent missing-object response",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec keeps Django's own GET delete view and prescribes `has_delete_permission` returning False for `obj=None`. A 403 for a GET on a missing object is the direct result of those two decisions. Django gives the same answer for any model the user cannot delete. The spec only requires the admin-index redirect for the POST path, and the diff implements that at admin.py:73-74."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The custom delete POST path drops Django's `protected` and `perms_needed` check. If the draft has any PROTECTed dependent, `fresh.delete()` raises `ProtectedError` and the request fails with an unhandled 500, where Django's own view would show the 'Cannot delete' page.",
+      "severity": "Minor",
+      "confidence": 0.4,
+      "evidence": "invoicing/admin.py:86-87 `self.log_deletions(request, [fresh])` / `fresh.delete()` run with no `get_deleted_objects` / `protected` check. Django's `_delete_view` (django/contrib/admin/options.py:2237-2246) computes `protected` and only deletes when `request.POST and not protected`. payments/models.py:12 and :59 point `Payment.invoice` and `CreditNote.invoice` at Invoice with PROTECT. The service rules make these unreachable for a draft today, which is why confidence is low. Fix: inside the atomic block, call `self.get_deleted_objects([fresh], request)` and raise `PermissionDenied` if `protected` or `perms_needed` is non-empty, before deleting.",
+      "dimension": "Concurrency & Money Integrity",
+      "file_path": "invoicing/admin.py",
+      "line": 87,
+      "reviewers": [],
+      "finding_id": "B08-R1-F1",
+      "defect_class": "dropped framework guard",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: The block passed review. The judge accepted these findings and they are still open: fix them, and change nothing else.\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Minor] The custom delete POST path drops Django's `protected` and `perms_needed` check. If the draft has any PROTECTed dependent, `fresh.delete()` raises `ProtectedError` and the request fails with an unhandled 500, where Django's own view would show the 'Cannot delete' page. (invoicing/admin.py:87)\n  evidence: invoicing/admin.py:86-87 `self.log_deletions(request, [fresh])` / `fresh.delete()` run with no `get_deleted_objects` / `protected` check. Django's `_delete_view` (django/contrib/admin/options.py:2237-2246) computes `protected` and only deletes when `request.POST and not protected`. payments/models.py:12 and :59 point `Payment.invoice` and `CreditNote.invoice` at Invoice with PROTECT. The service rules make these unreachable for a draft today, which is why confidence is low. Fix: inside the atomic block, call `self.get_deleted_objects([fresh], request)` and raise `PermissionDenied` if `protected` or `perms_needed` is non-empty, before deleting.\n  class: dropped framework guard\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "I fixed the finding: the draft delete page now refuses with a 403 when the invoice has protected dependents, where it used to fail with a 500. The admin tests and the smoke tests pass (13 passed).\n\n**The fix (`invoicing/admin.py`, `InvoiceAdmin._delete_draft`):** inside the atomic block, after the lock, the fresh re-read and the draft check, the code now calls `self.get_deleted_objects([fresh], request)`. If anything comes back as `protected` or `perms_needed`, it raises `PermissionDenied` before `log_deletions` or `fresh.delete()` run. That gives a 403 and rolls the transaction back. Django's own delete view runs the same check.\n\n- This does not interfere with the draft's own lines. `InvoiceAdmin.get_deleted_objects` already removes `LineItem` from `perms_needed`, so a draft with lines still deletes.\n- The lock order is unchanged. The new lookup of related rows runs after the lock `UPDATE`, so the write-lock-first test still holds.\n\nNo new test covers this, because the services never let a draft have a payment or credit note, so the case can't be set up through normal code. I changed no test files.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_admin_invoicing.py tests/test_smoke.py\nGREEN: 13 passed in 0.28s\nFILES: invoicing/admin.py\nSURPRISES: none\nSPEC_IMPACT: none\n\nSEARCHED:\n- dropped framework guard (missing protected/perms_needed check): every branch of `InvoiceAdmin._delete_draft` (the first read outside the transaction, the missing-invoice redirect, the not-draft 403, the locked-database 409, and the delete itself) and the GET path of `InvoiceAdmin.delete_view` (it hands off to Django's own `delete_view`, which already runs the check). I also checked the other admin classes in `invoicing/admin.py` (`ViewOnlyAdmin`, `LineItemAdmin`, `InvoiceSequenceAdmin`) and `payments/admin.py` (`PaymentAdmin`, `RefundAdmin`, `CreditNoteAdmin`). None of them overrides a delete path; their delete permission is always False. The draft delete POST was the only delete path that skipped the check.",
+    "success": true,
+    "timed_out": false,
+    "commit": "48064b36f0450eb1f1493c089d641a530091875c",
+    "searched": [
+      "dropped framework guard (missing protected/perms_needed check): every branch of `InvoiceAdmin._delete_draft` (the first read outside the transaction, the missing-invoice redirect, the not-draft 403, the locked-database 409, and the delete itself) and the GET path of `InvoiceAdmin.delete_view` (it hands off to Django's own `delete_view`, which already runs the check). I also checked the other admin classes in `invoicing/admin.py` (`ViewOnlyAdmin`, `LineItemAdmin`, `InvoiceSequenceAdmin`) and `payments/admin.py` (`PaymentAdmin`, `RefundAdmin`, `CreditNoteAdmin`). None of them overrides a delete path; their delete permission is always False. The draft delete POST was the only delete path that skipped the check."
+    ],
+    "pass_kind": "fix_on_pass",
+    "kept": true
+  }
+}

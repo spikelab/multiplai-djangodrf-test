@@ -1,0 +1,126 @@
+[
+  {
+    "id": "invoicing-api",
+    "type": "epic",
+    "title": "Multi-tenant invoicing and subscriptions API (MLT-68)",
+    "description": "`spikelab/multiplai-djangodrf-test` is a benchmark target. Review and build tools are run against changes to it. Today `main` holds only the bootstrap from PR #1 (merge `5a430c1`): settings, one `GET /api/health/` view, smoke tests and CI. Nothing in it exercises the code that makes real Django apps hard to review and build:\n\n- tenant isolation and role checks\n- money arithmetic and rounding\n- state machines\n- idempotent batch jobs\n- data migrations\n\nThe benchmark needs a realistic app that is itself correct and well tested, so that any defect found later belongs to the change under test and not to the target. This change supplies that app. It must work inside the container's limits: SQLite only, no Docker, no database server, no network services and no outbound HTTP.",
+    "priority": "none",
+    "labels": [
+      "invoicing-api"
+    ],
+    "parent": null,
+    "acceptance": [],
+    "links": [
+      "specs/changes/invoicing-api/proposal.md"
+    ],
+    "ref": "MLT-68"
+  },
+  {
+    "id": "invoicing-api/tenancy-core",
+    "type": "task",
+    "title": "Tenancy, token auth, customers, catalogue and audit log",
+    "description": "\u2014 Deliver the tenant foundation that every later component builds on: organizations, memberships and roles, a token-only JSON API, customers, products and prices, and the audit log with its write helper and read endpoint.",
+    "priority": "none",
+    "labels": [
+      "invoicing-api",
+      "tenancy-core"
+    ],
+    "parent": "invoicing-api",
+    "acceptance": [
+      "On a fresh clone of the PR branch, all of these pass: `uv run ruff check .`, `uv run python manage.py check`, `uv run pytest -q`, `migrate` on an empty SQLite file, and `makemigrations --check --dry-run`.",
+      "Tests show the following:\n- `POST /api/auth/token/` returns a token for valid credentials.\n- That token gets 200 on a tenant endpoint.\n- A request carrying only a session cookie, or only HTTP Basic credentials, gets 401.\n- A request with `Accept: text/html` gets JSON.",
+      "For each viewset in this component (organization, memberships, customers, products, prices, audit log), a test shows that a non-member gets 404 and an unknown slug gets 404.",
+      "Tests cover each role row for this component's actions, both allowed and refused:\n- viewer reads;\n- member writes customers;\n- admin writes products, prices, and members and viewers;\n- owner writes admins, owners and settings;\n- viewer and member are refused the audit log.",
+      "Tests show that:\n- removing or demoting the last owner returns 400 and the owner remains;\n- an admin raising their own role, or changing an admin's membership, is refused and the list is unchanged.",
+      "Tests show that:\n- a duplicate customer email in different letter case returns 400;\n- archived customers are hidden unless `include_archived=true`;\n- editing a price's amount returns 400, while deactivating it succeeds.",
+      "Tests show that:\n- each membership change writes one audit row in the same transaction;\n- the audit log lists newest first and filters by object type and id;\n- POST, PATCH and DELETE on the audit log are refused.",
+      "The slug data migration test passes. It migrates to the step before, inserts organizations with clashing names, runs forward (giving unique slugs with numeric suffixes), then runs back.",
+      "Every list endpoint pages at 50 and shows count, next and previous."
+    ],
+    "links": [
+      "specs/changes/invoicing-api/components/tenancy-core/plan.md"
+    ]
+  },
+  {
+    "id": "invoicing-api/invoices-payments",
+    "type": "task",
+    "title": "Invoices, money rules, numbering, payments, refunds and credit notes",
+    "description": "\u2014 Deliver invoices with exact `Decimal` half-up money arithmetic, the invoice state machine and per-organization numbering, and payments, refunds and credit notes whose limits are checked under a row lock.",
+    "priority": "none",
+    "labels": [
+      "invoicing-api",
+      "invoices-payments"
+    ],
+    "parent": "invoicing-api",
+    "acceptance": [
+      "On a fresh clone of the PR branch, all of these pass: `uv run ruff check .`, `uv run python manage.py check`, `uv run pytest -q`, `migrate` on an empty SQLite file, and `makemigrations --check --dry-run`.",
+      "There is one test for each allowed transition, and one for each refused transition showing 409 and an unchanged invoice.",
+      "Rounding tests: one case with an exact .5 minor unit for the line discount rule and one for the line tax rule, plus one case where the invoice totals equal the line sums. `grep -n float` over the `invoicing` and `payments` app code finds no money use.",
+      "Numbering tests:\n- two finalizes give `INV-000001` and then `INV-000002`;\n- a voided invoice's number is not reused;\n- a second organization starts at `INV-000001`;\n- `issued_at` is the finalize time and `due_at` is issued_at + `payment_terms_days`;\n- finalizing with no lines returns 400;\n- changing a line on a non-draft invoice is refused.",
+      "Limit tests:\n- Payments: over `amount_due` returns 400; on a draft, paid or void invoice returns 400; the clearing payment makes the invoice paid.\n- Refunds: over the payment's amount returns 400; a refund on a void invoice succeeds with `amount_due` unchanged.\n- Credit notes: on a non-open invoice returns 400; over `amount_due` returns 400; a credit note that reaches 0 makes the invoice paid.\n- Currency: a mismatched line or payment returns 400.\n- Customers: an invoice for an archived customer returns 400.",
+      "Role tests:\n- a member records a payment, but is refused finalize, void, mark-uncollectible, refunds and credit notes;\n- a viewer is refused every write;\n- an admin is allowed all of them.",
+      "A cross-organization 404 test for the invoice, line, payment, refund and credit note viewsets.",
+      "Each audited event writes one row. A test that forces an error after the change shows both the change and the audit row are rolled back.",
+      "Values the client sends for server-set fields are ignored, and the response shows the server's values.",
+      "The `InvoiceSequence` data migration test passes forward and backward on a database migrated to the step before.",
+      "The invoice list query count does not grow with the number of invoices (`django_assert_num_queries`)."
+    ],
+    "links": [
+      "specs/changes/invoicing-api/components/invoices-payments/plan.md"
+    ]
+  },
+  {
+    "id": "invoicing-api/subscriptions-billing",
+    "type": "task",
+    "title": "Subscriptions, period arithmetic and idempotent run_billing",
+    "description": "\u2014 Deliver subscriptions on calendar-month periods with price change and cancel, and a `run_billing` command that bills each period exactly once, catches up missed periods, and is safe to stop, rerun or overlap (Stop and resume rows S1\u2013S5).",
+    "priority": "none",
+    "labels": [
+      "invoicing-api",
+      "subscriptions-billing"
+    ],
+    "parent": "invoicing-api",
+    "acceptance": [
+      "On a fresh clone of the PR branch, all of these pass: `uv run ruff check .`, `uv run python manage.py check`, `uv run pytest -q`, `migrate` on an empty SQLite file, and `makemigrations --check --dry-run`.",
+      "Period tests:\n- anchor 31 gives periods ending 28 February (29 in a leap year), then 31 March;\n- a yearly interval and an `interval_count` of 3 each move the expected number of months;\n- every stored datetime is aware UTC.",
+      "Creating a subscription produces one finalized invoice with `issued_at` = period_start, the single line and description above, discount 0 and tax 0. An archived customer or an invalid price returns 400.",
+      "Tests named `test_S1_\u2026` to `test_S5_\u2026` each compare the database result with a run that never stopped:\n- S1: killed after some subscriptions committed; the next run bills only what is still due.\n- S2: an error inside one period's transaction leaves nothing for that period; the next run bills it.\n- S3: a second run creates no invoice and reports 0 billed.\n- S4: a period already invoiced by another process is counted as skipped, and the period still has one invoice.\n- S5: after a price change, later periods use the new price and earlier invoices are unchanged.",
+      "A subscription three periods behind gets exactly three invoices, dated by their own `period_start`s.",
+      "Price change tests: a PATCH to a price with a different currency, interval or `interval_count` returns 400 and the price stays the same; a valid PATCH succeeds.",
+      "Cancel tests:\n- with `at_period_end` true, the subscription is canceled at the next run with no invoice;\n- with false, it is canceled at once and its invoice is unchanged;\n- a second cancel returns 409.",
+      "Role tests: member and viewer are refused create, PATCH and cancel. A non-member gets 404 on the subscriptions viewset.",
+      "Audit rows are written for `subscription.created`, `subscription.renewed` and `subscription.canceled`, with a null actor for the command.",
+      "The command output contains one summary line with the four counts."
+    ],
+    "links": [
+      "specs/changes/invoicing-api/components/subscriptions-billing/plan.md"
+    ]
+  },
+  {
+    "id": "invoicing-api/webhooks-store",
+    "type": "task",
+    "title": "Stored webhook endpoints and deliveries with retry state, and final build verification",
+    "description": "\u2014 Store webhook endpoints and one pending delivery per subscribed endpoint for every audited event, with retry state, backoff and redelivery and without sending anything, then verify the finished build against the overall Done means.",
+    "priority": "none",
+    "labels": [
+      "invoicing-api",
+      "webhooks-store"
+    ],
+    "parent": "invoicing-api",
+    "acceptance": [
+      "On a fresh clone, all of these pass: `uv run ruff check .`, `uv run python manage.py check`, `uv run pytest -q`, `migrate` on an empty SQLite file, and `makemigrations --check --dry-run`.",
+      "For each of the 13 event types, a test triggers the event and finds exactly one pending delivery per active subscribed endpoint, with the payload form above. An inactive or unsubscribed endpoint gets none.",
+      "A test shows that a failure after `record_event` rolls back both the audit row and its deliveries.",
+      "The create response contains the signing secret. GET, list and PATCH responses do not.",
+      "A backoff test records five failures and asserts each `next_attempt_at` and the final `failed` status, using the confirmed schedule.",
+      "`test_S6_\u2026` calls `record_attempt` on a succeeded delivery and on a failed one. Each call raises, and status, attempts, next_attempt_at and last_error are unchanged.",
+      "Redelivering a failed delivery leaves it `pending` with attempts 0. Editing or deactivating an endpoint leaves its existing deliveries listed.",
+      "Member and viewer get 403 on both webhook viewsets, and a non-member gets 404.",
+      "The `cloc` output line shows at least 3,000 lines of Python app code, or the shortfall is reported with the count.",
+      "A pass/fail table lists each overall Done-means command, run from a fresh clone of `main` after merge, with the output line that proves it."
+    ],
+    "links": [
+      "specs/changes/invoicing-api/components/webhooks-store/plan.md"
+    ]
+  }
+]

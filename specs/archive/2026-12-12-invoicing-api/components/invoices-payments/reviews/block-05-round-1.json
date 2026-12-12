@@ -1,0 +1,155 @@
+{
+  "generated_at": "2026-12-11T16:47:08.686936+00:00",
+  "kind": "review",
+  "block": {
+    "number": 5,
+    "name": "Payments with clearing settlement"
+  },
+  "round": 1,
+  "head_sha": "5ffa993432f1b554b08cc6cd6bde46986ad37dac",
+  "reviewed_sha": "5ffa993432f1b554b08cc6cd6bde46986ad37dac",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "`payments` imports only tenancy, catalog (`CurrencyField`), audit.services and invoicing, which matches the new `ALLOWED[\"payments\"]`. Locking goes through `lock_invoice` and settlement through `settle_if_due`. Messages come from invoicing/messages.py. Statuses are compared through `InvoiceStatus` members (`_PAYABLE_STATUSES`). The view is thin. The mixin split is a clean fix for an inherited PATCH route that immutable records must not have. The only minor note is that the view passes `require_role=Role.MEMBER`, which repeats the service default; the spec asks for exactly this.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Exact bodies and key sets, fresh DB snapshots and unchanged counts on every refusal, and `assert_invoice_consistent` on money paths. Lock order is checked with `block_statements` and the spy, plus hook races and the barrier race. The rollback test patches `record_event` and still asserts DB state. The only small gap is that `make_payment()` with no arguments builds a 0-total open invoice and leaves `amount_due` at -100 (see findings), though the spec dictates that default.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 5 acceptance scenario maps to a test in tests/test_payments.py, or to the payment case in test_invoice_locked_db.py. The behaviour matches the spec: status, then currency, then amount, using the exact message constants; `currency or fresh.currency` upper-cased; `received_at or timezone.now()`; the F() update; the audit row with null/null states and PaymentReadSerializer data; `settle_if_due` for open\u2192paid and uncollectible\u2192paid; the filter `NumberFilter(field_name=\"invoice_id\")` on an org-scoped queryset, so foreign or unknown ids give an empty page; `min_roles={\"create\": Role.MEMBER}`; and no update or destroy mixins. Payment admin registration is left to Block 8, as the later-block plan says.",
+      "confidence": 0.88
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "`payments` is inserted directly after `invoicing` in INSTALLED_APPS (config/settings.py:39), and the router registration uses basename `payments` (config/urls.py:22). `TenantPrimaryKeyRelatedField` is used for `invoice`. `lock_invoice` and `settle_if_due` are consumed with their declared signatures. The migration depends on invoicing 0001. The factory uses the F() balance update, so `assert_invoice_consistent` composes without workarounds. The implementer reports a GREEN result of 690 passed.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Everything runs in one atomic block. `lock_row` UPDATE comes first, then `recheck_caller`, then the `select_for_update` re-read. Checks use only `fresh`. The balance changes through `F(\"amount_paid\") + amount`. The audit row is written inside the same transaction, and the rollback test proves it. A locked DB maps to 409 through `api_lock_conflict(INVOICE_LOCKED)`. The race test shows one 201 and one 400 '(400)', with no 500 or 409. The amount is an integer \u22651, enforced by both the serializer and the DB constraint.",
+      "confidence": 0.9
+    }
+  ],
+  "weighted_average": 4.8185,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [
+    "payments/models.py:8-10 gives `Payment.organization` `related_name=\"payments\"`, which the spec's field list does not mention. Only `invoice` is specified with `related_name=\"payments\"`. The refactorer's notes declare this.",
+    "payments/serializers.py:25 gives `method` `max_length` taken from the model (100), while the spec says `CharField()`. This is a defensible tightening because SQLite does not enforce the column length.",
+    "payments/views.py:15 puts `ReadFormMixin` ahead of the spec's base list `(ListModelMixin, RetrieveModelMixin, CreateModelMixin, TenantGenericViewSet)`. This matches the convention already accepted for the invoice and line viewsets in Block 2."
+  ],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "`make_payment()` called with no invoice builds an open invoice with no lines (`total` 0) and then raises `amount_paid` by the default 100. The resulting invoice has `amount_due` -100: it is overpaid and in an open state that the API can never produce. Later blocks consume this factory (Blocks 6, 7 and 9), so their no-argument calls inherit a negative balance.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/factories.py: `invoice = invoice or make_invoice(status=\"open\")` / `kw.setdefault(\"amount\", 100)` / `type(invoice).objects.filter(pk=invoice.pk).update(amount_paid=F(\"amount_paid\") + kw[\"amount\"])`; invoicing/models.py:58-59 `return self.total - self.amount_paid - self.amount_credited`. tests/test_payments.py `test_make_payment_builds_a_valid_payment_and_raises_amount_paid` calls `make_payment()` and passes only because `assert_invoice_consistent` does not check `amount_due >= 0`.\nREJECTED: The factory does what the spec prescribes. The spec says to build the invoice with `make_invoice(status=\"open\")` when none is passed, with a default `amount=100`. Avoiding the negative balance would mean departing from that, for example by adding a line or changing the default amount. The claim that the invoice has total 0 also rests on `make_invoice`, which is not in this diff. The acceptance test `make_payment()` passes `full_clean()` and `assert_invoice_consistent` as the spec asks. This is a spec-level concern, not a defect in this block.",
+      "dimension": "Test Quality",
+      "file_path": "tests/factories.py",
+      "line": 105,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unrealistic factory default state",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The factory does what the spec prescribes. The spec says to build the invoice with `make_invoice(status=\"open\")` when none is passed, with a default `amount=100`. Avoiding the negative balance would mean departing from that, for example by adding a line or changing the default amount. The claim that the invoice has total 0 also rests on `make_invoice`, which is not in this diff. The acceptance test `make_payment()` passes `full_clean()` and `assert_invoice_consistent` as the spec asks. This is a spec-level concern, not a defect in this block."
+    },
+    {
+      "claim": "`Payment.organization` declares `related_name=\"payments\"`, but the spec's field list gives `organization` only as 'FK, PROTECT'. This adds an `Organization.payments` reverse accessor that the spec does not ask for.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "payments/models.py:8-10 `organization = models.ForeignKey(\"tenancy.Organization\", on_delete=models.PROTECT, related_name=\"payments\")`; migration line `('organization', models.ForeignKey(..., related_name='payments', to='tenancy.organization'))`. The refactorer's notes declare it and leave it alone to avoid a new migration.\nREJECTED: The spec lists `organization` as 'FK, PROTECT' and does not forbid a `related_name`. An `Organization.payments` reverse accessor changes no API behaviour, breaks no test, and does not collide with anything in the diff. The refactorer already recorded it. It is an addition the spec leaves open, not a deviation worth churning the migration for.",
+      "dimension": "Spec Compliance",
+      "file_path": "payments/models.py",
+      "line": 9,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unspecified extra attribute",
+      "other_locations": [
+        "payments/migrations/0001_initial.py:28"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec lists `organization` as 'FK, PROTECT' and does not forbid a `related_name`. An `Organization.payments` reverse accessor changes no API behaviour, breaks no test, and does not collide with anything in the diff. The refactorer already recorded it. It is an addition the spec leaves open, not a deviation worth churning the migration for."
+    },
+    {
+      "claim": "`PaymentCreateSerializer.method` adds `max_length=100` while the spec gives `CharField()`. This tightens the spec rather than contradicting it, and keeps the API consistent with the model column.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "payments/serializers.py:25 `method = serializers.CharField(max_length=Payment._meta.get_field(\"method\").max_length)`\nREJECTED: The reviewer agrees this is consistent with the model column. Matching the serializer's `max_length` to the `CharField(max_length=100)` column stops overlong input from reaching the database without validation. This improves the block and contradicts nothing in the spec.",
+      "dimension": "Spec Compliance",
+      "file_path": "payments/serializers.py",
+      "line": 25,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "spec deviation (stricter validation)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The reviewer agrees this is consistent with the model column. Matching the serializer's `max_length` to the `CharField(max_length=100)` column stops overlong input from reaching the database without validation. This improves the block and contradicts nothing in the spec."
+    },
+    {
+      "claim": "Moving `partial_update` out of `ReadFormMixin` removes no behaviour. The method moved unchanged into `ReadFormPatchMixin`, and the only two earlier users of `ReadFormMixin` (InvoiceViewSet and LineItemViewSet) now inherit `ReadFormPatchMixin`, so their PATCH routes and read-form responses are unchanged.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "invoicing/views.py:46-55 `class ReadFormPatchMixin(ReadFormMixin): ... def partial_update(...)`; invoicing/views.py:59 and :143 `ReadFormPatchMixin,`. A grep for `ReadFormMixin` finds only invoicing/views.py and payments/views.py:4,15.\nREJECTED: This confirms correct behaviour and reports no problem. The diff shows `partial_update` moved unchanged into `ReadFormPatchMixin`, and `InvoiceViewSet` and `LineItemViewSet` now inherit it. `PaymentViewSet` correctly gets no PATCH route, which the 405 acceptance test needs.",
+      "dimension": "removed-behavior",
+      "file_path": "invoicing/views.py",
+      "line": 46,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "refactor (accounted-for removal)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This confirms correct behaviour and reports no problem. The diff shows `partial_update` moved unchanged into `ReadFormPatchMixin`, and `InvoiceViewSet` and `LineItemViewSet` now inherit it. `PaymentViewSet` correctly gets no PATCH route, which the 405 acceptance test needs."
+    },
+    {
+      "claim": "The docstring of `assert_invoice_consistent` still describes only the line and total checks. It does not mention the new `amount_paid == Sum(payments.amount)` assertion added below it.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "tests/support.py:22-24 docstring covers only totals and lines; lines 41-45 add the payment-sum assertion.\nREJECTED: The docstring is not part of the diff, since the hunk starts at line 38, so the claim cannot be checked here. The new assertion has its own explanatory comment. Project standards do not require docstrings to list every assertion, so this is a documentation preference, not a defect.",
+      "dimension": "Test Quality",
+      "file_path": "tests/support.py",
+      "line": 22,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "stale docstring",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The docstring is not part of the diff, since the hunk starts at line 38, so the claim cannot be checked here. The new assertion has its own explanatory comment. Project standards do not require docstrings to list every assertion, so this is a documentation preference, not a defect."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

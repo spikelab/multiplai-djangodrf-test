@@ -1,0 +1,125 @@
+{
+  "generated_at": "2026-12-11T21:14:39.417036+00:00",
+  "kind": "review",
+  "block": {
+    "number": 1,
+    "name": "Subscriptions app and calendar-month period arithmetic"
+  },
+  "round": 1,
+  "head_sha": "305d3b968239e621b09a64ed09aaf8b3cf4e266e",
+  "reviewed_sha": "305d3b968239e621b09a64ed09aaf8b3cf4e266e",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 1 item is in the diff. SubscriptionsConfig has name='subscriptions' (subscriptions/apps.py:4-5). INSTALLED_APPS has 'subscriptions' right after 'payments' (config/settings.py:40). PACKAGES and ALLOWED in the layering test are as specified (tests/test_layering.py:11,23). months_for, boundary and period_end match the formulas and exact error strings (subscriptions/periods.py:9-35). All seven rows of the spec table are in PERIOD_TABLE. Contiguity, months_for('year', 2)==24, months_for('week', 1) and months_for('month', 0) raising ValueError, and the utcoffset check are all present. I traced the arithmetic by hand for each spec row: 2027-01-31 a31 -> Feb 28 -> Mar 31; 2028-02-29 a29 yearly -> 2029-02-28 -> 2030-02-28. All are correct. The implementer's GREEN run shows 829 passed.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "periods.py is pure date math that imports only `calendar` and `datetime`, as the rubric asks. MONTHS_PER_INTERVAL is the one place where 'month'/'year' are mapped to month counts, so the later blocks' refusal_reason can reuse months_for instead of repeating those string literals. apps.py follows the existing per-app pattern. The layering allow-list is exactly the one specified. There is no speculative generality: three functions, each with the specified signature. The lines fit ruff's 100-character limit; the longest, periods.py:34, is exactly 100. Ruff's selected rules (E,F,W,I,B,UP,DJ) are satisfied: `datetime.UTC` is used and `raise ... from None` is used.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "This block's integration surface is the app registration and the layering contract. Both match the global constraint 'App package names... in this order: tenancy, customers, catalog, audit, invoicing, payments, subscriptions, webhooks'. The existing tests/test_settings.py:112-118 leading-slice test still passes unchanged. The period_end interface that Blocks 2, 3, 6 and 7 consume has exactly the declared keyword-only signature. There are no models or migrations yet, so nothing can conflict with the invoicing migrations.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests assert exact datetimes, exact error messages (anchored regexes), tz-awareness and kept time of day, and they cover short months, leap years and a multi-year yearly anchor. The `_periods()` helper fails with a clear 'Implement ...' message instead of an ImportError. One test is weak: test_consecutive_periods_are_contiguous (lines 84-93) assigns `next_start = first_end` and then asserts `next_start == _utc(2027, 2, 15, 10)`, which only repeats the first assertion. That part of the scenario is tautological here and only becomes meaningful once Block 6 advances real rows. There are no property-based tests, and Hypothesis is not a dependency (the implementer notes this).",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.675,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "test_consecutive_periods_are_contiguous checks contiguity by assigning `next_start = first_end` and then asserting `next_start` equals the same value. That assertion cannot fail independently, so the scenario is only nominally tested at this layer.",
+      "severity": "Note",
+      "confidence": 0.55,
+      "evidence": "tests/test_subscription_periods.py:89-92: `next_start = first_end` / `next_end = periods.period_end(next_start, ...)` / `assert next_start == _utc(2027, 2, 15, 10)`. The only real checks are `first_end` (line 88) and `next_end` (line 93). Pure functions have no persisted 'start' to check, so the guarantee that matters (the run sets current_period_start = old current_period_end) belongs to Block 6's renewal tests. Fix if wanted: rename or comment the test to say it checks chaining of period_end, and rely on Block 6's three-invoice catch-up test (period_start 02-15, 03-15, 04-15) for real contiguity.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_periods.py",
+      "line": 89,
+      "reviewers": [],
+      "finding_id": "B01-R1-F1",
+      "defect_class": "tautological assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`boundary` does not validate `anchor_day`. A value above 31 is silently clamped to month end, and 0 or a negative value raises datetime's generic 'day is out of range for month' ValueError. The spec does not require validation here; Block 2's CheckConstraint and Block 6's REASON_ANCHOR_RANGE guard this downstream.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "subscriptions/periods.py:29: `day = min(anchor_day, calendar.monthrange(year, month)[1])` with no range check. Block 6's refusal_reason checks the anchor range before calling period_end, so no current caller passes an out-of-range value. No action needed unless a caller outside the specified paths appears.\nREJECTED: The spec for `boundary` defines the day only as `min(anchor_day, calendar.monthrange(year, month)[1])`, which the diff does exactly (periods.py:29). It asks for no range check on `anchor_day` here. Downstream code already guards the range: Block 2's CheckConstraint, and Block 6's refusal_reason checks the anchor range before calling `period_end`. Adding validation would go beyond the spec rather than fix a deviation from it. The reviewer also notes that no action is needed.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/periods.py",
+      "line": 29,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unvalidated input at pure-function boundary (spec-sanctioned)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec for `boundary` defines the day only as `min(anchor_day, calendar.monthrange(year, month)[1])`, which the diff does exactly (periods.py:29). It asks for no range check on `anchor_day` here. Downstream code already guards the range: Block 2's CheckConstraint, and Block 6's refusal_reason checks the anchor range before calling `period_end`. Adding validation would go beyond the spec rather than fix a deviation from it. The reviewer also notes that no action is needed."
+    },
+    {
+      "claim": "The lines the diff removes from tests/test_layering.py drop no invariant. The old `FIRST_PARTY = (*PACKAGES, \"subscriptions\", \"webhooks\")` becomes `(*PACKAGES, \"webhooks\")`, and `subscriptions` is now in PACKAGES, so FIRST_PARTY still contains the same seven-plus-webhooks set. The layering check now also scans `subscriptions` itself.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "tests/test_layering.py:11-12 (new) compared with the removed lines `PACKAGES = (\"tenancy\", ..., \"payments\")` and `FIRST_PARTY = (*PACKAGES, \"subscriptions\", \"webhooks\")`. _first_party_edges (line 50) still treats `subscriptions.*` imports from other packages as first-party edges. ALLOWED for the earlier packages is unchanged, so an import of `subscriptions` from payments or invoicing is still a violation.\nREJECTED: This finding confirms that nothing is wrong. Moving `subscriptions` from the FIRST_PARTY extras into PACKAGES leaves the first-party set the same. The change matches the spec (`subscriptions` in PACKAGES, and `ALLOWED[\"subscriptions\"]` lists exactly the six earlier packages), and the ALLOWED sets for the earlier packages are unchanged. There is no defect to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "tests/test_layering.py",
+      "line": 12,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "removal accounted for",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding confirms that nothing is wrong. Moving `subscriptions` from the FIRST_PARTY extras into PACKAGES leaves the first-party set the same. The change matches the spec (`subscriptions` in PACKAGES, and `ALLOWED[\"subscriptions\"]` lists exactly the six earlier packages), and the ALLOWED sets for the earlier packages are unchanged. There is no defect to fix."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "test_consecutive_periods_are_contiguous checks contiguity by assigning `next_start = first_end` and then asserting `next_start` equals the same value. That assertion cannot fail independently, so the scenario is only nominally tested at this layer.",
+      "severity": "Note",
+      "confidence": 0.55,
+      "evidence": "tests/test_subscription_periods.py:89-92: `next_start = first_end` / `next_end = periods.period_end(next_start, ...)` / `assert next_start == _utc(2027, 2, 15, 10)`. The only real checks are `first_end` (line 88) and `next_end` (line 93). Pure functions have no persisted 'start' to check, so the guarantee that matters (the run sets current_period_start = old current_period_end) belongs to Block 6's renewal tests. Fix if wanted: rename or comment the test to say it checks chaining of period_end, and rely on Block 6's three-invoice catch-up test (period_start 02-15, 03-15, 04-15) for real contiguity.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_periods.py",
+      "line": 89,
+      "reviewers": [],
+      "finding_id": "B01-R1-F1",
+      "defect_class": "tautological assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

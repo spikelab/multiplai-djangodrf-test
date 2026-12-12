@@ -1,0 +1,135 @@
+{
+  "generated_at": "2026-12-12T09:22:10.658253+00:00",
+  "kind": "review",
+  "block": {
+    "number": 6,
+    "name": "Operator admin for webhooks, and the final build verification report"
+  },
+  "round": 2,
+  "head_sha": "d52da1c89c133fb6e956109ab892e99e8bfc8d02",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "Every admin item in the block is implemented as written in webhooks/admin.py:17-58, and each scenario has a test with the exact strings and codes: registration plus a clean `check` at WARNING, unscoped changelists for both models, no secret on any page, a generated secret on add, unknown/empty/duplicate/missing event types with the API's messages, canonical order, `not a url` and `example.com/hook` \u2192 `Enter a valid URL.`, read-only `organization` that stays put after a forged POST (checked end to end through the delivery API), PROTECT refusals for endpoint and organization deletes with all rows intact, 302 on deleting an endpoint without deliveries, 403 on delivery add/change/delete with fields unchanged, and no audit rows. Not a 5 because the verification report is outside the diff. The only report so far (round-1 fix) checked SHA e25f7e5, but the branch ref now reads d52da1c, so that report no longer names the branch head.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The admin is thin. Validation goes through the single `normalize_event_types`, the secret comes from the single `generate_signing_secret`, `ViewOnlyAdmin` is reused, and `fields` is listed explicitly (never `__all__`). The import edges (`invoicing`, `webhooks.*`) are within `ALLOWED`. There is no speculative scaffolding. The repeated readonly-`organization` method copies a pattern already established across four apps; the refactorer noted it and correctly left it out of scope.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Admin and API agree on URL semantics and max_length (admin.py:23 vs serializers.py:39), on the event-type messages and on canonical ordering. `test_api_refuses_the_scheme_less_url_admin_refuses` pins that from the API side. PROTECT behaves the same in the admin endpoint delete, the admin organization delete and the ORM. The org-change test checks the `/api/orgs/<slug>/webhook-deliveries/` scoping end to end. The reported full suite is 1142 passed with no existing tests changed.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Mostly not applicable to this block. The spec says admin endpoint edits take no lock, make no role check and write no audit row, and the diff adds none. Delivery state can change only through `record_attempt` and redeliver, because the delivery admin is view-only. Deletes use Django's transactional delete view plus PROTECT. The diff has no new concurrency surface to verify.",
+      "confidence": 0.6
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests use no mocks, check DB state before and after, assert exact error lists, and use full-row snapshots for refused deletes. The two pin tests (organization delete under PROTECT, API scheme-less URL) are openly declared as existing behavior in implementation-notes.md. Small gap: no test covers non-JSON `event_types` input, which Django's JSONField refuses before the API messages apply, as the spec's field choice implies.",
+      "confidence": 0.75
+    }
+  ],
+  "weighted_average": 4.258333333333334,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.3"
+  },
+  "missing": [],
+  "extra": [
+    "`.gitleaksignore` (new file at the repo root) suppresses the gitleaks `generic-api-key` hit at `specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:16`. The spec does not ask for this file, and no implementation-notes entry mentions it."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The diff adds a repo-level `.gitleaksignore` that the spec does not ask for. It suppresses a gitleaks `generic-api-key` finding pinned to line 16 of a pipeline review artifact, and no implementation-notes entry explains it. Line 16 of that file is review prose (a score `evidence` string), so the hit is very likely a false positive and the suppression is narrow. But it is pinned to a line number, so it breaks as soon as the JSON is regenerated, and it adds an unexplained config file to the merge.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16. That line in the review file is the Spec Compliance `evidence` text, with no credential in it.",
+      "dimension": "Spec Compliance",
+      "file_path": ".gitleaksignore",
+      "line": 1,
+      "reviewers": [],
+      "finding_id": "B06-R2-F1",
+      "defect_class": "unexplained out-of-scope config change",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The only verification report written so far (round-1 fix, `/tmp/webhooks-verify-WA2F4d/verification.md`) records checked SHA e25f7e5bfa9b7f93676d6a617f32dd261cb2521f. The `MLT-68-invoicing-api-webhooks-store` ref now reads d52da1c89c133fb6e956109ab892e99e8bfc8d02, and this diff's uncommitted changes (`.gitleaksignore`, notes) will move the head again. That report therefore does not meet 'the checked SHA ... equals the webhooks-store branch head' or 'Nothing is committed to the branch after the check'. It must be regenerated, using the same `run_checks.sh`, after the pipeline's last commit.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "reviews/block-06-round-1.json fix report: \"Checked SHA: e25f7e5bfa9b7f...\". .git/refs/heads/MLT-68-invoicing-api-webhooks-store: d52da1c89c133fb6e956109ab892e99e8bfc8d02. The implementer's own note says: \"the report has to be written after the pipeline's last commit\".\nREJECTED: This restates B06-R1-X1, which was already rejected. The spec places the report outside the tracked tree and has it written only after the last code, test and config commit, with nothing committed after it. Any report made before the pipeline's final commit is provisional and expected to be stale, as the implementer's note already says. Regenerating `<tmp>/verification.md` from a fresh clone at the final branch head is the orchestrator's post-pipeline step, and that step does happen. It is not a defect in this block's diff. The stale SHA in the round-1 artifact is not the final report and does not stand in for one.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/webhooks-store/implementation-notes.md",
+      "line": 38,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "stale post-commit deliverable",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates B06-R1-X1, which was already rejected. The spec places the report outside the tracked tree and has it written only after the last code, test and config commit, with nothing committed after it. Any report made before the pipeline's final commit is provisional and expected to be stale, as the implementer's note already says. Regenerating `<tmp>/verification.md` from a fresh clone at the final branch head is the orchestrator's post-pipeline step, and that step does happen. It is not a defect in this block's diff. The stale SHA in the round-1 artifact is not the final report and does not stand in for one."
+    },
+    {
+      "claim": "No test covers a non-JSON `event_types` string (e.g. `invoice.paid` with no brackets) in the admin form. `forms.JSONField.to_python` refuses it with Django's `Enter a valid JSON.` before `clean_event_types` runs. This follows the spec's field choice, so it is a coverage note, not a defect.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "webhooks/admin.py:25 `event_types = forms.JSONField(required=False)`. The tests cover `[]`, `\"\"`, unknown, duplicate and reordered input only.\nREJECTED: This is the same observation as B06-R1-X3, at the same place (`webhooks/admin.py:25`). The spec prescribes `forms.JSONField(required=False)` and requires the API messages only for `[]`, empty input and what `normalize_event_types` raises. Django's 'Enter a valid JSON.' for malformed input is the expected behavior of the field the spec chose. The reviewer itself calls this a coverage note rather than a defect.",
+      "dimension": "Test Quality",
+      "file_path": "webhooks/admin.py",
+      "line": 25,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "uncovered validation edge",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is the same observation as B06-R1-X3, at the same place (`webhooks/admin.py:25`). The spec prescribes `forms.JSONField(required=False)` and requires the API messages only for `[]`, empty input and what `normalize_event_types` raises. Django's 'Enter a valid JSON.' for malformed input is the expected behavior of the field the spec chose. The reviewer itself calls this a coverage note rather than a defect."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The diff adds a repo-level `.gitleaksignore` that the spec does not ask for. It suppresses a gitleaks `generic-api-key` finding pinned to line 16 of a pipeline review artifact, and no implementation-notes entry explains it. Line 16 of that file is review prose (a score `evidence` string), so the hit is very likely a false positive and the suppression is narrow. But it is pinned to a line number, so it breaks as soon as the JSON is regenerated, and it adds an unexplained config file to the merge.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16. That line in the review file is the Spec Compliance `evidence` text, with no credential in it.",
+      "dimension": "Spec Compliance",
+      "file_path": ".gitleaksignore",
+      "line": 1,
+      "reviewers": [],
+      "finding_id": "B06-R2-F1",
+      "defect_class": "unexplained out-of-scope config change",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

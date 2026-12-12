@@ -1,0 +1,98 @@
+{
+  "generated_at": "2026-12-12T08:41:54.769536+00:00",
+  "kind": "review",
+  "block": {
+    "number": 3,
+    "name": "Read-only webhook delivery API for admins and owners"
+  },
+  "round": 1,
+  "head_sha": "f29eb4d7efd968df5547c298efcc2dacdb144c67",
+  "reviewed_sha": "f29eb4d7efd968df5547c298efcc2dacdb144c67",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 3 scenario has an implementation and a test with exact assertions. Owner list: 200 with pagination keys, eight fields, payload equal to the stored payload, last_error 'timeout'. Admin detail: eight keys. Scoped list. Query count for 1 vs 10. Member list and viewer detail: 403 with the exact body. Non-member: same 404 as an unknown slug. Foreign id: 404 with the body. Unauthenticated: 401. Owner PATCH/PUT/DELETE: 405 with exact bodies and the row unchanged. Owner POST: 405 with the count unchanged. Member POST: 403 before the 405. The viewset and route match the spec text exactly.",
+      "confidence": 0.93
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "This is a thin view over TenantGenericViewSet with min_roles, the same structure as audit/views.py. It reuses the Block 2 serializer and adds no inline strings, no speculative hooks and no new helpers. Imports (tenancy.roles, tenancy.viewsets, webhooks.*) are inside the layering ALLOWED set for webhooks in tests/test_layering.py:38.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The route is registered after subscriptions on tenant_router (config/urls.py:28), which leaves Block 5 room to insert webhook-endpoints directly before it. The viewset consumes WebhookDeliverySerializer (webhooks/serializers.py:6-15, all fields read-only) and the Block 1 factories unchanged. The implementer reports the full suite at 1049 passed, and no existing test is modified in the diff.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 5,
+      "evidence": "The block is read-only, so there are no transactions or locks to get wrong. No write path is offered: every unsafe method resolves to 403 or 405 before any handler runs, and the 405 test confirms the stored row is unchanged. Redeliver locking belongs to Block 4.",
+      "confidence": 0.7
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Tests check real outcomes: exact status and body, stored rows re-read from the DB, and before/after counts. There are no mocks. The query-count test compares 1 against 10 deliveries after a warm-up. The scoping test checks exact ids and order, not only count. One small gap: the 401 test does not assert the body, which the spec does not require.",
+      "confidence": 0.88
+    }
+  ],
+  "weighted_average": 4.8116666666666665,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The unauthenticated test checks only the 401 status, not the response body. A regression that returned 401 with an unexpected body, or HTML, would still pass.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "tests/test_webhook_deliveries_api.py: `response = APIClient().get(_list_url())` / `assert response.status_code == 401`\nREJECTED: The spec asks only that 'An unauthenticated GET returns 401'. The build context lists the exact shared response bodies, and no 401 body is among them, so there is no canonical body to assert against. The test at the cited line checks exactly what the spec requires. Asserting a body would be an extra preference, not a fix for a deviation.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_webhook_deliveries_api.py",
+      "line": 188,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "status-only assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec asks only that 'An unauthenticated GET returns 401'. The build context lists the exact shared response bodies, and no 401 body is among them, so there is no canonical body to assert against. The test at the cited line checks exactly what the spec requires. Asserting a body would be an extra preference, not a fix for a deviation."
+    },
+    {
+      "claim": "select_related(\"endpoint\") in get_queryset is not needed by the current serializer, because `endpoint` renders as a PrimaryKeyRelatedField from endpoint_id. It is explicitly required by the spec and costs only a JOIN, so this is not a defect.",
+      "severity": "Note",
+      "confidence": 0.25,
+      "evidence": "webhooks/views.py:22-26: `.filter(endpoint__organization=self.organization).select_related(\"endpoint\").order_by(\"-id\")`; webhooks/serializers.py:11-15 lists `endpoint` as a plain model field\nREJECTED: The reviewer concedes this is not a defect. The block spec explicitly requires `get_queryset()` to return `...select_related(\"endpoint\").order_by(\"-id\")`, and the diff implements exactly that. Removing it would contradict a deliberate spec decision.",
+      "dimension": "Code Architecture",
+      "file_path": "webhooks/views.py",
+      "line": 24,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "spec-mandated redundant join",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The reviewer concedes this is not a defect. The block spec explicitly requires `get_queryset()` to return `...select_related(\"endpoint\").order_by(\"-id\")`, and the diff implements exactly that. Removing it would contradict a deliberate spec decision."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

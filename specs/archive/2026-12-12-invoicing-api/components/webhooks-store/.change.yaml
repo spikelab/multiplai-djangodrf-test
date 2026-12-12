@@ -1,0 +1,9 @@
+spec_status: ready
+depends_on:
+- tenancy-core
+- invoices-payments
+- subscriptions-billing
+branch: MLT-68-invoicing-api
+spec_revision: 1673e1924a22da477d0ee5d6af4ee6cfe009303095a17d44aae6789b909fd2c5
+spec_checked_at: '2026-12-12T07:59:05+00:00'
+spec_issues: null

@@ -1,0 +1,153 @@
+{
+  "generated_at": "2026-12-12T03:44:15.528118+00:00",
+  "kind": "review",
+  "block": {
+    "number": 1,
+    "name": "Fix finding afb9ad63c8"
+  },
+  "round": 2,
+  "head_sha": "7f1c179f49a054925f9c1a84a0212d0ef66266b9",
+  "reviewed_sha": "7f1c179f49a054925f9c1a84a0212d0ef66266b9",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "1.1 and 1.2 are fully met. The run test covers both degenerate cases, asserts exactly one `not billed:` stderr line, no invoice, no audit row, unchanged period fields, the second subscription billed, and `subscriptions_billed=1 invoices_created=1 periods_skipped=0` (test file lines 155-175). Both early exits are fixed (billing.py:202, 226). Two points keep this from a 5. First, 1.4 asks for every listed location to be fixed and tested, but README.md:117-122 and subscriptions/migrations/0001_initial.py:24-25/35 get no change and no test. The implementation notes give a reasonable justification: README.md:118-122 already describes the required behaviour, and specs.md:428 expects direct writes to create such rows, so a check constraint would contradict the spec. Second, the `SEARCHED:` section required by 1.3 does not appear in the implementer report provided.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The fix is a single private predicate in billing.py (lines 124-130) reused by both services, so it adds no duplication. It adds no message literals (the refusal goes through the existing `messages.REASON_PERIOD_MISMATCH`), no new seams and no changes to layering or imports. The change is minimal and stays in the orchestration module where the defect was.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Lock-then-read order is unchanged (`_lock_and_read` still runs before the predicate). The stderr format and summary counting go through the existing `_count` and `messages.NOT_BILLED`. No migration, API or admin surface changes. The rest of the suite stays green per the reported 991 passed.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Tests assert database state, stderr and stdout lines, and audit rows. They use the real `before_transaction` hook seam both to inject the race and to guard against hangs, freeze the clock with `tests.clock.freeze`, use aware UTC datetimes throughout, and parametrize both degenerate shapes. The RED output shows the unit tests failing with `SKIPPED_ALREADY_BILLED` / `ADVANCED` before the fix. The run-level tests are, per the RED claim, stopped by `RunDidNotEnd` rather than hanging.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.41875,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.4"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "Task 1.4 asks for every listed location to be fixed and covered by a test. README.md:117-122 and subscriptions/migrations/0001_initial.py:24-25/:35 get neither a change nor a test of their own. The omission is documented and defensible, so this is a note.",
+      "severity": "Note",
+      "confidence": 0.45,
+      "evidence": "The diff touches only subscriptions/billing.py, the new test file and implementation-notes.md. The test_writer note says: 'Of the listed locations, the README lines and the migration lines get no test of their own: the README already describes the required behaviour, and the migration is covered only by those ORM writes succeeding.' README.md:119-122 already reads 'or the subscription's stored data can't be billed (for example, after a direct database edit), the subscription is left alone. It is reported on stderr\u2026'. specs.md:428 says such rows arise 'only through code outside the API and Django admin that writes the rows directly', so a DB check constraint (end > start) would go beyond the spec. The orchestrator should confirm it accepts the README and migration locations as 'no change needed'.\nREJECTED: README.md:117-122 and migrations/0001_initial.py:24-25/:35 are where the review traced the defect, not defects themselves, so they need no change.\n- README.md:119-122 already states the required behaviour: a row that can't be billed is reported on stderr and the run goes on.\n- A check constraint on the migration would contradict the block itself. Task 1.1's recipe requires ORM writes that set end <= start to succeed. specs.md:428 says such rows come from direct writes and must be refused at run time, not prevented.\n- The test_writer recorded this reasoning in implementation-notes.md.\n- The reviewer also calls the omission defensible.\nNothing is left to fix.",
+      "dimension": "Spec Compliance",
+      "file_path": "subscriptions/migrations/0001_initial.py",
+      "line": 35,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "listed location left unchanged, by documented choice",
+      "other_locations": [
+        "README.md:117"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "README.md:117-122 and migrations/0001_initial.py:24-25/:35 are where the review traced the defect, not defects themselves, so they need no change.\n- README.md:119-122 already states the required behaviour: a row that can't be billed is reported on stderr and the run goes on.\n- A check constraint on the migration would contradict the block itself. Task 1.1's recipe requires ORM writes that set end <= start to succeed. specs.md:428 says such rows come from direct writes and must be refused at run time, not prevented.\n- The test_writer recorded this reasoning in implementation-notes.md.\n- The reviewer also calls the omission defensible.\nNothing is left to fix."
+    },
+    {
+      "claim": "The implementer report provided has no `SEARCHED:` section. Task 1.3 requires one, closing the report, with one line per finding saying where the implementer looked and what they found.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "The 'Implementer Report' contains only the RED and GREEN evidence blocks. The implementation-notes.md entries added by the diff (lines 74-87) have SPEC_IMPACT and SURPRISES slots but no SEARCHED slot. My own search found no remaining instance of the defect: grep for period-field comparisons in non-test Python finds only billing.py:130 (the new predicate) and billing.py:206 (`current_period_end > now`). The fix itself therefore looks complete, even though the report artifact is missing. The report may have been truncated before it reached me.\nREJECTED: The cited location is implementation-notes.md:79, which is the wrong place for this slot. Its entries carry only SPEC_IMPACT and SURPRISES by design; SEARCHED belongs to the implementer's report, which is not in the diff. The reviewer admits that report may have reached them truncated.\n\nThe search the slot would record is done:\n- Both instances of the early exit are fixed: the `bill_next_period` check and the `resolve_conflict` check, both now `_already_at_or_past`.\n- Each has its own test: `test_bill_next_period_refuses_...` and `test_resolve_conflict_refuses_...`.\n- The reviewer's own grep found no other period-field comparison that repeats the mistake.\n\nThe diff shows no code or test defect here.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/subscriptions-billing/implementation-notes.md",
+      "line": 79,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "required report section absent",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The cited location is implementation-notes.md:79, which is the wrong place for this slot. Its entries carry only SPEC_IMPACT and SURPRISES by design; SEARCHED belongs to the implementer's report, which is not in the diff. The reviewer admits that report may have reached them truncated.\n\nThe search the slot would record is done:\n- Both instances of the early exit are fixed: the `bill_next_period` check and the `resolve_conflict` check, both now `_already_at_or_past`.\n- Each has its own test: `test_bill_next_period_refuses_...` and `test_resolve_conflict_refuses_...`.\n- The reviewer's own grep found no other period-field comparison that repeats the mistake.\n\nThe diff shows no code or test defect here."
+    },
+    {
+      "claim": "The two removed comparisons (`fresh.current_period_start >= expected_start` and `fresh.current_period_start >= period_start`) were narrowed, not dropped. Their legitimate invariant, 'another writer advanced the row, so skip or continue', still holds for every row with end > start, so the narrowing loses no behaviour.",
+      "severity": "Note",
+      "confidence": 0.85,
+      "evidence": "Line 130, `return fresh.current_period_end > fresh.current_period_start >= period_start`, keeps the old condition and only adds `end > start`. Any row moved by the run or by the API is built with `period_end(start)` > start, so it still takes the skip or continue path. The 'Period billed by another writer after the run listed it' scenario (specs.md:503-506) is unaffected. Degenerate rows now fall through to the NOT_DUE check, then `_cancel_or_refuse`, which is the behaviour specs.md:428 requires.\nREJECTED: This finding confirms the change is correct rather than reporting a problem. `_already_at_or_past` keeps the old `current_period_start >= period_start` condition and adds only `current_period_end > current_period_start`. So every row built through `period_end()` still takes the skip/continue path, and only rows from direct writes reach `_cancel_or_refuse`, as specs.md:428 requires. There is no defect to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "subscriptions/billing.py",
+      "line": 130,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "narrowed guard (verified safe)",
+      "other_locations": [
+        "subscriptions/billing.py:202",
+        "subscriptions/billing.py:226"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding confirms the change is correct rather than reporting a problem. `_already_at_or_past` keeps the old `current_period_start >= period_start` condition and adds only `current_period_end > current_period_start`. So every row built through `period_end()` still takes the skip/continue path, and only rows from direct writes reach `_cancel_or_refuse`, as specs.md:428 requires. There is no defect to fix."
+    },
+    {
+      "claim": "`_bill_subscription` itself still has no check that the loop is making progress. Termination now depends on every `True`-returning outcome handing back a `current_period_end` that moves forward. That holds today, but nothing in the loop enforces it.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "billing.py:291-296 is unchanged: `while True: \u2026 expected = outcome.current_period_end`. The one `ADVANCED` that can return `expected` unchanged is `_take_period_invoice`'s deleted-invoice branch (billing.py:179-181), and the next iteration then bills the period, so that path does not loop. Adding a progress check was not asked for: 1.3 says 'change nothing else'. This is only an observation that the guarantee lives in the outcome producers, not in the loop.\nREJECTED: This is an observation, not a defect.\n- Every outcome that returns True now hands back a `current_period_end` that moves forward: BILLED and ADVANCED via `_advance`, and SKIPPED_ALREADY_BILLED only when end > start >= expected.\n- The one ADVANCED that returns an unchanged end (the deleted-invoice branch) is followed by a billing call. The reviewer confirms that path does not loop.\n- Task 1.3 says 'change nothing else', so adding a progress check to `_bill_subscription` would go beyond the block's scope.\n- The reviewer flags it as not asked for, at confidence 0.30.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/billing.py",
+      "line": 296,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "termination relies on producers, not loop",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is an observation, not a defect.\n- Every outcome that returns True now hands back a `current_period_end` that moves forward: BILLED and ADVANCED via `_advance`, and SKIPPED_ALREADY_BILLED only when end > start >= expected.\n- The one ADVANCED that returns an unchanged end (the deleted-invoice branch) is followed by a billing call. The reviewer confirms that path does not loop.\n- Task 1.3 says 'change nothing else', so adding a progress check to `_bill_subscription` would go beyond the block's scope.\n- The reviewer flags it as not asked for, at confidence 0.30."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "test_consecutive_periods_are_contiguous checks contiguity by assigning `next_start = first_end` and then asserting `next_start` equals the same value. That assertion cannot fail independently, so the scenario is only nominally tested at this layer.",
+      "severity": "Note",
+      "confidence": 0.55,
+      "evidence": "tests/test_subscription_periods.py:89-92: `next_start = first_end` / `next_end = periods.period_end(next_start, ...)` / `assert next_start == _utc(2027, 2, 15, 10)`. The only real checks are `first_end` (line 88) and `next_end` (line 93). Pure functions have no persisted 'start' to check, so the guarantee that matters (the run sets current_period_start = old current_period_end) belongs to Block 6's renewal tests. Fix if wanted: rename or comment the test to say it checks chaining of period_end, and rely on Block 6's three-invoice catch-up test (period_start 02-15, 03-15, 04-15) for real contiguity.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_periods.py",
+      "line": 89,
+      "reviewers": [],
+      "finding_id": "B01-R1-F1",
+      "defect_class": "tautological assertion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B01-R1-F1",
+      "status": "still_present",
+      "evidence": "The diff does not touch tests/test_subscription_periods.py. Lines 90-92 still read `next_start = first_end` \u2026 `assert next_start == _utc(2027, 2, 15, 10)`, which repeats the assertion at line 89 and cannot fail on its own."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

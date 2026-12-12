@@ -1,0 +1,107 @@
+{
+  "generated_at": "2026-12-12T09:32:04.379341+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 6,
+    "name": "Operator admin for webhooks, and the final build verification report"
+  },
+  "round": 5,
+  "head_sha": "0ca2e6e9bc0b82788daf54602963c0e683019ce1",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every point in the webhooks/admin.py spec matches the code: Meta.fields, the url CharField with URLValidator, the JSONField(required=False), clean_event_types, list_display, list_select_related, get_readonly_fields, save_model, and the ViewOnlyAdmin subclass with list_filter. Every admin scenario has a test asserting exact messages, status codes and `protected` context. The ORM-level ProtectedError parts are already covered in tests/test_webhook_fanout.py:231,243. The verification report is meant to be written after the pipeline's last commit and outside the tree, so it cannot be in this diff. The implementer's note explains this and that `cloc` will be `not measured`, so it is unverifiable here, not missing.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The admin is thin and reuses `normalize_event_types`, `generate_signing_secret` and `ViewOnlyAdmin`. It inlines no messages: every message comes from webhooks/messages.py through events.py. The import edges are allowed. The `organization` read-only code repeated across apps is something the refactorer noted as out of scope, and it follows the existing per-app pattern.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Admin and API give the same URL and event-type messages and store the same canonical order (tests/test_admin_webhooks.py:236-283). PROTECT behaves the same way in the ORM, the admin endpoint delete and the admin organization delete. Fan-out deliveries are visible across tenants in admin and stay scoped to their organization in the API. The implementer reports 1142 tests passing.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The spec deliberately exempts admin endpoint edits from the lock-first rule, and delivery state can't change in admin, so this block adds no transactional surface. Admin deletes rely on Django's PROTECT handling in its own delete view, which the tests show leaves rows unchanged. There is nothing here to fault, and nothing concurrency-related to credit either.",
+      "confidence": 0.6
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "No mocks. Every refusal records the row count and stored values before the request and asserts them afterwards. Exact form error lists are checked through `context_data['adminform'].form.errors`. Edge cases (scheme-less URL, empty and missing event types, duplicates, reordering, PROTECT on the organization) are covered. Test names describe what each test asserts.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.6416666666666675,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.6"
+  },
+  "missing": [],
+  "extra": [
+    ".gitleaks.toml: the spec does not ask for a repo-level gitleaks config. It is narrow (one rule, one anchored path pattern, default rules extended) and the block's implementation notes explain it, so it is a documented, justified addition and not scope creep in the product code."
+  ],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The final verification report (<tmp>/verification.md: checked SHA, six-row table, single cloc run) can't be checked from this diff. The implementer says it will be produced after the pipeline's last commit.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "implementation-notes.md (implementer entry): \"So the report has to be written after the pipeline's last commit... `cloc` is not installed, so the size will be `not measured`.\" No report file is in the diff, which is correct, since the report has to stay outside the tree.\nREJECTED: This is not a deviation in the diff. The spec puts the report at <tmp>/verification.md, outside the tracked tree, written from a fresh clone after the last code, test and config commit, with nothing committed after it. So no diff for this block can contain it. The implementer's note (implementation-notes.md:41) correctly defers it to the orchestrator's post-pipeline step. It also correctly expects `not measured` for cloc, since cloc is not installed. This restates the earlier-rejected B06-R4-X1 at the same location, which itself restated B06-R1-X1.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/webhooks-store/implementation-notes.md",
+      "line": 41,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "deferred deliverable, not verifiable in the diff",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is not a deviation in the diff. The spec puts the report at <tmp>/verification.md, outside the tracked tree, written from a fresh clone after the last code, test and config commit, with nothing committed after it. So no diff for this block can contain it. The implementer's note (implementation-notes.md:41) correctly defers it to the orchestrator's post-pipeline step. It also correctly expects `not measured` for cloc, since cloc is not installed. This restates the earlier-rejected B06-R4-X1 at the same location, which itself restated B06-R1-X1."
+    },
+    {
+      "claim": "The diff adds .gitleaks.toml outside the spec's scope. It is narrow and documented, so it is acceptable.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": ".gitleaks.toml:7-10 `[[allowlists]] targetRules = [\"generic-api-key\"] paths = ['''^specs/changes/[^/]+/components/[^/]+/reviews/[^/]+\\.json$''']` with `[extend] useDefault = true`. The reason is given in the implementation notes' review-fix entry.\nREJECTED: The reviewer itself concludes the change is acceptable, so it identifies no defect to fix. `.gitleaks.toml` keeps the default rules (`[extend] useDefault = true`) and skips only `generic-api-key`. It skips it only for paths matching `^specs/changes/[^/]+/components/[^/]+/reviews/[^/]+\\.json$`, the pipeline's generated review records. The implementation notes' review-fix entry explains why. No build constraint forbids repo-level secret-scan config: the protected files are pyproject's pytest/ruff sections, ci.yml, test_smoke.py, config/views.py and manage.py. This change replaces the line-pinned `.gitleaksignore` flagged in B06-R2-F1. It fixes both problems that finding raised: the pinning that broke on regeneration, and the missing explanation. It does not restate that defect, so it is not a duplicate.",
+      "dimension": "Spec Compliance",
+      "file_path": ".gitleaks.toml",
+      "line": 7,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unrequested config, justified",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The reviewer itself concludes the change is acceptable, so it identifies no defect to fix. `.gitleaks.toml` keeps the default rules (`[extend] useDefault = true`) and skips only `generic-api-key`. It skips it only for paths matching `^specs/changes/[^/]+/components/[^/]+/reviews/[^/]+\\.json$`, the pipeline's generated review records. The implementation notes' review-fix entry explains why. No build constraint forbids repo-level secret-scan config: the protected files are pyproject's pytest/ruff sections, ci.yml, test_smoke.py, config/views.py and manage.py. This change replaces the line-pinned `.gitleaksignore` flagged in B06-R2-F1. It fixes both problems that finding raised: the pinning that broke on regeneration, and the missing explanation. It does not restate that defect, so it is not a duplicate."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [
+    {
+      "finding_id": "B06-R2-F1",
+      "status": "resolved",
+      "evidence": "`.gitleaksignore` is gone: Glob finds only `.gitleaks.toml` and the diff adds no `.gitleaksignore`. Its replacement, `.gitleaks.toml:7-10`, is keyed on a path pattern, not a line number, so regenerating the JSON doesn't break it. The implementation notes' review-fix entry now explains why it exists."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

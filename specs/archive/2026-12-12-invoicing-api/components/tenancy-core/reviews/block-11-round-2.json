@@ -1,0 +1,205 @@
+{
+  "generated_at": "2026-12-11T13:33:46.011170+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 11,
+    "name": "Operators view customers, catalogue and audit rows in Django admin; prices stay immutable"
+  },
+  "round": 2,
+  "head_sha": "efdbcf98b290723a9fce48848e493d3fe067aee8",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Price field rules live only in catalog/validation.py and are shared by the serializer and PriceAddForm. The customer clash check is the shared `email_taken`. Layering is respected. Small leaks: catalog/admin.py:12 imports `MAX_INTERVAL_COUNT` from catalog.serializers, so an admin form depends on the API serializer module for a model-derived constant. The `Invalid pk` f-string is repeated at catalog/admin.py:71 and catalog/services.py:100. `INTEGER_INVALID` (catalog/admin.py:16) is a hand-copied DRF string.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Exact messages are asserted for every add-form refusal, including both negative-interval_count branches and both bad currencies. Refusals check row counts or full `model_to_dict` state, and every admin write checks the audit count. Gaps: nothing covers a blank currency or a non-integer `unit_amount`/`interval_count` (the INTEGER_INVALID path). No test checks ruff or the protected-file criteria. The bulk-delete test does not assert the POST's status.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "Every Build item and acceptance criterion for the changelists, price immutability, the price add form, read-only organization and the audit admin is implemented and tested. The diff touches none of the protected files (ci.yml, test_smoke.py, config/views.py, pyproject, settings). check, migrate and makemigrations --check are covered by the pytest run (tests/test_smoke.py, tests/test_migrations.py). However, the block's fresh-clone criteria for `uv run ruff check .` and `git diff main` still have no evidence in the report.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Admin and API refuse the same price inputs with the same messages: currency, interval rules, interval_count >= 1 and the foreign-product `Invalid pk`. The same holds for the customer email clash. Remaining seams: a blank currency gets Django's 'This field is required.' (noted by the implementer). The admin price save writes the whole row, not `update_fields=['active']` as catalog/services.py:132 does.",
+      "confidence": 0.7
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 4,
+      "evidence": "The spec puts no locking requirement on admin writes, and PROTECT FKs plus the CheckConstraint and unique constraint still back the data. However, PriceChangeForm.clean (catalog/admin.py:80-85) checks the instance read at request start, with no lock or fresh re-read. ModelAdmin.save_model then calls a full `obj.save()`, so a concurrent API deactivation can be overwritten with active=True. CustomerForm.clean_email is check-then-save with no lock, so a concurrent clash surfaces as an IntegrityError 500.",
+      "confidence": 0.6
+    }
+  ],
+  "weighted_average": 3.8600000000000003,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 3.9"
+  },
+  "missing": [],
+  "extra": [
+    "customers/admin.py:17-35 adds a `clean_email` clash check and catalog/admin.py:33-40 overrides the `currency`/`interval_count` form fields; the block's build list asks for neither. Both bring the admin in line with the API messages (the spec's 'applies the API's field rules') and fix earlier findings B11-R1-F1 and B11-R1-F2."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The fresh-clone criteria for `uv run ruff check .` and `git diff main` (protected files unchanged) still have no run evidence. The GREEN output shows only pytest. check, migrate and makemigrations --check are covered indirectly by tests in that pytest run.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "GREEN evidence: '391 passed in 10.51s' only. tests/test_smoke.py:6 runs `check`, and tests/test_migrations.py:32/54 run migrate and `makemigrations --check --dry-run`. No test or report line covers ruff. The test-writer note (implementation-notes.md) says these criteria are 'left to the reviewer'. The diff itself touches none of ci.yml, test_smoke.py, config/views.py, pyproject.toml or config/settings.py.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md",
+      "line": 117,
+      "reviewers": [],
+      "finding_id": "B11-R2-F1",
+      "defect_class": "unverified acceptance criterion",
+      "other_locations": [],
+      "duplicate_of": "B11-R1-F3",
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The admin Price change path can silently reactivate a price that the API deactivated at the same time. PriceChangeForm.clean compares against the instance loaded at request start, and the default save_model writes every column, so `active` goes back to True.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "catalog/admin.py:80-85: `if not self.instance.active and cleaned.get(\"active\"): raise ValidationError(PRICE_IMMUTABLE)`. PriceAdmin does not override save_model, so Django calls `obj.save()` (all fields). Compare catalog/services.py:123-132, where the API locks the row, re-reads it and saves with `update_fields=[\"active\"]`. Sequence: admin GET/POST loads active=True \u2192 API PATCH {active:false} commits \u2192 admin form (active still checked) passes clean \u2192 full save writes active=True.\nREJECTED: This is the same stale-read reactivation scenario already rejected as B11-R1-X2, at the same guard in PriceChangeForm.clean. `changeform_view` re-reads the object with `get_object` on the POST itself, inside `transaction.atomic`. The form carries only `active`, so the guard compares against the value read in that same transaction. On this SQLite backend, a concurrent API commit between that read and the write would surface as a locked or busy error, not a silent overwrite. The block asks for no locking or audit in admin edits, so routing this through `lock_row` or `update_fields` goes beyond the spec.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "catalog/admin.py",
+      "line": 80,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "stale-read check then full-row write",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is the same stale-read reactivation scenario already rejected as B11-R1-X2, at the same guard in PriceChangeForm.clean. `changeform_view` re-reads the object with `get_object` on the POST itself, inside `transaction.atomic`. The form carries only `active`, so the guard compares against the value read in that same transaction. On this SQLite backend, a concurrent API commit between that read and the write would surface as a locked or busy error, not a silent overwrite. The block asks for no locking or audit in admin edits, so routing this through `lock_row` or `update_fields` goes beyond the spec."
+    },
+    {
+      "claim": "CustomerForm.clean_email is a check-then-save with no lock. If an API create or rename with the same email commits between the check and the admin save, the unique constraint raises IntegrityError and the admin returns 500 instead of the clash form error.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "customers/admin.py:24-27 calls `email_taken(...)` during form validation. CustomerAdmin has no save_model override to catch IntegrityError, unlike customers/services.py:49-55 `_save`, which maps IntegrityError to EMAIL_CLASH.\nREJECTED: The new `clean_email` fixes the non-race case from B11-R1-F1. What remains is a theoretical check-then-save race. The admin's validation and save both run inside `changeform_view`'s `transaction.atomic`, on SQLite. A concurrent commit there would show up as a busy or locked error, not as an IntegrityError that lets a duplicate through. The spec asks for no concurrency control or locking in admin edits, unlike the API services. The reviewer's own confidence is low, and the fix would mean adding lock/IntegrityError plumbing the block doesn't call for.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "customers/admin.py",
+      "line": 24,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unhandled IntegrityError race",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The new `clean_email` fixes the non-race case from B11-R1-F1. What remains is a theoretical check-then-save race. The admin's validation and save both run inside `changeform_view`'s `transaction.atomic`, on SQLite. A concurrent commit there would show up as a busy or locked error, not as an IntegrityError that lets a duplicate through. The spec asks for no concurrency control or locking in admin edits, unlike the API services. The reviewer's own confidence is low, and the fix would mean adding lock/IntegrityError plumbing the block doesn't call for."
+    },
+    {
+      "claim": "catalog/admin.py imports MAX_INTERVAL_COUNT from catalog.serializers, so the admin form depends on the API serializer module for a constant derived from the model. The shared price rules live in catalog/validation.py.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "catalog/admin.py:12 `from catalog.serializers import MAX_INTERVAL_COUNT`. The constant is defined at catalog/serializers.py:17-28 via `_column_max`, which reads Price model validators.\nREJECTED: This is a style preference about module layering. `MAX_INTERVAL_COUNT` is derived once from the Price model's validators in `catalog.serializers`. Importing it keeps admin and API agreeing on the bound, which is the goal. Nothing in the project's standards or the block forbids admin importing from serializers, and there is no circular import (the module loads under the passing system check).",
+      "dimension": "Code Architecture",
+      "file_path": "catalog/admin.py",
+      "line": 12,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "shared constant in the wrong module",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a style preference about module layering. `MAX_INTERVAL_COUNT` is derived once from the Price model's validators in `catalog.serializers`. Importing it keeps admin and API agreeing on the bound, which is the goal. Nothing in the project's standards or the block forbids admin importing from serializers, and there is no circular import (the module loads under the passing system check)."
+    },
+    {
+      "claim": "The foreign-product message is hand-written twice and DRF's integer message is hand-copied, so admin/API agreement relies on literal strings staying in sync.",
+      "severity": "Note",
+      "confidence": 0.45,
+      "evidence": "catalog/admin.py:71 `f'Invalid pk \"{product.pk}\" - object does not exist.'` duplicates catalog/services.py:100. catalog/admin.py:16 `INTEGER_INVALID = \"A valid integer is required.\"` copies DRF's IntegerField default_error_messages['invalid'] instead of deriving it.\nREJECTED: The foreign-product message part is the same duplication already rejected as B11-R1-X3. That string is a fixed build-wide contract (`Invalid pk \"<id>\" - object does not exist.`) and matches the spec exactly. The `INTEGER_INVALID` copy is the same kind of concern: DRF's standard, stable message, pinned on purpose so admin and API agree. Neither is a deviation from the spec. Centralizing them is a style preference the project's standards do not require.",
+      "dimension": "Code Architecture",
+      "file_path": "catalog/admin.py",
+      "line": 71,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "duplicated message literal",
+      "other_locations": [
+        "catalog/services.py:100",
+        "catalog/admin.py:16"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The foreign-product message part is the same duplication already rejected as B11-R1-X3. That string is a fixed build-wide contract (`Invalid pk \"<id>\" - object does not exist.`) and matches the spec exactly. The `INTEGER_INVALID` copy is the same kind of concern: DRF's standard, stable message, pinned on purpose so admin and API agree. Neither is a deviation from the spec. Centralizing them is a style preference the project's standards do not require."
+    },
+    {
+      "claim": "A blank currency on the Price add page gets Django's 'This field is required.', not DRF's message, so admin and API differ on that input. The implementer documented this, and the spec does not set the message.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "catalog/admin.py:35 `currency = forms.CharField()` (required, default messages). The implementer's note says: \"Django's 'This field is required.' is kept.\"\nREJECTED: This is the same blank-currency message difference already rejected as B11-R1-X1. The implementer's note in the diff records keeping Django's 'This field is required.' as a deliberate choice, because the spec sets no message for a blank currency on the admin add page. It is a recorded decision, not a deviation.",
+      "dimension": "Integration Coherence",
+      "file_path": "catalog/admin.py",
+      "line": 35,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "admin/API message divergence",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is the same blank-currency message difference already rejected as B11-R1-X1. The implementer's note in the diff records keeping Django's 'This field is required.' as a deliberate choice, because the spec sets no message for a blank currency on the admin add page. It is a recorded decision, not a deviation."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The fresh-clone criteria (ruff, `manage.py check`, migrate and `makemigrations --check` against a temp DB, and `git diff main` showing protected files unchanged) have no evidence in the report. The GREEN evidence shows only `pytest` with 391 passed.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "The implementer report's GREEN section contains only pytest output. The implementation notes say: 'The fresh-clone and \"git diff main\" criteria are left to the reviewer and the existing test_migrations.py and test_smoke.py'. The diff itself touches none of the protected files (ci.yml, test_smoke.py, config/views.py, pyproject.toml, settings.py), which supports the `git diff main` criterion for this block.\nRESTATED: GREEN evidence: '391 passed in 10.51s' only. tests/test_smoke.py:6 runs `check`, and tests/test_migrations.py:32/54 run migrate and `makemigrations --check --dry-run`. No test or report line covers ruff. The test-writer note (implementation-notes.md) says these criteria are 'left to the reviewer'. The diff itself touches none of ci.yml, test_smoke.py, config/views.py, pyproject.toml or config/settings.py.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/tenancy-core/implementation-notes.md",
+      "line": 117,
+      "reviewers": [],
+      "finding_id": "B11-R1-F3",
+      "defect_class": "unevidenced acceptance criterion",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B11-R1-F1",
+      "status": "resolved",
+      "evidence": "customers/admin.py:17-35 adds `CustomerForm.clean_email`. It takes `organization_id` from `self.instance` on change (organization is read-only there) and raises `ValidationError(EMAIL_CLASH)` when `email_taken(..., exclude_pk=self.instance.pk)`. `CustomerAdmin.form = CustomerForm`. Covered by test_customer_email_clash_on_the_change_page_is_a_form_error and ..._on_the_add_page_gets_the_api_message. Only a rare concurrent-insert race remains (separate Note)."
+    },
+    {
+      "finding_id": "B11-R1-F2",
+      "status": "resolved",
+      "evidence": "catalog/admin.py:36-40 overrides `interval_count = forms.IntegerField(required=False, max_value=MAX_INTERVAL_COUNT, ...)` with no min_value, so -1 reaches `validate_price_fields`. test_negative_interval_count_gets_the_api_message asserts 'Ensure this value is greater than or equal to 1.' (recurring) and 'Must be empty for one-off prices.' (one_off)."
+    },
+    {
+      "finding_id": "B11-R1-F3",
+      "status": "partially_resolved",
+      "evidence": "check, migrate and makemigrations --check run inside the reported pytest run (tests/test_smoke.py:6, tests/test_migrations.py:32,54), and the diff touches no protected file. There is still no evidence of `uv run ruff check .` or a `git diff main` run. GREEN shows only pytest."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

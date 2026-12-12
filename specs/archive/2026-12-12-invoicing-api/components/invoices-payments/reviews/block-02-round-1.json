@@ -1,0 +1,185 @@
+{
+  "generated_at": "2026-12-11T16:24:26.850134+00:00",
+  "kind": "review",
+  "block": {
+    "number": 2,
+    "name": "Invoice lines with half-up money arithmetic"
+  },
+  "round": 1,
+  "head_sha": "55e01603f28046d0316024b0892886dfa858fe2f",
+  "reviewed_sha": "55e01603f28046d0316024b0892886dfa858fe2f",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "All line services go through `lock_invoice` (services.py:56, 184), and draft checks are centralised in `_require_draft` (services.py:49-51). Money is computed only in `compute_line`, which `_line_amounts` and `recalculate_totals` both call (builders.py:32-74). Views stay thin: one service call per `perform_*` inside `api_lock_conflict` (views.py:124-141). The layering imports are within `ALLOWED`. Minor smell notes only: `ReadFormMixin.partial_update` duplicates `PatchUpdateMixin.partial_update` except for the response (a possible Refused Bequest), and `AMOUNT_FIELDS = list(LineAmounts._fields)` (builders.py:11) ties model column names to NamedTuple field names.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Exact bodies and key sets (`LINE_KEYS`), fresh DB reads (`_lines`, `_totals`, `_line_state`), and `assert_invoice_consistent` closing the money tests. The rounding edges include the 3+3\u22605 case. Lock-order tests use SQL capture plus the `in_atomic_block` spy, and hook races are covered at all three points. Gaps: `test_locked_database_gives_409` snapshots invoice fields and table counts but not line field values, so a line-edit regression that wrote `quantity` before the lock would not be caught by that test (tests/test_invoice_locked_db.py:79-89). `test_line_edit_validation` (test_invoice_lines.py:497-511) checks the line but not the invoice totals.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 2 acceptance item maps to code and a test. It has half-up rounding (money.py:14-25), totals as sums of lines (builders.py:72-73), recompute when `discount_percent` changes (services.py:124-125), and price checks in the specified order (services.py:143-150). Edits ignore `invoice` (serializers.py:55-73), the five price rules are implemented (services.py:200-215), and the draft-only 409 is checked after the line re-read (services.py:191-196). It also has the PUT 405/403 split, cross-org 404 and Invalid pk, the `invoice-lines` route (config/urls.py:20), `make_line`, `assert_invoice_consistent` and `test_no_float.py`.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "`tenant_router.register(\"invoice-lines\", LineItemViewSet, basename=\"invoice-lines\")` is in config/urls.py. `LineItemViewSet` inherits `TenantGenericViewSet`, and both `invoice` and `price` use `TenantPrimaryKeyRelatedField` (serializers.py:64, 77). Responses reuse Block 1's `LineItemReadSerializer`, and `InvoiceReadSerializer.lines` embeds the same form. `make_line` composes `build_line` and `recalculate_totals` as declared. The `invoice-lines` cases are added to the shared locked-DB parametrization, and Block 1 callers of `_lock_draft` were updated to the new keyword-only `not_found` (services.py:109, 133).",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Concurrency & Money Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "All three line operations run in a single `transaction.atomic()`. Each takes `locking.lock_row(Invoice, ...)` first through `lock_invoice`, then `recheck_caller`, then the `select_for_update` re-reads. Checks use only fresh reads: the price is re-read under the lock (services.py:167, 209) and the line is re-read (services.py:191-193). `update_line` reads `organization_id` before the hook point so a deleted draft still yields 404 (services.py:221). `OperationalError` is never caught in the services; views map it through `api_lock_conflict`. Amounts are integers with `Decimal` half-up rounding, and invoice totals are always rewritten from the line sums inside the same transaction.",
+      "confidence": 0.85
+    }
+  ],
+  "weighted_average": 4.6875,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [
+    "invoicing/serializers.py:59-61 limits `description` to `max_length=500`, taken from the model field. The spec says only `CharField()`. The implementer declared and justified this: otherwise an over-long description would be stored and then fail `full_clean()`.",
+    "invoicing/views.py:71-76 adds `prefetch_related(\"lines\")` to `InvoiceViewSet.get_queryset`, a change Block 9 is supposed to deliver. It is harmless, and builders.py:67 guards against summing a stale prefetch cache.",
+    "invoicing/services.py:118-121 `update_draft` now writes `discount_percent` only when the value actually changes, so a PATCH sending the same discount no longer bumps `updated_at`. No spec scenario covers this either way.",
+    "invoicing/views.py:22-49 extracts a new `ReadFormMixin` and puts it first in both viewsets' base lists, ahead of the base list the spec gives for `LineItemViewSet`. This is a refactor of Block 1's `InvoiceViewSet`, and it preserves Block 1's behaviour."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The locked-database snapshot does not capture line field values. The `line-edit` case therefore proves only that row counts and invoice fields are unchanged, not the spec's \"the lines ... are unchanged\" for the edited line's `quantity` and amounts.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_invoice_locked_db.py:79-89 `_snapshot()` returns table counts, `invoice_model.objects...values_list(\"pk\", *INVOICE_FIELDS)` and the audit count, with no LineItem values. The `_line_edit` case (line 58-60) sends `{\"quantity\": 3}`.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_locked_db.py",
+      "line": 79,
+      "reviewers": [],
+      "finding_id": "B02-R1-F1",
+      "defect_class": "unchanged-state assertion too narrow",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`update_draft` no longer saves `discount_percent` and `updated_at` when the PATCH sends the draft's current discount. This is a behaviour change to Block 1 code that no spec scenario asks for. It is declared in implementation-notes and has no test either way.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "Removed: `if \"discount_percent\" in data: fresh.discount_percent = data[\"discount_percent\"]; changed.append(\"discount_percent\")`. Added at invoicing/services.py:118-121: `discount_percent = data.get(\"discount_percent\")` / `if discount_percent is not None and discount_percent != fresh.discount_percent:`\nREJECTED: This block's spec says `update_draft` 'now calls `recalculate_totals` when `discount_percent` changes'. Skipping the write when the value is unchanged follows that wording. It also matches the existing customer branch, which treats sending the current customer as not sending it. The change is declared in implementation-notes (surprise 3), and no spec scenario requires a no-op PATCH to bump `updated_at`.",
+      "dimension": "removed-behavior",
+      "file_path": "invoicing/services.py",
+      "line": 119,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unrequested behaviour change (no-op write skipped)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This block's spec says `update_draft` 'now calls `recalculate_totals` when `discount_percent` changes'. Skipping the write when the value is unchanged follows that wording. It also matches the existing customer branch, which treats sending the current customer as not sending it. The change is declared in implementation-notes (surprise 3), and no spec scenario requires a no-op PATCH to bump `updated_at`."
+    },
+    {
+      "claim": "`ReadFormMixin.partial_update` repeats `PatchUpdateMixin.partial_update` line for line except for the response. Both viewsets inherit `PatchUpdateMixin` only so that no `update` is offered, while their `partial_update` is always overridden: a possible Refused Bequest / Duplicated Code.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "invoicing/views.py:42-46 vs tenancy/viewsets.py:98-102; `ReadFormMixin` docstring: \"List it first, so its `create` and `partial_update` win over the DRF mixins'.\"\nREJECTED: `ReadFormMixin` is the refactorer's deliberate consolidation of an override Block 1 already needed, recorded in its notes: `PatchUpdateMixin` answers with the write serializer, but responses must be in the read form. The spec fixes `PatchUpdateMixin` in `LineItemViewSet`'s base list. Keeping a few-line override in order to change the response is a style matter, not a defect.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/views.py",
+      "line": 42,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible Refused Bequest",
+      "other_locations": [
+        "tenancy/viewsets.py:98"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "`ReadFormMixin` is the refactorer's deliberate consolidation of an override Block 1 already needed, recorded in its notes: `PatchUpdateMixin` answers with the write serializer, but responses must be in the read form. The spec fixes `PatchUpdateMixin` in `LineItemViewSet`'s base list. Keeping a few-line override in order to change the response is a style matter, not a defect."
+    },
+    {
+      "claim": "`update_line` and `delete_line` get the organization through `line.invoice.organization_id`, a lazy FK load costing an extra query outside the transaction. The view already knows `self.organization`, but the spec-fixed signatures carry no organization (declared surprise 2), so this is defensible.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "invoicing/services.py:221 `organization_id = line.invoice.organization_id`; services.py:240 same; views.py:121-122 `get_queryset` has no `select_related(\"invoice\")`.\nREJECTED: The reviewer concedes this is defensible. The spec-fixed signatures `update_line(*, line, data, actor)` and `delete_line(*, line, actor)` carry no organization. Reading `line.invoice.organization_id` before the hook point is needed because the hook may delete the invoice, and this is declared as surprise 2. One extra read outside the transaction is not a correctness issue.",
+      "dimension": "Code Architecture",
+      "file_path": "invoicing/services.py",
+      "line": 221,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible Message Chain / extra query",
+      "other_locations": [
+        "invoicing/services.py:240"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The reviewer concedes this is defensible. The spec-fixed signatures `update_line(*, line, data, actor)` and `delete_line(*, line, actor)` carry no organization. Reading `line.invoice.organization_id` before the hook point is needed because the hook may delete the invoice, and this is declared as surprise 2. One extra read outside the transaction is not a correctness issue."
+    },
+    {
+      "claim": "`test_line_edit_validation` asserts that the line is unchanged after a 400, but not that the invoice totals are unchanged. Its create-side counterpart asserts both.",
+      "severity": "Minor",
+      "confidence": 0.35,
+      "evidence": "tests/test_invoice_lines.py `test_line_edit_validation`: `assert _line_state(line) == before` only; compare `test_line_create_validation`, which asserts `_lines(draft) == lines` and `_totals(draft) == totals`.\nREJECTED: Each case in `test_line_edit_validation` is rejected by `LineItemUpdateSerializer` before `update_line` runs. Invoice totals are written only by `recalculate_totals` inside the service, so they cannot change here. The test already asserts the line's full stored state, amounts included, is unchanged. No spec scenario asks for a totals assertion on edit validation, so adding one would be redundant.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_lines.py",
+      "line": 509,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "refusal test lacks totals-unchanged check",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Each case in `test_line_edit_validation` is rejected by `LineItemUpdateSerializer` before `update_line` runs. Invoice totals are written only by `recalculate_totals` inside the service, so they cannot change here. The test already asserts the line's full stored state, amounts included, is unchanged. No spec scenario asks for a totals assertion on edit validation, so adding one would be redundant."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The locked-database snapshot does not capture line field values. The `line-edit` case therefore proves only that row counts and invoice fields are unchanged, not the spec's \"the lines ... are unchanged\" for the edited line's `quantity` and amounts.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_invoice_locked_db.py:79-89 `_snapshot()` returns table counts, `invoice_model.objects...values_list(\"pk\", *INVOICE_FIELDS)` and the audit count, with no LineItem values. The `_line_edit` case (line 58-60) sends `{\"quantity\": 3}`.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_invoice_locked_db.py",
+      "line": 79,
+      "reviewers": [],
+      "finding_id": "B02-R1-F1",
+      "defect_class": "unchanged-state assertion too narrow",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: The block passed review. The judge accepted these findings and they are still open: fix them, and change nothing else.\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Minor] The locked-database snapshot does not capture line field values. The `line-edit` case therefore proves only that row counts and invoice fields are unchanged, not the spec's \"the lines ... are unchanged\" for the edited line's `quantity` and amounts. (tests/test_invoice_locked_db.py:79)\n  evidence: tests/test_invoice_locked_db.py:79-89 `_snapshot()` returns table counts, `invoice_model.objects...values_list(\"pk\", *INVOICE_FIELDS)` and the audit count, with no LineItem values. The `_line_edit` case (line 58-60) sends `{\"quantity\": 3}`.\n  class: unchanged-state assertion too narrow\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "I fixed the finding: the 409 test for a locked database now checks that every line's stored values are unchanged, not just how many rows there are. All 106 tests in the block's four test files pass.\n\n**What changed:** the only file touched is `tests/test_invoice_locked_db.py`.\n- I added `LINE_FIELDS`, which lists each line's invoice, description, quantity, unit amount, price, tax rate, subtotal, discount, tax and total.\n- `_snapshot()` now also records each line's id and those values, alongside the table counts, invoice fields and audit count it already took.\n\nSo for the `line-edit` case, which sends `{\"quantity\": 3}`, the test now fails if the line's quantity or amounts change. The line-create and line-delete cases get the same check on the existing line.\n\nNo application code changed. `ruff check` and `ruff format --check` are clean on the file.\n\nSEARCHED:\n- Locked-database snapshot does not capture line values: I checked `_snapshot()` and all six `CASES` builders in `tests/test_invoice_locked_db.py`. The new line snapshot covers every case, including invoice create, draft PATCH and draft DELETE, where lines also exist. I also checked the \"unchanged\" assertions in `tests/test_invoice_lines.py` (`_lines`, `_line_state`, `_totals` and their uses at lines 364\u2013377, 442\u2013449, 498\u2013505, 621\u2013655 and 817\u2013830). They already compare line values, so they have no such gap.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_invoice_lines.py tests/test_invoice_locked_db.py tests/test_invoice_money.py tests/test_no_float.py\nGREEN: 106 passed in 0.49s\nFILES: tests/test_invoice_locked_db.py\nSURPRISES: none\nSPEC_IMPACT: none\n\nTEST CHANGE REQUIRED: tests/test_invoice_locked_db.py changes for requirement \"Balance and state changes are serialized and checked against a fresh read\" \u2014 `_snapshot()` now also records each line's field values (`LINE_FIELDS`), so the locked-database 409 cases prove the lines are unchanged, not only that row counts are.",
+    "success": true,
+    "timed_out": false,
+    "commit": "2d31bb3d5eccd9b89fab1118a6655e31e64e0b7f",
+    "searched": [
+      "Locked-database snapshot does not capture line values: I checked `_snapshot()` and all six `CASES` builders in `tests/test_invoice_locked_db.py`. The new line snapshot covers every case, including invoice create, draft PATCH and draft DELETE, where lines also exist. I also checked the \"unchanged\" assertions in `tests/test_invoice_lines.py` (`_lines`, `_line_state`, `_totals` and their uses at lines 364\u2013377, 442\u2013449, 498\u2013505, 621\u2013655 and 817\u2013830). They already compare line values, so they have no such gap."
+    ],
+    "pass_kind": "fix_on_pass",
+    "kept": true
+  }
+}

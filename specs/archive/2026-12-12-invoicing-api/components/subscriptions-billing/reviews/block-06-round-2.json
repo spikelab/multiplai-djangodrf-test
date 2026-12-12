@@ -1,0 +1,158 @@
+{
+  "generated_at": "2026-12-11T21:56:35.799760+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 6,
+    "name": "`run_billing`: renew due subscriptions one guarded period at a time"
+  },
+  "round": 2,
+  "head_sha": "c8323a0c5da1c68b05d9e1d2db34b2e3c5d6dae9",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "Every Block 6 scenario has an implementation and a named test: command entry (Z, naive and offset `--now`, invalid values, the clock default), three-periods catch-up, catch-up matching on-time billing, not-due and canceled subscriptions, archived customer, deactivated price and product, the two refusals plus the admin case, both cancel scenarios, the stale-instance cancel, audit rows with a null actor, aware UTC datetimes, lock order, the two hook races, both failure scenarios, the summary line, and S1, S2, S3 and S5. The message constants match the spec character for character. One edge defect costs a point: the spec says a broken subscription must not stop the run from moving on, but a subscription edited in the shell with `current_period_end <= current_period_start` makes the loop in `_bill_subscription` never end (see findings).",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "billing.py holds only run orchestration and the per-period transaction. Period math stays in periods.py, and invoice creation goes through services and builders plus `finalize_invoice`. Imports (audit, catalog, invoicing, subscriptions, tenancy) are inside the layering allow-list. `OutcomeKind` is dispatched in one place, `_count`. There are small possible duplications: `_record` repeats the `record_event(..., SubscriptionSerializer(...).data)` shape that services.py uses in three places, and `_cancel_at_period_end` mirrors the immediate-cancel branch of `cancel_subscription`. `run` accepts `stdout` but never uses it; the interface requires that parameter.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The command and the API share the same services (`save_fields`, `build_period_invoice`), the same period math (`period_end`) and the same audit vocabulary (`subscription.renewed`, `subscription.canceled` with `SubscriptionStatus` states). The lock goes through `tenancy.locking.lock_row` before the fresh read. Hook calls inside `finalize_invoice` and `cancel_subscription` use their own point names, which the tests filter out correctly. Tests cover a subscription created through the API and then billed by the command (S5, the aware-UTC test, the admin test). Locked-database skips are deferred to Block 7, as the spec says.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Tests assert database state, audit rows with actor and states, stdout and stderr lines, and reference snapshots. The clock is frozen with `tests.clock.freeze`. Race tests use the `before_transaction` hooks, and lock order is checked with `block_statements`. Gaps: no test covers a subscription edited so that `current_period_end <= current_period_start` (which hangs the run). REASON_OTHER_ORG is checked only through `refusal_reason` on an in-memory instance, never end to end through `run`. `test_naive_now_is_utc_and_offsets_are_converted` filters the reference with `row[3] == 1000`, which only works because subscription-snapshot tuples have a datetime at index 3. `test_S3` asserts the zero summary twice.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.109375,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.1"
+  },
+  "missing": [],
+  "extra": [
+    "tests/billing_support.py `reference_snapshot` also passes `stderr=StringIO()` to `call_command`, where the spec names only `stdout=StringIO()`. This is harmless: it silences refusal lines in the reference run.",
+    "tests/billing_support.py `invoice_snapshot` accepts any `line_<column>` field, not only `line_price` and `line_unit_amount`. The test_writer note discloses this, and the extra generality is harmless."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "`run_billing` loops forever on an active, due subscription whose `current_period_end <= current_period_start` (possible through the shell; there is no DB constraint). The skip check comes before the refusal checks and always returns the same end, so `expected` never advances. Each pass increments `skipped` and fires the hook. The spec says such a subscription should get a `not billed:` line and the run should go on to the next subscription.",
+      "severity": "Minor",
+      "confidence": 0.75,
+      "evidence": "billing.py `bill_next_period`: `if fresh.current_period_start >= expected_start: return PeriodOutcome(OutcomeKind.SKIPPED_ALREADY_BILLED, current_period_end=fresh.current_period_end)`, which runs before `refusal_reason(fresh)`. `_bill_subscription`: `while True: ... if not _count(...): return; expected = outcome.current_period_end`. `_count` returns True for SKIPPED_ALREADY_BILLED. Trace: the listing gives expected = E. Then fresh.start S >= E gives SKIPPED with end E, so expected = E again, forever. subscriptions/models.py has only the anchor-day CheckConstraint, nothing like end > start. The spec says: 'For a subscription that fails any check ... go on with the next subscription. Such a subscription does not end the run.' The spec's step order allows this; the infinite loop is the implementation's. Fix: in `_bill_subscription`, stop (or report a refusal) when an outcome's `current_period_end` does not advance past `expected`. For example: `if outcome.current_period_end <= expected: return` before reassigning. Add a test that sets `current_period_end = current_period_start` through the ORM and asserts the run terminates.",
+      "dimension": "Spec Compliance",
+      "file_path": "subscriptions/billing.py",
+      "line": 187,
+      "reviewers": [],
+      "finding_id": "B06-R2-F1",
+      "defect_class": "non-terminating loop on corrupt data",
+      "other_locations": [
+        "subscriptions/billing.py:145"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "REASON_OTHER_ORG is never tested end to end through `run_billing`. It is checked only by calling `refusal_reason` on an in-memory instance whose price or customer was swapped. Nothing shows that a subscription with a foreign price or customer stored in the DB gets one stderr line and no invoice when the command runs.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_run_billing.py `test_refusal_reason_checks_in_order` uses `fresh(price=beta_price)` and `fresh(customer=beta_customer)` in memory only. The command-level refusal tests cover only the one-off price and the mismatched period end.\nREJECTED: The spec's test list does not ask for an end-to-end REASON_OTHER_ORG run. The OTHER_ORG branch of `refusal_reason` is unit-tested, including its place in the check order. The path that turns any REFUSED outcome into one stderr line, no invoice and continuing the run is shared by all reasons. That path is already exercised end to end by the one-off-price and mismatched-period tests. A per-reason command test would add coverage the spec does not request, so this is not a defect in the block.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_run_billing.py",
+      "line": 381,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "refusal path tested only as a unit",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec's test list does not ask for an end-to-end REASON_OTHER_ORG run. The OTHER_ORG branch of `refusal_reason` is unit-tested, including its place in the check order. The path that turns any REFUSED outcome into one stderr line, no invoice and continuing the run is shared by all reasons. That path is already exercised end to end by the one-off-price and mismatched-period tests. A per-reason command test would add coverage the spec does not request, so this is not a defect in the block."
+    },
+    {
+      "claim": "`test_naive_now_is_utc_and_offsets_are_converted` picks invoice rows out of the combined snapshot with `row[3] == 1000`. That works only because subscription-snapshot tuples hold a datetime at index 3, so the filter depends on tuple shape instead of using `invoice_snapshot` directly.",
+      "severity": "Note",
+      "confidence": 0.5,
+      "evidence": "`invoiced = {row[:2] for row in reference if row[3] == 1000}`, where `reference_snapshot` returns `invoice_snapshot | subscription_snapshot`.\nREJECTED: This restates the earlier-rejected B06-R1-X3: the same `row[3] == 1000` filter on the combined snapshot in the same test. With fields `(period_start, issued_at, total)`, index 3 is the total for invoice rows and a datetime for subscription rows, so the filter is deterministic. Preferring `invoice_snapshot` here is a readability choice.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_run_billing.py",
+      "line": 248,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "brittle test filter",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates the earlier-rejected B06-R1-X3: the same `row[3] == 1000` filter on the combined snapshot in the same test. With fields `(period_start, issued_at, total)`, index 3 is the total for invoice rows and a datetime for subscription rows, so the filter is deterministic. Preferring `invoice_snapshot` here is a readability choice."
+    },
+    {
+      "claim": "billing.py `_record` and `_cancel_at_period_end` repeat the audit-call shape and the cancel write already in `subscriptions/services.py` (`record_event(org, actor, action, obj, from, to, SubscriptionSerializer(obj).data)`, and `status=CANCELED; save_fields(fresh, [\"status\"])`). This is possible duplicated code that Block 7's `resolve_conflict` will need too.",
+      "severity": "Note",
+      "confidence": 0.45,
+      "evidence": "billing.py `_record(...)` calls `audit_services.record_event(subscription.organization, None, action, subscription, from_state, to_state, SubscriptionSerializer(subscription).data)`. The same shape appears in services.py at lines 144-152, 194-202 and 229-237.\nREJECTED: This restates the earlier-rejected B06-R1-X1: the same duplication claim about `_record` and `_cancel_at_period_end`, with the same Block 7 reuse argument. Spec step 6 prescribes these exact operations inside `bill_next_period`. `services.cancel_subscription` is not a drop-in replacement, because it adds its own role checks, refusals and locking. How Block 7 reuses this code is outside this diff.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/billing.py",
+      "line": 97,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible duplicated code",
+      "other_locations": [
+        "subscriptions/services.py:229"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates the earlier-rejected B06-R1-X1: the same duplication claim about `_record` and `_cancel_at_period_end`, with the same Block 7 reuse argument. Spec step 6 prescribes these exact operations inside `bill_next_period`. `services.cancel_subscription` is not a drop-in replacement, because it adds its own role checks, refusals and locking. How Block 7 reuses this code is outside this diff."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "`run_billing` loops forever on an active, due subscription whose `current_period_end <= current_period_start` (possible through the shell; there is no DB constraint). The skip check comes before the refusal checks and always returns the same end, so `expected` never advances. Each pass increments `skipped` and fires the hook. The spec says such a subscription should get a `not billed:` line and the run should go on to the next subscription.",
+      "severity": "Minor",
+      "confidence": 0.75,
+      "evidence": "billing.py `bill_next_period`: `if fresh.current_period_start >= expected_start: return PeriodOutcome(OutcomeKind.SKIPPED_ALREADY_BILLED, current_period_end=fresh.current_period_end)`, which runs before `refusal_reason(fresh)`. `_bill_subscription`: `while True: ... if not _count(...): return; expected = outcome.current_period_end`. `_count` returns True for SKIPPED_ALREADY_BILLED. Trace: the listing gives expected = E. Then fresh.start S >= E gives SKIPPED with end E, so expected = E again, forever. subscriptions/models.py has only the anchor-day CheckConstraint, nothing like end > start. The spec says: 'For a subscription that fails any check ... go on with the next subscription. Such a subscription does not end the run.' The spec's step order allows this; the infinite loop is the implementation's. Fix: in `_bill_subscription`, stop (or report a refusal) when an outcome's `current_period_end` does not advance past `expected`. For example: `if outcome.current_period_end <= expected: return` before reassigning. Add a test that sets `current_period_end = current_period_start` through the ORM and asserts the run terminates.",
+      "dimension": "Spec Compliance",
+      "file_path": "subscriptions/billing.py",
+      "line": 187,
+      "reviewers": [],
+      "finding_id": "B06-R2-F1",
+      "defect_class": "non-terminating loop on corrupt data",
+      "other_locations": [
+        "subscriptions/billing.py:145"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B06-R1-F1",
+      "status": "resolved",
+      "evidence": "tests/test_run_billing.py `test_client_sent_subscription_link_does_not_block_the_run` now asserts `assert changed.status_code == 403, changed.content` and `assert added.status_code == 403, added.content`, followed by `assert _invoice_model().objects.count() == count` and `assert _invoices(sub) == []`. That means the admin read-only path is actually exercised before the run."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

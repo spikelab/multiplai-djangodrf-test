@@ -1,0 +1,15 @@
+schema: spec-driven
+created: '2026-12-10'
+spec_status: ready
+branch: MLT-68-invoicing-api
+ticket_refs:
+  epic: MLT-68
+  children: []
+children:
+- tenancy-core
+- invoices-payments
+- subscriptions-billing
+- webhooks-store
+spec_revision: 9cee033423d54b419d73a04334ce9e02862b3fc489475b2697fd1edd0789f76d
+spec_checked_at: '2026-12-12T07:59:05+00:00'
+spec_issues: null

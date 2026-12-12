@@ -1,0 +1,101 @@
+{
+  "generated_at": "2026-12-12T08:52:51.217075+00:00",
+  "kind": "review",
+  "block": {
+    "number": 5,
+    "name": "Webhook endpoint API: create with a one-time secret, read, PUT and PATCH"
+  },
+  "round": 1,
+  "head_sha": "0ed8eb4fd67b3aacabe374216485e07ba0cafc59",
+  "reviewed_sha": "0ed8eb4fd67b3aacabe374216485e07ba0cafc59",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 5 item is implemented as the spec states it: the five message constants, `normalize_event_types` and its check order, the three serializers with their exact field sets, `create_endpoint` and `update_endpoint` steps 1-7, the viewset's `min_roles`, `get_queryset` ordered by `-id`, `get_serializer_class`, the 201 body from the create serializer, PUT with full validation versus PATCH with `partial=True`, no destroy, and the route order. Each WHEN/THEN scenario has a test that asserts the exact status, exact body and stored state. Examples: `test_later_reads_never_contain_the_secret` is parametrized over admin and owner, and `test_reordered_event_types_change_nothing` checks the audit count.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Business rules live in services, and the views only validate, call the service and serialize. `normalize_event_types` is the single source of validation, ready for the Block 6 admin form. `EVENT_TYPES` is the single closed list. All user-facing strings come from `webhooks/messages.py`. The read serializer doubles as the audit `data`. The new imports (`tenancy.models.Organization`, `webhooks.messages` inside `webhooks.events`) fit `ALLOWED[\"webhooks\"]` in tests/test_layering.py:38-46. The small helpers (`_active_state`, `_differs`, `_endpoint_changes`) remove repetition and are not speculative.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The route sits directly before `webhook-deliveries`. The audit actions `webhook_endpoint.created` and `webhook_endpoint.updated` are outside `EVENT_TYPES`, so `enqueue_deliveries` (services.py:139) returns `[]` for them and auditing never fans out to itself. Tests confirm that edits and deactivation leave existing deliveries alone, both through the deliveries API and through a later `record_event` fan-out. The serializer's `URLField(max_length=200)` matches the model's `URLField(max_length=200)`. `token_urlsafe(32)` gives 43 characters, which fits `signing_secret` max_length 64. The implementer reports the full suite green at 1121 tests.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Both services call `before_transaction` before `atomic()` and take `lock_row` as the first statement. `recheck_caller` (tenancy/guard.py) re-reads the membership after the lock, and update re-reads the endpoint after the lock. `test_endpoint_writes_take_the_write_lock_first` checks the first `UPDATE` and the position of the following `SELECT`s. Demotion gives 403 and removal gives 404 through the hook seam, with no writes. A patched `lock_row` raising `OperationalError(\"database is locked\")` gives the two exact 409 bodies. The concurrent deactivation scenario asserts `[200, 200]` and exactly one `[\"active\",\"inactive\"]` row.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Tests assert outcomes: stored rows re-read from the database, exact response bodies, audit row fields, and checks that the secret is absent from the JSON-dumped `data`. Refusals compare the stored state before and after the request. Monkeypatching is limited to the `before_transaction` hook and a `lock_row` that raises the real `OperationalError` message. Each patch is paired with assertions on real outcomes, and the hook tests assert the hook point was reached (`assert \"webhooks.update_endpoint\" in seen`). Ordering is tested with a seeded random property test, not only spot checks.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.791666666666667,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [
+    "webhooks/services.py:98 adds `.select_related(\"organization\")` to the fresh re-read the spec gives. It changes no results and the refactorer notes declare it. It adds no extra query inside the lock block before the lock statement.",
+    "tests/test_webhook_endpoints_api.py adds tests the spec does not list: an endpoint deleted before the PATCH gets 404, PUT requires the full body, a create with `active: false` is audited with to_state `inactive`, a direct stale-instance test of the service, and unit tests of `normalize_event_types`. The test_writer notes declare these, and they follow the design text."
+  ],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "A PATCH or PUT whose `event_types` holds the same names as the stored list in a different order is treated as no change, so a stored list that is not in canonical order is never re-saved in `EVENT_TYPES` order through the API.",
+      "severity": "Note",
+      "confidence": 0.25,
+      "evidence": "webhooks/services.py:70-74 `if field == \"event_types\": return set(new) != set(current)` and services.py:105-106 `if not changes: return fresh`. The response then shows `fresh.event_types` exactly as stored. Every API and Block 6 admin write goes through `normalize_event_types`, so a non-canonical stored order can only come from direct ORM or factory writes. The spec asks for this set comparison in step 5.\nREJECTED: Spec step 5 of update_endpoint explicitly requires comparing event_types with set(...), and the 'Reordered event types change nothing' test requires 200 with no audit row. Every API and admin write goes through normalize_event_types, so a non-canonical stored order cannot come from this block's write paths. The finding restates the specified behavior rather than identifying a deviation.",
+      "dimension": "Spec Compliance",
+      "file_path": "webhooks/services.py",
+      "line": 73,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "behavior as specified, edge case noted",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Spec step 5 of update_endpoint explicitly requires comparing event_types with set(...), and the 'Reordered event types change nothing' test requires 200 with no audit row. Every API and admin write goes through normalize_event_types, so a non-canonical stored order cannot come from this block's write paths. The finding restates the specified behavior rather than identifying a deviation."
+    },
+    {
+      "claim": "A PUT that leaves out `active` keeps the stored `active` value instead of resetting it, because `active` is `required=False` and keys missing from `validated_data` are skipped.",
+      "severity": "Note",
+      "confidence": 0.2,
+      "evidence": "webhooks/serializers.py `active = serializers.BooleanField(required=False)`; webhooks/services.py:79-83 `if field in data and _differs(...)`. This matches the spec's serializer definition (`active = serializers.BooleanField(required=False)`), so it is noted for awareness, not as a defect.\nREJECTED: The spec defines `active = serializers.BooleanField(required=False)` and says update_endpoint collects only the keys present in data. A PUT that omits active keeping the stored value is the specified behavior. The reviewer acknowledges it is not a defect.",
+      "dimension": "Spec Compliance",
+      "file_path": "webhooks/serializers.py",
+      "line": 41,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "PUT semantics, as specified",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec defines `active = serializers.BooleanField(required=False)` and says update_endpoint collects only the keys present in data. A PUT that omits active keeping the stored value is the specified behavior. The reviewer acknowledges it is not a defect."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

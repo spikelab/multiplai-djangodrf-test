@@ -1,0 +1,154 @@
+{
+  "generated_at": "2026-12-11T21:34:02.019134+00:00",
+  "kind": "review",
+  "block": {
+    "number": 4,
+    "name": "Change a subscription's price with PATCH"
+  },
+  "round": 1,
+  "head_sha": "c194820a9373478e33069eb0222cd83e7c14935a",
+  "reviewed_sha": "c194820a9373478e33069eb0222cd83e7c14935a",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 4 scenario has both code and a named test. Valid change: invoices and lines unchanged, one `price_changed` row with string from/to. Same price is a no-op. A same price that has since been deactivated is a no-op. A canceled subscription with `{}` or its current price gets 200. Other fields are ignored. A change is allowed while scheduled to cancel. Currency, interval and interval_count mismatches get 400 with the exact body. Inactive product, inactive price and one-off use the create messages. A foreign or unknown pk gets 400 and never 409, on both active and canceled subscriptions. A canceled subscription gets 409. Member and viewer get 403 and an admin gets 200. The first statement is the UPDATE lock. A locked DB gets 409. A demoted caller gets 403. The run half of the 'scheduled to cancel' scenario belongs to Block 6, as the spec says.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "The view is thin. The service holds the business rules. Messages live in messages.py. The diff reuses `_fresh_price`, `check_subscribable_price`, `TenantPrimaryKeyRelatedField`, `ReadFormPatchMixin`/`PatchUpdateMixin`, `locking` and `hooks`, and the only new import is `tenancy.exceptions`, which is allowed. One small possible duplication: the hook \u2192 atomic \u2192 lock_row \u2192 recheck_caller preamble now appears in both `create_subscription` and `change_price`, and Block 5 will add a third copy.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The PATCH route comes from the existing `tenant_router` viewset, with `min_roles[\"partial_update\"] = Role.ADMIN`. There is no PUT because `PatchUpdateMixin` defines no `update`. The write lock `UPDATE \"subscriptions_subscription\"` runs before any fresh SELECT, and a test checks this. `api_lock_conflict` turns a locked DB into 409 with `SUBSCRIPTION_LOCKED`. The audit vocabulary (`subscription.price_changed`, string ids, `SubscriptionSerializer` data) matches the audit table. `save_fields` is exposed for Blocks 5, 6 and 7 with the signature they consume.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "The tests assert DB state, full response bodies and audit rows, never mock calls. The clock is frozen and then moved to LATER, so a stray write would change `updated_at` and fail the `_state(sub) == before` checks. The `save_fields` fault injection is followed by assertions that state and audit are unchanged. Races use the `before_transaction` hook. Lock order is checked with `CaptureQueriesContext`/`block_statements`. The stale-instance service test covers the `update_fields` contract that later blocks depend on.",
+      "confidence": 0.85
+    }
+  ],
+  "weighted_average": 4.584375,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.6"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The Block 4 implementation-notes entry says `SPEC_IMPACT: clarify` but gives no detail. It flags a needed spec clarification without saying what it is, so the end-of-build respec step has nothing to act on.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "+## Block 4 \u2014 Change a subscription's price with PATCH (test_writer)\n+- SPEC_IMPACT: clarify\n+- SURPRISES:\n+  (no detail given)",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/subscriptions-billing/implementation-notes.md",
+      "line": 30,
+      "reviewers": [],
+      "finding_id": "B04-R1-F1",
+      "defect_class": "empty spec-impact note",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "Possible duplicated code: `change_price` repeats the guarded-write preamble from `create_subscription`. That preamble is `hooks.before_transaction(...)`, then `transaction.atomic()`, then `locking.lock_row(...)`, then `recheck_caller(..., min_role=Role.ADMIN)`. Block 5's `cancel_subscription` will add a third copy.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "services.py:112-120 (create: before_transaction, atomic, lock_row(Organization), recheck_caller) and services.py:163-168 (change_price: before_transaction, atomic, lock_row(Subscription), recheck_caller)\nREJECTED: The spec prescribes this exact sequence for each service: before_transaction, then atomic, then lock_row, then recheck_caller. Each call goes through deliberate seams (`from tenancy import hooks`, `from tenancy import locking`) and locks a different model and point name. Folding them into a helper is a style preference the project's standards do not ask for, and the finding points to no defect.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/services.py",
+      "line": 163,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible duplicated preamble",
+      "other_locations": [
+        "subscriptions/services.py:112"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec prescribes this exact sequence for each service: before_transaction, then atomic, then lock_row, then recheck_caller. Each call goes through deliberate seams (`from tenancy import hooks`, `from tenancy import locking`) and locks a different model and point name. Folding them into a helper is a style preference the project's standards do not ask for, and the finding points to no defect."
+    },
+    {
+      "claim": "The `record_event` call passes `fresh.organization`, which is not in the `select_related(\"price\")` re-read. This costs one extra lazy SELECT on `tenancy_organization` after the write. It is harmless because the row is already locked and the read stays inside the transaction.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "fresh = Subscription.objects.select_related(\"price\").get(pk=subscription.pk) ... audit_services.record_event(fresh.organization, ...)\nREJECTED: Step 4 of the spec says to re-read with `select_related(\"price\")`, and the implementation follows it. The extra organization SELECT happens inside the locked transaction, and the reviewer itself calls it harmless. It is not a deviation from the spec and not a correctness issue.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/services.py",
+      "line": 187,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "extra lazy query",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Step 4 of the spec says to re-read with `select_related(\"price\")`, and the implementation follows it. The extra organization SELECT happens inside the locked transaction, and the reviewer itself calls it harmless. It is not a deviation from the spec and not a correctness issue."
+    },
+    {
+      "claim": "The removed lines in subscriptions/views.py are all accounted for. `ReadFormMixin` became `ReadFormPatchMixin`, which subclasses `ReadFormMixin` and keeps `create`/`_read` (invoicing/views.py:47). `write_serializer_classes` and `min_roles` keep their `create` entries and add `partial_update`. The import of `SubscriptionCreateSerializer` and `SubscriptionSerializer` is only reformatted. No guard or behavior was lost.",
+      "severity": "Note",
+      "confidence": 0.85,
+      "evidence": "-from invoicing.views import ReadFormMixin / +from invoicing.views import ReadFormPatchMixin; -min_roles = {\"create\": Role.ADMIN} / +min_roles = {\"create\": Role.ADMIN, \"partial_update\": Role.ADMIN}\nREJECTED: This finding confirms that the removed lines are accounted for and that no behavior was lost. It reports no problem, so there is nothing to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "subscriptions/views.py",
+      "line": 18,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "accounted-for removal",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding confirms that the removed lines are accounted for and that no behavior was lost. It reports no problem, so there is nothing to fix."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The Block 4 implementation-notes entry says `SPEC_IMPACT: clarify` but gives no detail. It flags a needed spec clarification without saying what it is, so the end-of-build respec step has nothing to act on.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "+## Block 4 \u2014 Change a subscription's price with PATCH (test_writer)\n+- SPEC_IMPACT: clarify\n+- SURPRISES:\n+  (no detail given)",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/subscriptions-billing/implementation-notes.md",
+      "line": 30,
+      "reviewers": [],
+      "finding_id": "B04-R1-F1",
+      "defect_class": "empty spec-impact note",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: The block passed review. The judge accepted these findings and they are still open: fix them, and change nothing else.\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Minor] The Block 4 implementation-notes entry says `SPEC_IMPACT: clarify` but gives no detail. It flags a needed spec clarification without saying what it is, so the end-of-build respec step has nothing to act on. (specs/changes/invoicing-api/components/subscriptions-billing/implementation-notes.md:30)\n  evidence: +## Block 4 \u2014 Change a subscription's price with PATCH (test_writer)\n+- SPEC_IMPACT: clarify\n+- SURPRISES:\n+  (no detail given)\n  class: empty spec-impact note\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "Nearly done: the code matches the order I'll describe. Now I'm replacing the empty Block 4 note with what the test writer actually decided.The Block 4 note in `implementation-notes.md` now says what needs clarifying instead of \"(no detail given)\". No code or test changed, and the block's tests still pass (25 passed).\n\nThe original reasoning wasn't saved anywhere: `build-progress.md` logged only the `clarify` flag. So I worked out the three gaps from where the tests make choices the spec doesn't spell out, and checked each against `change_price` in `subscriptions/services.py`:\n\n1. **Which refusal wins when a new price breaks two rules.** The spec doesn't say what happens when a price is, say, inactive and also in a different currency. The tests check the price itself first (active, active product, recurring), then the currency/interval match. So an inactive EUR price sent to a USD subscription gets \"Price is not active.\", not the mismatch message.\n2. **What \"unchanged\" means.** The tests read it as including `updated_at`. A no-op or refused PATCH must not save the row, and a valid change sets `updated_at` to the request time.\n3. **What the audit row stores.** The spec's audit table gives no `data` for `subscription.price_changed`. The tests expect the subscription as the API shows it after the change, built by the same serializer the create event uses.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_subscription_price_change.py\nGREEN: 25 passed in 0.33s\nFILES: specs/changes/invoicing-api/components/subscriptions-billing/implementation-notes.md\nSURPRISES: The test writer's original reason for `clarify` was never recorded, so the note is rebuilt from the tests and the code.\nSPEC_IMPACT: none\n\nSEARCHED:\n- empty spec-impact note: every entry in `implementation-notes.md` (Blocks 1, 2 test_writer and implementer, 3, 4). Only Block 4 had a placeholder; Block 3's `clarify` entry already has detail. I also checked the Block 4 notes in `build-progress.md` (empty, no other copy to fix), and the Block 4 code diff (`subscriptions/messages.py`, `serializers.py`, `services.py`, `views.py`), which contains no spec-impact notes.",
+    "success": true,
+    "timed_out": false,
+    "commit": "3c24f78f33bfcd5064da47112fc1ede1e528e403",
+    "searched": [
+      "empty spec-impact note: every entry in `implementation-notes.md` (Blocks 1, 2 test_writer and implementer, 3, 4). Only Block 4 had a placeholder; Block 3's `clarify` entry already has detail. I also checked the Block 4 notes in `build-progress.md` (empty, no other copy to fix), and the Block 4 code diff (`subscriptions/messages.py`, `serializers.py`, `services.py`, `views.py`), which contains no spec-impact notes."
+    ],
+    "pass_kind": "fix_on_pass",
+    "kept": true
+  }
+}

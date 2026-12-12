@@ -1,0 +1,100 @@
+{
+  "generated_at": "2026-12-12T08:33:57.560388+00:00",
+  "kind": "review",
+  "block": {
+    "number": 1,
+    "name": "Webhooks app and fan-out: one pending delivery per active subscribed endpoint"
+  },
+  "round": 1,
+  "head_sha": "fafaba890ef0df75b30adeea9b2e8feb0d1efbec",
+  "reviewed_sha": "fafaba890ef0df75b30adeea9b2e8feb0d1efbec",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 1 scenario is implemented and tested: the 13-type fan-out with inactive, decoy and foreign exclusions; `next_attempt_at == T0` under `freeze`; run_billing renewals; the finalized-invoice payload equal to InvoiceReadSerializer output; the deleted-membership payload with `id` and `object_id`; outside-list actions including `webhook_endpoint.updated` and `webhook_delivery.succeeded`; an org with no endpoints; rollback; PROTECT on endpoint and org delete with all three rows left intact. The signature is unchanged. Admin registration belongs to Block 6.",
+      "confidence": 0.88
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "The app is split cleanly into apps, events, models and services. `EVENT_TYPES` is the single source for the event list, and the lazy D7 import is in place. One soft spot: the layering sanction in tests/test_layering.py:82 lets any `audit` module import `webhooks.services` at any level, including module level. So the 'never at module level' rule rests only on the comment in audit/services.py:37.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Existing emitters fan out with no changes to their callers; all 13 are checked through real services, including run_billing and membership delete. The factories build payloads in the real 4-key shape. The migration matches the models (URLField default max_length is 200). Webhook audit actions sit outside EVENT_TYPES, so audit events cannot fan out recursively, and a test covers this. The reported full suite run is 1023 passed.",
+      "confidence": 0.82
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 5,
+      "evidence": "`bulk_create` runs in the caller's transaction after the audit INSERT. The ordering is checked with CaptureQueriesContext, and rollback is checked with transaction.atomic plus a raise. The block adds no lock or re-read paths of its own; those belong to later blocks.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests assert on stored rows, counts, payload equality with the audit row and SQL ordering, and they control the clock with tests.clock.freeze. The one gap is the layering test, which does not enforce that the audit -> webhooks.services import sits inside a function body. A module-level import would still pass.",
+      "confidence": 0.75
+    }
+  ],
+  "weighted_average": 4.477222222222222,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.5"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The layering sanction for the D7 edge is broader than the spec's rule. Any module in `audit`, not just `audit/services.py`, may import `webhooks.services`, and at module level as well as inside a function body. A future module-level `from webhooks.services import enqueue_deliveries` in audit/services.py would pass test_import_graph_follows_the_layers and test_scan_sees_the_audit_to_webhooks_fanout_edge, even though the spec says the import goes 'inside the function body (never at module level)'. Suggested fix: in the scanner, record whether each `ImportFrom` node sits under a `FunctionDef`. Then sanction only `(audit/services.py, webhooks.services.*)` edges that are inside a function, and assert that no module-level audit import of `webhooks` exists.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_layering.py:82-83: `if package == FANOUT_IMPORTER and (name == FANOUT or name.startswith(FANOUT + \".\")): return False`. `_imported_names` uses `ast.walk` over the whole module, so it cannot tell module-level imports from function-body imports.\nREJECTED: The diff does what the spec asks. The spec says to 'Sanction the single upward edge `audit` \u2192 `webhooks.services` (design D7) in `_violates`', which is a package-level edge, and that is exactly what lines 82-83 do. The spec also asks for `test_scan_sees_the_audit_to_webhooks_fanout_edge` asserting the edge is present, and the diff adds it. The 'inside the function body, never at module level' rule is a requirement on `audit/services.py`, and the diff meets it: the import sits in `record_event`'s body. Nothing asks the layering scanner to tell module-level imports from function-body imports. Adding AST nesting detection would be gold-plating beyond the specified test, not a fix for a deviation in this block.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_layering.py",
+      "line": 82,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "guard enforced only by a comment",
+      "other_locations": [
+        "audit/services.py:37"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The diff does what the spec asks. The spec says to 'Sanction the single upward edge `audit` \u2192 `webhooks.services` (design D7) in `_violates`', which is a package-level edge, and that is exactly what lines 82-83 do. The spec also asks for `test_scan_sees_the_audit_to_webhooks_fanout_edge` asserting the edge is present, and the diff adds it. The 'inside the function body, never at module level' rule is a requirement on `audit/services.py`, and the diff meets it: the import sits in `record_event`'s body. Nothing asks the layering scanner to tell module-level imports from function-body imports. Adding AST nesting detection would be gold-plating beyond the specified test, not a fix for a deviation in this block."
+    },
+    {
+      "claim": "`enqueue_deliveries` checks subscription with `entry.action in ep.event_types`. If `event_types` ever holds a JSON string instead of a list, this becomes a substring match, and an endpoint could be subscribed by accident. Today only factories write endpoints, and Blocks 5 and 6 will route every write through `normalize_event_types`, so real impact is low. A defensive `isinstance(ep.event_types, list)` check would close the gap.",
+      "severity": "Note",
+      "confidence": 0.25,
+      "evidence": "webhooks/services.py:38: `subscribed = [ep for ep in endpoints if entry.action in ep.event_types]`; models.py: `event_types = models.JSONField(default=list)` with no constraint on the stored type.\nREJECTED: This is a hypothetical problem, not one the diff shows. In this block, `event_types` is written only by `make_webhook_endpoint` (a list, default `list(EVENT_TYPES)`) and the `JSONField(default=list)` default. The finding itself says Blocks 5 and 6 will route every API write through `normalize_event_types`, so the string-instead-of-list case is handled elsewhere in the build. The spec explicitly sets the check as `entry.action in ep.event_types`, done in Python.",
+      "dimension": "Integration Coherence",
+      "file_path": "webhooks/services.py",
+      "line": 38,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unvalidated JSON shape",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a hypothetical problem, not one the diff shows. In this block, `event_types` is written only by `make_webhook_endpoint` (a list, default `list(EVENT_TYPES)`) and the `JSONField(default=list)` default. The finding itself says Blocks 5 and 6 will route every API write through `normalize_event_types`, so the string-instead-of-list case is handled elsewhere in the build. The spec explicitly sets the check as `entry.action in ep.event_types`, done in Python."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

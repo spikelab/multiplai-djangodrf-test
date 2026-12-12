@@ -1,0 +1,295 @@
+{
+  "generated_at": "2026-12-11T13:02:50.599480+00:00",
+  "kind": "review",
+  "block": {
+    "number": 8,
+    "name": "Admins create prices that can only be deactivated"
+  },
+  "round": 1,
+  "head_sha": "92bc13ab9f66c3397aa36074529681240a819ef6",
+  "reviewed_sha": "92bc13ab9f66c3397aa36074529681240a819ef6",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "The business rules are in catalog/services.py, and views only call services inside api_lock_conflict. Role checks go through Role.ADMIN. Price rules live in catalog/validation.py and tenant FK scoping in tenancy/fields.py. The layering test's ALLOWED map is respected. Minor points: catalog/views.py:76-80 overrides partial_update to skip serializer validation (the spec asks for this). _reread returns an untyped value and is annotated with a union of two concrete models rather than a generic. The price create re-read builds the Invalid-pk message inline, duplicating DRF's text.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests assert exact status codes and JSON bodies, DB state and AuditLog counts. The fault injection (lock_row OperationalError, hook-based demotion and deletion) always checks both the HTTP result and persisted state. The concurrency test uses the subprocess harness, and every price PATCH parse case is covered (1999.5, true, \"1999.0\", product by id). Gaps: no test sends a blank-string `interval` (which lets the bug above through), and test_database_refuses_interval_that_does_not_match_the_type has no row for recurring with interval_count NULL, the CheckConstraint hole the implementer flagged. The RED log is truncated, so some named-test mismatches in the RED summary cannot be checked.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "Every listed acceptance scenario has code and a test: create validation messages, foreign/unknown product Invalid pk, tenant 404/list scoping, immutable PATCH with the fixed 400, the active boolean error, reactivation refusal, 405/403 on DELETE, the audit row, rechecks, 409 bodies, concurrency, factories and viewer access. The deduction is for the meaning gap that lets a recurring price be created with interval \"\", which breaks 'A recurring price needs interval'.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 4,
+      "evidence": "The route is registered on tenant_router with basename 'prices'. The migration holds both models in 0001_initial. The lock messages match the row locked (organization for create, price for PATCH). validate_price_fields is ready for Block 11 to share. One divergence follows from the bug above: a Django ModelForm turns an empty choice on a null=True CharField into None, so Block 11's admin add form will refuse a recurring price with no interval while the API stores one with interval \"\".",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 4,
+      "evidence": "lock_row comes before every re-read (Organization for create, Price for PATCH), and the SQL-order test proves it. recheck_caller and the immutability comparison run on post-lock data, and the audit row is written in the same atomic(). The concurrent deactivation test shows one audit row and no 500. The DB backstop is weaker than it looks: the spec-mandated CheckConstraint accepts a recurring row with interval_count NULL (NULL >= 1 is NULL, which a CHECK accepts), as the implementer noted, and it accepts interval \"\" for recurring rows.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 4.0,
+  "gate": {
+    "passed": false,
+    "reason": "Spec-compliance verdict failed \u2014 misunderstood: ['catalog/serializers.py:16-39 together with catalog/validation.py:23-25 \u2014 \\'A recurring price needs interval\\' is enforced only against None. ModelSerializer builds `interval` as a ChoiceField with allow_blank=True (the model field has blank=True; rest_framework/utils/field_mapping.py:144-145), and ChoiceField.to_internal_value returns \\'\\' for \\'\\' (rest_framework/fields.py:1451-1452). So POST {type: recurring, interval: \"\", interval_count: 1} passes validate_price_fields, passes the `interval__isnull=False` CheckConstraint, and is stored as a recurring price with an empty interval.']"
+  },
+  "missing": [],
+  "extra": [
+    "catalog/services.py:145-154 \u2014 a price PATCH ignores keys it does not recognise instead of treating them as a change. The spec only exempts `id` and `organization`. The implementer declared this in implementation-notes.md, and it is harmless, but it is a reading the spec does not state."
+  ],
+  "misunderstood": [
+    "catalog/serializers.py:16-39 together with catalog/validation.py:23-25 \u2014 'A recurring price needs interval' is enforced only against None. ModelSerializer builds `interval` as a ChoiceField with allow_blank=True (the model field has blank=True; rest_framework/utils/field_mapping.py:144-145), and ChoiceField.to_internal_value returns '' for '' (rest_framework/fields.py:1451-1452). So POST {type: recurring, interval: \"\", interval_count: 1} passes validate_price_fields, passes the `interval__isnull=False` CheckConstraint, and is stored as a recurring price with an empty interval."
+  ],
+  "accepted": [
+    {
+      "claim": "The API accepts and stores a recurring price whose interval is the empty string, because the serializer's auto-built interval ChoiceField has allow_blank=True and validate_price_fields only rejects None.",
+      "severity": "Major",
+      "confidence": 0.85,
+      "evidence": "catalog/serializers.py declares no `interval` field, so ModelSerializer derives it from `interval = models.CharField(max_length=5, choices=INTERVAL_CHOICES, null=True, blank=True)` and passes allow_blank=True (field_mapping.py:144-145). ChoiceField.to_internal_value: `if data == '' and self.allow_blank: return ''` (fields.py:1451). catalog/validation.py:24 checks `if interval is None:`. The CheckConstraint uses `interval__isnull=False`, which '' satisfies.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/serializers.py",
+      "line": 16,
+      "reviewers": [],
+      "finding_id": "B08-R1-F1",
+      "defect_class": "blank string bypasses required-field check",
+      "other_locations": [
+        "catalog/validation.py:24",
+        "catalog/models.py:36"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "A PATCH body that is valid JSON but not an object (for example the number `5`) makes update_price raise TypeError, which returns a 500 instead of a 400.",
+      "severity": "Minor",
+      "confidence": 0.65,
+      "evidence": "catalog/views.py:76-80 passes request.data unvalidated to update_price. catalog/services.py:137 runs `if \"active\" not in raw_data:`, which raises `TypeError: argument of type 'int' is not iterable` for an int body. A JSON string body that contains the substring 'active' (for example \"active\") passes the `in` check, and then `raw_data[\"active\"]` raises TypeError (string indices). The bypassed PatchUpdateMixin path would have returned DRF's 400 'Invalid data. Expected a dictionary'. Fix: in update_price (or the view), raise ValidationError({'non_field_errors': ['Invalid data. Expected a dictionary, but got <type>.']}) when `not isinstance(raw_data, Mapping)`.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/services.py",
+      "line": 137,
+      "reviewers": [],
+      "finding_id": "B08-R1-F2",
+      "defect_class": "unvalidated request body type",
+      "other_locations": [
+        "catalog/services.py:153",
+        "catalog/views.py:79"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "unit_amount and interval_count have no upper bound in the serializer, so an integer larger than SQLite can store (above 2**63-1) reaches Price.objects.create and fails with OverflowError (500) instead of a 400.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "catalog/serializers.py:19 `unit_amount = serializers.IntegerField(min_value=0)` and :21 `interval_count = serializers.IntegerField(allow_null=True, required=False)` replace the ModelSerializer-derived fields, dropping their max_value validators (2147483647 / 32767). DRF IntegerField parses arbitrarily large ints, and the sqlite3 adapter raises OverflowError for ints above 64 bits. The declarations match the spec's Build text exactly, so this is a spec-level edge case rather than an implementer deviation.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/serializers.py",
+      "line": 19,
+      "reviewers": [],
+      "finding_id": "B08-R1-F3",
+      "defect_class": "unbounded integer input reaching DB",
+      "other_locations": [
+        "catalog/serializers.py:21"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "No create test covers a blank-string interval, the boundary case that would have caught the recurring-interval bug.",
+      "severity": "Minor",
+      "confidence": 0.75,
+      "evidence": "tests/test_prices.py test_invalid_create_is_refused_with_the_field_error covers a missing interval (`{\"type\": \"recurring\", \"interval_count\": 1}`) but has no `\"interval\": \"\"` case. test_database_refuses_interval_that_does_not_match_the_type covers interval None but not ''.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_prices.py",
+      "line": 236,
+      "reviewers": [],
+      "finding_id": "B08-R1-F4",
+      "defect_class": "missing boundary negative case",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The API and Block 11's admin add form will disagree on recurring prices with a blank interval: the admin ModelForm turns '' into None (null=True gives empty_value=None) and refuses it, while the API stores ''.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "Rubric Integration Coherence requires 'The Price add form and the API reject the same inputs'. The API path lets '' through, as described in the blank-interval finding. Django's model CharField with null=True builds a form field with empty_value=None, so the admin calls validate_price_fields with None and refuses.\nREJECTED: Same root cause as finding 0, which is accepted, so fixing 0 removes this disagreement. The admin add form belongs to Block 11 and is not in this diff. Any mismatch with it is a consequence of the blank-interval bug, not a separate defect in this block.",
+      "dimension": "Integration Coherence",
+      "file_path": "catalog/validation.py",
+      "line": 24,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "validation divergence across entry points",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Same root cause as finding 0, which is accepted, so fixing 0 removes this disagreement. The admin add form belongs to Block 11 and is not in this diff. Any mismatch with it is a consequence of the blank-interval bug, not a separate defect in this block."
+    },
+    {
+      "claim": "The spec-mandated CheckConstraint does not stop a recurring row with interval_count NULL, and no test records that limit.",
+      "severity": "Minor",
+      "confidence": 0.7,
+      "evidence": "catalog/models.py constraint `Q(type=\"recurring\", interval__isnull=False, interval_count__gte=1)`: in SQL, NULL >= 1 is NULL and a CHECK accepts NULL. tests/test_prices.py test_database_refuses_interval_that_does_not_match_the_type has no {type: recurring, interval: month, interval_count: None} row. The implementer disclosed this in implementation-notes.md (SPEC_IMPACT: clarify). The code follows the spec text exactly, so this is a spec-level gap: adding `interval_count__isnull=False` would close it if the spec is amended.\nREJECTED: The implementer wrote the CheckConstraint exactly as the spec gives it. The NULL gap was already disclosed in implementation-notes.md as SPEC_IMPACT: clarify. This restates a spec-level gap rather than pointing to a deviation in the diff, and the serializer and service still refuse such a price.",
+      "dimension": "Concurrency & Data Integrity",
+      "file_path": "catalog/models.py",
+      "line": 34,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "NULL-permissive CHECK constraint",
+      "other_locations": [
+        "catalog/migrations/0001_initial.py:39"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The implementer wrote the CheckConstraint exactly as the spec gives it. The NULL gap was already disclosed in implementation-notes.md as SPEC_IMPACT: clarify. This restates a spec-level gap rather than pointing to a deviation in the diff, and the serializer and service still refuse such a price."
+    },
+    {
+      "claim": "The unknown-key behaviour on price PATCH (ignored, not counted as a change) goes beyond the spec, which only names id and organization as excluded keys. It was declared, not hidden.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": "catalog/services.py:148-153 only iterates PRICE_COMPARED_FIELDS plus 'product'. implementation-notes.md: 'unknown keys in a price PATCH are ignored rather than counted as a change; the spec only names id and organization.'\nREJECTED: Not a defect. The spec's step 6 names a parser for each compared field (currency, unit_amount, interval_count, type, interval, product) and excludes id and organization. An unknown key has no parser and no column to compare against, so ignoring it is a reasonable reading. The behaviour was also disclosed in implementation-notes.md.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/services.py",
+      "line": 148,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "spec ambiguity resolved silently in code",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Not a defect. The spec's step 6 names a parser for each compared field (currency, unit_amount, interval_count, type, interval, product) and excludes id and organization. An unknown key has no parser and no column to compare against, so ignoring it is a reasonable reading. The behaviour was also disclosed in implementation-notes.md."
+    },
+    {
+      "claim": "The removed lines in catalog/services.py (the Product-only _reread signature and docstring) lost no guarantee: the generalised _reread keeps the select_for_update, the organization_id filter and the NotFound on missing, and update_product's call site was updated.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "The old `def _reread(*, pk, organization_id) -> Product` with `Product.objects...` became `def _reread(model, *, pk, organization_id)` with `model.objects.select_related(\"organization\").select_for_update().filter(pk=pk, organization_id=organization_id).first()` and `raise NotFound()` (catalog/services.py:62-72). The call at line 50 now passes Product.\nREJECTED: This note confirms there is no problem. The generalised _reread keeps select_for_update, the organization_id filter and NotFound on a missing row, and update_product's call site was updated. There is nothing to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "catalog/services.py",
+      "line": 62,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "none (verified refactor)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This note confirms there is no problem. The generalised _reread keeps select_for_update, the organization_id filter and NotFound on a missing row, and update_product's call site was updated. There is nothing to fix."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The API accepts and stores a recurring price whose interval is the empty string, because the serializer's auto-built interval ChoiceField has allow_blank=True and validate_price_fields only rejects None.",
+      "severity": "Major",
+      "confidence": 0.85,
+      "evidence": "catalog/serializers.py declares no `interval` field, so ModelSerializer derives it from `interval = models.CharField(max_length=5, choices=INTERVAL_CHOICES, null=True, blank=True)` and passes allow_blank=True (field_mapping.py:144-145). ChoiceField.to_internal_value: `if data == '' and self.allow_blank: return ''` (fields.py:1451). catalog/validation.py:24 checks `if interval is None:`. The CheckConstraint uses `interval__isnull=False`, which '' satisfies.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/serializers.py",
+      "line": 16,
+      "reviewers": [],
+      "finding_id": "B08-R1-F1",
+      "defect_class": "blank string bypasses required-field check",
+      "other_locations": [
+        "catalog/validation.py:24",
+        "catalog/models.py:36"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "A PATCH body that is valid JSON but not an object (for example the number `5`) makes update_price raise TypeError, which returns a 500 instead of a 400.",
+      "severity": "Minor",
+      "confidence": 0.65,
+      "evidence": "catalog/views.py:76-80 passes request.data unvalidated to update_price. catalog/services.py:137 runs `if \"active\" not in raw_data:`, which raises `TypeError: argument of type 'int' is not iterable` for an int body. A JSON string body that contains the substring 'active' (for example \"active\") passes the `in` check, and then `raw_data[\"active\"]` raises TypeError (string indices). The bypassed PatchUpdateMixin path would have returned DRF's 400 'Invalid data. Expected a dictionary'. Fix: in update_price (or the view), raise ValidationError({'non_field_errors': ['Invalid data. Expected a dictionary, but got <type>.']}) when `not isinstance(raw_data, Mapping)`.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/services.py",
+      "line": 137,
+      "reviewers": [],
+      "finding_id": "B08-R1-F2",
+      "defect_class": "unvalidated request body type",
+      "other_locations": [
+        "catalog/services.py:153",
+        "catalog/views.py:79"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "unit_amount and interval_count have no upper bound in the serializer, so an integer larger than SQLite can store (above 2**63-1) reaches Price.objects.create and fails with OverflowError (500) instead of a 400.",
+      "severity": "Minor",
+      "confidence": 0.5,
+      "evidence": "catalog/serializers.py:19 `unit_amount = serializers.IntegerField(min_value=0)` and :21 `interval_count = serializers.IntegerField(allow_null=True, required=False)` replace the ModelSerializer-derived fields, dropping their max_value validators (2147483647 / 32767). DRF IntegerField parses arbitrarily large ints, and the sqlite3 adapter raises OverflowError for ints above 64 bits. The declarations match the spec's Build text exactly, so this is a spec-level edge case rather than an implementer deviation.",
+      "dimension": "Spec Compliance",
+      "file_path": "catalog/serializers.py",
+      "line": 19,
+      "reviewers": [],
+      "finding_id": "B08-R1-F3",
+      "defect_class": "unbounded integer input reaching DB",
+      "other_locations": [
+        "catalog/serializers.py:21"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "No create test covers a blank-string interval, the boundary case that would have caught the recurring-interval bug.",
+      "severity": "Minor",
+      "confidence": 0.75,
+      "evidence": "tests/test_prices.py test_invalid_create_is_refused_with_the_field_error covers a missing interval (`{\"type\": \"recurring\", \"interval_count\": 1}`) but has no `\"interval\": \"\"` case. test_database_refuses_interval_that_does_not_match_the_type covers interval None but not ''.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_prices.py",
+      "line": 236,
+      "reviewers": [],
+      "finding_id": "B08-R1-F4",
+      "defect_class": "missing boundary negative case",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: Spec-compliance verdict failed \u2014 misunderstood: ['catalog/serializers.py:16-39 together with catalog/validation.py:23-25 \u2014 \\'A recurring price needs interval\\' is enforced only against None. ModelSerializer builds `interval` as a ChoiceField with allow_blank=True (the model field has blank=True; rest_framework/utils/field_mapping.py:144-145), and ChoiceField.to_internal_value returns \\'\\' for \\'\\' (rest_framework/fields.py:1451-1452). So POST {type: recurring, interval: \"\", interval_count: 1} passes validate_price_fields, passes the `interval__isnull=False` CheckConstraint, and is stored as a recurring price with an empty interval.']\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Major] The API accepts and stores a recurring price whose interval is the empty string, because the serializer's auto-built interval ChoiceField has allow_blank=True and validate_price_fields only rejects None. (catalog/serializers.py:16)\n  evidence: catalog/serializers.py declares no `interval` field, so ModelSerializer derives it from `interval = models.CharField(max_length=5, choices=INTERVAL_CHOICES, null=True, blank=True)` and passes allow_blank=True (field_mapping.py:144-145). ChoiceField.to_internal_value: `if data == '' and self.allow_blank: return ''` (fields.py:1451). catalog/validation.py:24 checks `if interval is None:`. The CheckConstraint uses `interval__isnull=False`, which '' satisfies.\n  class: blank string bypasses required-field check; also at: catalog/validation.py:24, catalog/models.py:36\n- [Minor] A PATCH body that is valid JSON but not an object (for example the number `5`) makes update_price raise TypeError, which returns a 500 instead of a 400. (catalog/services.py:137)\n  evidence: catalog/views.py:76-80 passes request.data unvalidated to update_price. catalog/services.py:137 runs `if \"active\" not in raw_data:`, which raises `TypeError: argument of type 'int' is not iterable` for an int body. A JSON string body that contains the substring 'active' (for example \"active\") passes the `in` check, and then `raw_data[\"active\"]` raises TypeError (string indices). The bypassed PatchUpdateMixin path would have returned DRF's 400 'Invalid data. Expected a dictionary'. Fix: in update_price (or the view), raise ValidationError({'non_field_errors': ['Invalid data. Expected a dictionary, but got <type>.']}) when `not isinstance(raw_data, Mapping)`.\n  class: unvalidated request body type; also at: catalog/services.py:153, catalog/views.py:79\n- [Minor] unit_amount and interval_count have no upper bound in the serializer, so an integer larger than SQLite can store (above 2**63-1) reaches Price.objects.create and fails with OverflowError (500) instead of a 400. (catalog/serializers.py:19)\n  evidence: catalog/serializers.py:19 `unit_amount = serializers.IntegerField(min_value=0)` and :21 `interval_count = serializers.IntegerField(allow_null=True, required=False)` replace the ModelSerializer-derived fields, dropping their max_value validators (2147483647 / 32767). DRF IntegerField parses arbitrarily large ints, and the sqlite3 adapter raises OverflowError for ints above 64 bits. The declarations match the spec's Build text exactly, so this is a spec-level edge case rather than an implementer deviation.\n  class: unbounded integer input reaching DB; also at: catalog/serializers.py:21\n- [Minor] No create test covers a blank-string interval, the boundary case that would have caught the recurring-interval bug. (tests/test_prices.py:236)\n  evidence: tests/test_prices.py test_invalid_create_is_refused_with_the_field_error covers a missing interval (`{\"type\": \"recurring\", \"interval_count\": 1}`) but has no `\"interval\": \"\"` case. test_database_refuses_interval_that_does_not_match_the_type covers interval None but not ''.\n  class: missing boundary negative case\n\nFix every listed location, and cover each one with a test.\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "I've fixed the serializer and the validation rule. Next I'm tightening the model constraint, adding the PATCH body-type guard, and then writing tests.A row with a null interval got past the constraint: in SQL, `NULL IN (...)` gives unknown, and a CHECK treats unknown as a pass. I'm keeping `isnull=False` next to `__in`.I fixed all four findings, and each is covered by a test. The block's tests pass, along with the migrations, smoke and layering tests: 90 passed. `ruff check .` is clean.\n\n1. **Blank interval (Major).**\n   - **Serializer:** the auto-built `interval` field now has `allow_blank=False`. A POST with `\"interval\": \"\"` gets 400 `{\"interval\": [\"\\\"\\\" is not a valid choice.\"]}` for both recurring and one-off prices. You can't get the \"Required for recurring prices.\" message here, because DRF rejects the field before `validate()` runs.\n   - **`validate_price_fields`:** a recurring price now treats `\"\"` the same as a missing interval and raises \"Required for recurring prices.\". A one-off price with `\"\"` is refused with \"Must be empty for one-off prices.\", so `\"\"` is never stored.\n   - **Database constraint:** the recurring branch now has `interval__isnull=False` and `interval__in=[\"month\", \"year\"]`. I first tried `__in` alone, but the existing test then failed: in SQL, `NULL IN (...)` is \"unknown\", and a CHECK constraint lets unknown through. `catalog/migrations/0001_initial.py` is regenerated, so the app still has one initial migration.\n   - **Price PATCH:** sending `\"interval\": \"\"` gets the fixed \"cannot be changed\" 400, because the blank value no longer parses.\n2. **PATCH body that isn't a JSON object.** `update_price` now refuses any body that isn't a dictionary before its transaction starts. The response is 400 `{\"non_field_errors\": [\"Invalid data. Expected a dictionary, but got <type>.\"]}`, which is DRF's own wording. This also covers the view and `_parse_active`, the other locations the finding listed.\n3. **Integers too large for the database.** `unit_amount` is now capped at 2147483647 and `interval_count` at 32767, the column limits. An oversized value gets DRF's \"less than or equal to\" 400 instead of an `OverflowError`. I also checked oversized product ids and URL ids myself: both already return the standard 400 or 404.\n4. **Tests added to `tests/test_prices.py`:**\n   - database refusal of a blank interval, for both recurring and one-off rows;\n   - `validate_price_fields` with a blank interval, for both types;\n   - create with a blank interval, a blank currency, and oversized amounts;\n   - PATCH with an oversized amount or a blank interval;\n   - a new `test_patch_body_that_is_not_an_object_is_refused`, covering the bodies `5`, `\"active\"` and `[\"active\"]`.\n\n**One addition beyond the findings:** a blank `currency` used to get DRF's \"This field may not be blank.\". The spec says any invalid currency gets \"Currency must be a 3-letter code.\", so `CurrencyField` now uses that message for blanks too.\n\n**Two spec deviations:** the constraint no longer matches the Build text exactly, and the bounds aren't in the spec's field declarations.\n\nSTATUS: DONE_WITH_CONCERNS\nTESTS_RUN: uv run pytest -q tests/test_factories.py tests/test_prices.py tests/test_viewer_access.py tests/test_migrations.py tests/test_smoke.py tests/test_layering.py\nGREEN: 90 passed in 2.23s\nFILES: catalog/serializers.py, catalog/validation.py, catalog/models.py, catalog/migrations/0001_initial.py, catalog/services.py, catalog/fields.py, tests/test_prices.py\nSURPRISES: The spec's CheckConstraint, `interval__isnull=False`, lets a blank interval through. Replacing it with `interval__in` alone lets a NULL interval through, because a CHECK passes when `NULL IN (...)` is unknown, so the constraint needs both conditions. A blank interval on create gets DRF's `\"\" is not a valid choice.` rather than \"Required for recurring prices.\", because DRF validates the field before `validate()` runs. A blank currency used to get \"This field may not be blank.\" instead of the spec's 3-letter-code message, and it is now aligned.\nSPEC_IMPACT: clarify \u2014 the constraint in the Build text should read `Q(type=\"recurring\", interval__isnull=False, interval__in=[\"month\", \"year\"], interval_count__gte=1)`. The `unit_amount` and `interval_count` serializer fields need `max_value` bounds (2147483647 and 32767).\n\nSEARCHED:\n- Blank string bypasses a required-field check: `validate_price_fields` (both type branches), the `PriceSerializer` fields (`interval`, `type`, `currency`), the `CurrencyField` blank path (found and fixed), the price PATCH comparison of `interval`, `currency` and `type`, the model CheckConstraint, and `Product.name` (not blankable).\n- Request body type not validated: `update_price`, including the `_parse_active` and `_changes_other_field` paths that index `raw_data`; `PriceViewSet.partial_update`; `ProductViewSet` and `update_product`, which use DRF-validated data, so they are not affected.\n- Unbounded integer reaching the database: `unit_amount` and `interval_count` on create (fixed); `product` id on create (probed: 400 Invalid pk); a huge price pk in the URL on GET and PATCH (probed: 404); the PATCH comparison of `unit_amount`, `interval_count` and `product`, which compares only and never writes (probed: 400 IMMUTABLE).\n- Missing boundary negative test: every bad `interval` value in the create, PATCH, `validate_price_fields` and database-constraint tests; currency blank; integer upper bounds; PATCH bodies that are not objects.\n\nTEST CHANGE REQUIRED: tests/test_prices.py adds tests and parametrize cases only, for requirement \"Price creation and validation\" and requirement \"A price can only be deactivated after creation\" (blank interval, blank currency, integer upper bounds, PATCH bodies that are not objects)",
+    "success": true,
+    "timed_out": false,
+    "commit": "0876f12003f467f40839e65ad30cc56bab682a12",
+    "searched": [
+      "Blank string bypasses a required-field check: `validate_price_fields` (both type branches), the `PriceSerializer` fields (`interval`, `type`, `currency`), the `CurrencyField` blank path (found and fixed), the price PATCH comparison of `interval`, `currency` and `type`, the model CheckConstraint, and `Product.name` (not blankable).",
+      "Request body type not validated: `update_price`, including the `_parse_active` and `_changes_other_field` paths that index `raw_data`; `PriceViewSet.partial_update`; `ProductViewSet` and `update_product`, which use DRF-validated data, so they are not affected.",
+      "Unbounded integer reaching the database: `unit_amount` and `interval_count` on create (fixed); `product` id on create (probed: 400 Invalid pk); a huge price pk in the URL on GET and PATCH (probed: 404); the PATCH comparison of `unit_amount`, `interval_count` and `product`, which compares only and never writes (probed: 400 IMMUTABLE).",
+      "Missing boundary negative test: every bad `interval` value in the create, PATCH, `validate_price_fields` and database-constraint tests; currency blank; integer upper bounds; PATCH bodies that are not objects."
+    ]
+  }
+}

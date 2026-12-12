@@ -1,0 +1,127 @@
+{
+  "generated_at": "2026-12-12T08:57:30.844586+00:00",
+  "kind": "review",
+  "block": {
+    "number": 6,
+    "name": "Operator admin for webhooks, and the final build verification report"
+  },
+  "round": 1,
+  "head_sha": "e25f7e5bfa9b7f93676d6a617f32dd261cb2521f",
+  "reviewed_sha": "e25f7e5bfa9b7f93676d6a617f32dd261cb2521f",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "Every admin item in the spec is implemented as written (webhooks/admin.py:17-58) and has a matching test with exact status codes and messages: registration plus a clean check, unscoped changelists, no secret on the changelist, change or add page, a generated secret on add, unknown/empty/duplicate/missing event types with the API's messages, canonical order, `not a url` and `example.com/hook` refused with `Enter a valid URL.`, organization read-only with no `name=\"organization\"` input and unchanged after a forged POST, PROTECT refusals via `context_data[\"protected\"]` for endpoint and organization deletes, a delete without deliveries giving 302, delivery add/change/delete returning 403 with fields unchanged, and no audit rows. The score is not 5 because the second half of the block, the verification report, cannot be checked from this diff and is deferred to after the pipeline's last commit.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The admin is thin. Validation goes through the shared `normalize_event_types`, the secret comes from the shared `generate_signing_secret`, `ViewOnlyAdmin` is reused, and `get_readonly_fields` mirrors `MembershipAdmin`. Fields are listed explicitly, never `\"__all__\"`. The layering edges are allowed and there is no speculative scaffolding. One cosmetic point: `ENDPOINT_FIELDS` names different tuples in webhooks/admin.py:17 and webhooks/services.py:27.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Admin and API share the URL validator semantics, the max_length (200), the event-type messages and the canonical ordering. `test_api_refuses_the_scheme_less_url_admin_refuses` pins that parity from the API side. PROTECT behaves the same in the endpoint admin delete, the organization admin delete (tenancy/admin.py OrganizationAdmin has no delete override) and the ORM (tests/test_webhook_fanout.py:231,243 already assert ProtectedError). The org-change test checks the delivery API scoping end to end. The reported full suite is 1142 passed.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Mostly not applicable. The spec says admin endpoint edits take no write lock, make no role check and write no audit row, and the diff adds none. Delivery state stays reachable only through `record_attempt` and redeliver, because the delivery admin is view-only. Deletes rely on Django's delete view, which runs in a transaction, plus PROTECT.",
+      "confidence": 0.6
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Tests re-read DB state, snapshot full rows before refused deletes, and assert exact error lists and audit counts. There are no mocks. The two tests that already passed at RED (organization delete under PROTECT, API scheme-less URL) are openly declared as pins of existing behavior. A small gap: there is no case for a non-JSON `event_types` string, where admin shows Django's `Enter a valid JSON.` rather than an API message.",
+      "confidence": 0.75
+    }
+  ],
+  "weighted_average": 4.241666666666666,
+  "gate": {
+    "passed": false,
+    "reason": "Spec-compliance verdict failed \u2014 missing: [\"The final verification report (`<tmp>/verification.md`: checked SHA, six-row table, single `cloc` run with the `not measured` wording) is not in the diff. The spec places it outside the tree, after the last commit, so its absence here is expected. The implementer's notes say it will be written after the pipeline's final commit and that `cloc` is missing, so the size will be `not measured`. This review cannot verify it.\"]"
+  },
+  "missing": [
+    "The final verification report (`<tmp>/verification.md`: checked SHA, six-row table, single `cloc` run with the `not measured` wording) is not in the diff. The spec places it outside the tree, after the last commit, so its absence here is expected. The implementer's notes say it will be written after the pipeline's final commit and that `cloc` is missing, so the size will be `not measured`. This review cannot verify it."
+  ],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The block's verification report (`<tmp>/verification.md`, with the checked SHA and the six-row pass/fail table) is not evidenced by this diff. It is deferred until after the pipeline's last commit, so the SHA check, the single `cloc` run and the `not measured` wording cannot be verified yet.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": "implementation-notes.md (implementer entry): \"So the report has to be written after the pipeline's last commit... `cloc` is not installed, so the size will be `not measured`.\" No other file in the diff concerns the report, and the spec requires it to live outside the tracked tree.\nREJECTED: This is not a deviation in the diff. The spec says the report lives outside the tracked tree at <tmp>/verification.md and is written after the last code, test and config commit, with nothing committed after it. So no diff for this block can contain it. The implementer's note correctly records that the report must wait for the pipeline's final commit. Producing it is an orchestrator step after the merge-candidate head is fixed, not a defect in this block's code.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/webhooks-store/implementation-notes.md",
+      "line": 38,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "deferred deliverable not verifiable",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is not a deviation in the diff. The spec says the report lives outside the tracked tree at <tmp>/verification.md and is written after the last code, test and config commit, with nothing committed after it. So no diff for this block can contain it. The implementer's note correctly records that the report must wait for the pipeline's final commit. Producing it is an orchestrator step after the merge-candidate head is fixed, not a defect in this block's code."
+    },
+    {
+      "claim": "`ENDPOINT_FIELDS` names two different tuples in the same app: the admin's includes `organization`, the services' PUT/PATCH set does not. This is a possible naming collision that could confuse a later reader or a refactor that merges the two.",
+      "severity": "Minor",
+      "confidence": 0.35,
+      "evidence": "webhooks/admin.py:17 `ENDPOINT_FIELDS = (\"organization\", \"url\", \"event_types\", \"active\")` vs webhooks/services.py:27 `ENDPOINT_FIELDS = (\"url\", \"event_types\", \"active\")`. Fix: rename the admin one, e.g. `ADMIN_ENDPOINT_FIELDS`.\nREJECTED: This is a style preference. Each `ENDPOINT_FIELDS` is a module-level constant scoped to its own module (`webhooks/admin.py` and `webhooks/services.py`). Neither imports the other's, and the admin's tuple matches the spec's `Meta.fields` and `fields` exactly. No project standard forbids reusing a constant name across modules, and nothing in the build merges them.",
+      "dimension": "Code Architecture",
+      "file_path": "webhooks/admin.py",
+      "line": 17,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "ambiguous duplicate constant name",
+      "other_locations": [
+        "webhooks/services.py:27"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a style preference. Each `ENDPOINT_FIELDS` is a module-level constant scoped to its own module (`webhooks/admin.py` and `webhooks/services.py`). Neither imports the other's, and the admin's tuple matches the spec's `Meta.fields` and `fields` exactly. No project standard forbids reusing a constant name across modules, and nothing in the build merges them."
+    },
+    {
+      "claim": "A non-JSON `event_types` value posted to the admin form (e.g. `invoice.paid` without brackets or quotes) is refused by `forms.JSONField` with Django's `Enter a valid JSON.` before `clean_event_types` runs, so admin does not show an API message in that case. No test covers this input.",
+      "severity": "Minor",
+      "confidence": 0.3,
+      "evidence": "webhooks/admin.py:25 `event_types = forms.JSONField(required=False)`. Field-level `to_python` runs before `clean_event_types` (line 31). The spec only requires the API messages for `[]`, empty input, unknown names and duplicates, all of which are covered. Through the API, malformed JSON is a parse error on the whole body, so there is no field-level equivalent.\nREJECTED: This follows the spec as written. The spec prescribes `event_types = forms.JSONField(required=False)` and requires the API messages only for `[]` (EVENT_TYPES_EMPTY) and empty input (EVENT_TYPES_NOT_LIST), plus what `normalize_event_types` raises. As the reviewer notes, malformed JSON has no field-level equivalent in the API. Django's 'Enter a valid JSON.' is the expected behavior of the field the spec chose, not a deviation.",
+      "dimension": "Test Quality",
+      "file_path": "webhooks/admin.py",
+      "line": 25,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "uncovered validation edge",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This follows the spec as written. The spec prescribes `event_types = forms.JSONField(required=False)` and requires the API messages only for `[]` (EVENT_TYPES_EMPTY) and empty input (EVENT_TYPES_NOT_LIST), plus what `normalize_event_types` raises. As the reviewer notes, malformed JSON has no field-level equivalent in the API. Django's 'Enter a valid JSON.' is the expected behavior of the field the spec chose, not a deviation."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: Spec-compliance verdict failed \u2014 missing: [\"The final verification report (`<tmp>/verification.md`: checked SHA, six-row table, single `cloc` run with the `not measured` wording) is not in the diff. The spec places it outside the tree, after the last commit, so its absence here is expected. The implementer's notes say it will be written after the pipeline's final commit and that `cloc` is missing, so the size will be `not measured`. This review cannot verify it.\"]\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "Now the five commands offline, then `cloc` exactly once. I'll write the runner as a script in the temp directory (outside the tree) so it can be re-run unchanged against a later head.Now the report.I wrote the final verification report to `/tmp/webhooks-verify-WA2F4d/verification.md`, outside the repository. No tracked file changed in this pass, so `git diff` is empty and nothing was committed.\n\n**Result:** all five commands pass on a fresh clone of the branch head. The app size is `not measured`, because `cloc` is not installed. One caveat: if the pipeline commits anything after this fix pass, the SHA in the report no longer matches the branch head and the report has to be redone (see Concern below).\n\n- **Checked SHA:** `e25f7e5bfa9b7f93676d6a617f32dd261cb2521f`. I cloned the repository into `/tmp/webhooks-verify-WA2F4d/clone` and checked out `MLT-68-invoicing-api-webhooks-store`. The clone's `rev-parse HEAD` equals the branch head, which I checked twice: right after cloning and again after the runs.\n- **Install:** `uv sync --locked` exited 0. It was the only step that used the network.\n- **Offline runs:** all with `UV_OFFLINE=1` set.\n\n| Command | Exit | Result | Proof line |\n|---|---|---|---|\n| `uv run ruff check .` | 0 | pass | `All checks passed!` |\n| `uv run python manage.py check` | 0 | pass | `System check identified no issues (0 silenced).` |\n| `uv run pytest -q` | 0 | pass | `1142 passed in 23.11s` |\n| `migrate --noinput` on an empty SQLite file | 0 | pass | `Applying webhooks.0001_initial... OK` |\n| `makemigrations --check --dry-run` | 0 | pass | `No changes detected` |\n| `cloc` | 127 | not measured | `bash: line 1: cloc: command not found` |\n\n- **`cloc`:** it ran once and was never installed or added to `pyproject.toml`. The report makes no claim about the 3,000-line goal.\n- **`main` after the merge:** the report claims no result for it. It notes that the whole-repo review does that check before the `base-v1` tag.\n- **How the runs were made:** my first pytest run had an extra `-p no:cacheprovider` flag, so it was not the exact command. I re-ran only pytest, with exactly `uv run pytest -q`, so `cloc` was still called only once.\n- **Network:** this container cannot cut off its own network (`unshare -rn` is not permitted). Instead I pointed every proxy variable at a closed local port. The report says this.\n\nConcern: if the pipeline commits anything after this pass (a refactor or notes commit), the recorded SHA goes stale. In that case, make a new fresh clone after the final commit and run `bash /tmp/webhooks-verify-WA2F4d/run_checks.sh <new tmp dir>`, which runs the five commands and `cloc` once. Then rewrite the report with the new SHA.\n\nSTATUS: DONE_WITH_CONCERNS\nTESTS_RUN: uv run pytest -q tests/test_admin_webhooks.py\nGREEN: 21 passed in 0.35s\nFILES: /tmp/webhooks-verify-WA2F4d/verification.md, /tmp/webhooks-verify-WA2F4d/run_checks.sh (both outside the repository; no tracked files changed)\nSURPRISES: The container cannot drop its network (`unshare -rn` gives \"Operation not permitted\"), so I set the proxy variables to a closed port on top of `UV_OFFLINE=1`. `cloc` is missing (exit 127). A commit after this pass would make the recorded SHA stale.\nSPEC_IMPACT: clarify\n\nSEARCHED:\n- Verification report missing from the diff: I checked each required part of the report against spec step 1\u20135 and the `build-verification` requirements: the clone-and-checkout steps, the SHA equality check, `uv sync --locked` as the only network step, exact command strings (where I caught and redid the pytest run that had an extra flag), the single `cloc` call and its exit, stdout and stderr, the `not measured` wording with no 3,000-line claim, the six-row table with proof lines, and the note about `main` after the merge. I also re-checked `webhooks/admin.py` against the block's admin spec and found nothing to change.",
+    "success": true,
+    "timed_out": false,
+    "commit": null,
+    "searched": [
+      "Verification report missing from the diff: I checked each required part of the report against spec step 1\u20135 and the `build-verification` requirements: the clone-and-checkout steps, the SHA equality check, `uv sync --locked` as the only network step, exact command strings (where I caught and redid the pytest run that had an extra flag), the single `cloc` call and its exit, stdout and stderr, the `not measured` wording with no 3,000-line claim, the six-row table with proof lines, and the note about `main` after the merge. I also re-checked `webhooks/admin.py` against the block's admin spec and found nothing to change."
+    ]
+  }
+}

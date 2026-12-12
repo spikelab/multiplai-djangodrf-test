@@ -1,0 +1,142 @@
+{
+  "generated_at": "2026-12-11T12:25:08.389448+00:00",
+  "kind": "review",
+  "block": {
+    "number": 2,
+    "name": "Owner changes organization settings under the write lock, with an audit row"
+  },
+  "round": 1,
+  "head_sha": "1747c8a8b77c1d5d1534b3e10027d45a61249d5e",
+  "reviewed_sha": "1747c8a8b77c1d5d1534b3e10027d45a61249d5e",
+  "scores": [
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The guarded write lives in tenancy/services.py. The view only wraps it in api_lock_conflict. Role comparison goes through `recheck_caller` -> `role_at_least` with `Role.OWNER`, and no role strings are compared. tenancy imports only audit.services from audit. audit/services.py holds no domain logic. PatchUpdateMixin defines only partial_update, as the spec requires. Names and signatures match the Produces list.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Tests assert exact bodies (FORBIDDEN, LOCKED, the DRF min_value message, the 405 `Method \"PUT\" not allowed.`) and persisted state (`_state(org)`, AuditLog count unchanged) on every refusal. The lock_row patch raises a real `OperationalError(\"database is locked\")` and the test checks the HTTP result and the database state. The hooks are real seams. The concurrency test runs on a file database with a Barrier. Lock order is checked through CaptureQueriesContext. The only gap is a minor diagnostics one in race() (see findings).",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 2 acceptance scenario is implemented and has a test: owner PATCH then GET; admin, member and viewer get 403; -1 gets 400 and 0 gets 200; slug ignored and /other/ gets 404; owner DELETE and PUT get 405 and admin or viewer get 403; one audit row with the right fields; a no-op PATCH writes no row; the hook role change gives 403; the lock-conflict 409 body; the concurrent identical PATCH; and the record_event scenarios, including the ProtectedError on the actor. INSTALLED_APPS adds \"audit\" right after \"tenancy\". The settings route maps patch to partial_update.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "config/urls.py keeps the settings route before include(tenant_router.urls) and leaves admin/ and api/health/ untouched. The audit migration depends on tenancy 0004 and the swappable user model, and test_slug_backfill_runs_forward_and_back still migrates back and forth through it. The concurrency runner honours DJANGO_DB_PATH (config/settings.py:70), and the test asserts the name. The 409 detail names the organization, which is the row this path locks.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Concurrency & Data Integrity",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The UPDATE lock is the first statement in Django's deferred SQLite transaction, so no read snapshot is upgraded. The caller and the organization are re-read after the lock. Change detection compares against `fresh`, so the losing identical PATCH writes nothing and returns 200. The audit row is written in the same atomic() as the save. api_lock_conflict sits outside atomic(), so the rollback happens before the 409. PROTECT FKs on AuditLog are tested for both the actor and the organization.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.7375,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "race() fails with an unclear error when a thread is still running after join(timeout=120). Its results slot stays None, run_scenario prints JSON containing null, and the test's `r[\"status\"]` fails with a TypeError instead of a message that says a thread hung.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "tests/concurrent_scenarios/__init__.py: `results: list[dict | None] = [None] * len(calls)` ... `thread.join(timeout=120)` / `return results`, with no check of `thread.is_alive()`. tests/test_organization_settings.py: `statuses = [r[\"status\"] for r in result[\"responses\"]]`.",
+      "dimension": "Test Quality",
+      "file_path": "tests/concurrent_scenarios/__init__.py",
+      "line": 37,
+      "reviewers": [],
+      "finding_id": "B02-R1-F1",
+      "defect_class": "unclear failure diagnostics in test harness",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "PatchUpdateMixin depends on the host viewset defining perform_update. A later viewset that leaves it out fails with an AttributeError (a 500) at request time, not when the class is defined. The implementer's notes and the docstring say this, so it is a documented contract, not a defect.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "tenancy/viewsets.py:101 `self.perform_update(serializer)`. The mixin neither defines nor inherits perform_update (it is not based on UpdateModelMixin).\nREJECTED: This is a deliberate, documented contract, not a defect. The PatchUpdateMixin docstring says the viewset's `perform_update` calls its service, and the implementer's notes record that it depends on each viewset defining `perform_update`. The spec says the mixin 'defines only `partial_update`', and OrganizationViewSet does define `perform_update`. The reviewer itself calls this a note and not a defect.",
+      "dimension": "Code Architecture",
+      "file_path": "tenancy/viewsets.py",
+      "line": 101,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "implicit mixin contract",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a deliberate, documented contract, not a defect. The PatchUpdateMixin docstring says the viewset's `perform_update` calls its service, and the implementer's notes record that it depends on each viewset defining `perform_update`. The spec says the mixin 'defines only `partial_update`', and OrganizationViewSet does define `perform_update`. The reviewer itself calls this a note and not a defect."
+    },
+    {
+      "claim": "record_event's `object_id or obj.pk` treats an explicit object_id of 0 as missing. Here that cannot happen, because pks start at 1 and the expression is the spec's literal wording, so this is only a note.",
+      "severity": "Note",
+      "confidence": 0.2,
+      "evidence": "audit/services.py:31 `object_id=object_id or obj.pk,`\nREJECTED: The spec literally says `object_id = object_id or obj.pk`, and the diff implements that exactly. The pks are auto-increment and start at 1, so 0 never occurs. The reviewer only restates the spec's wording and finds no deviation.",
+      "dimension": "Spec Compliance",
+      "file_path": "audit/services.py",
+      "line": 31,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "falsy-zero fallback",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec literally says `object_id = object_id or obj.pk`, and the diff implements that exactly. The pks are auto-increment and start at 1, so 0 never occurs. The reviewer only restates the spec's wording and finds no deviation."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "race() fails with an unclear error when a thread is still running after join(timeout=120). Its results slot stays None, run_scenario prints JSON containing null, and the test's `r[\"status\"]` fails with a TypeError instead of a message that says a thread hung.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "tests/concurrent_scenarios/__init__.py: `results: list[dict | None] = [None] * len(calls)` ... `thread.join(timeout=120)` / `return results`, with no check of `thread.is_alive()`. tests/test_organization_settings.py: `statuses = [r[\"status\"] for r in result[\"responses\"]]`.",
+      "dimension": "Test Quality",
+      "file_path": "tests/concurrent_scenarios/__init__.py",
+      "line": 37,
+      "reviewers": [],
+      "finding_id": "B02-R1-F1",
+      "defect_class": "unclear failure diagnostics in test harness",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: The block passed review. The judge accepted these findings and they are still open: fix them, and change nothing else.\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Minor] race() fails with an unclear error when a thread is still running after join(timeout=120). Its results slot stays None, run_scenario prints JSON containing null, and the test's `r[\"status\"]` fails with a TypeError instead of a message that says a thread hung. (tests/concurrent_scenarios/__init__.py:37)\n  evidence: tests/concurrent_scenarios/__init__.py: `results: list[dict | None] = [None] * len(calls)` ... `thread.join(timeout=120)` / `return results`, with no check of `thread.is_alive()`. tests/test_organization_settings.py: `statuses = [r[\"status\"] for r in result[\"responses\"]]`.\n  class: unclear failure diagnostics in test harness\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "My file is formatted; the `tenancy.py` format note is pre-existing and outside the finding, so I'm leaving it. Next I'll check the hung path directly with a short timeout, then run the block's tests.A hung call now raises a named RuntimeError, and the process exits right away because the threads are daemons. (`exit=0` is grep's exit code.) Now the block's tests:I fixed the finding: if a thread in the concurrency test harness hangs, the test now fails with a message saying so, instead of a confusing TypeError later. All 45 of the block's tests pass.\n\n**What changed** (only `tests/concurrent_scenarios/__init__.py`):\n- **The check:** after waiting on the threads, `race()` now checks whether any is still running. If one is, it raises `RuntimeError(\"race: call(s) [i] still running after 120s; a thread hung\")`. The scenario subprocess then exits with an error, and `run_scenario`'s existing exit-code check shows that message in the test failure.\n- **A second check for the same mistake:** a thread can also finish without recording a result, for example if a call raises something that isn't an ordinary `Exception`. That case would also have printed `null` in the JSON, so it now raises its own `RuntimeError` naming the call.\n- **Daemon threads:** the worker threads are now daemon threads. Without that, a hung thread would keep the subprocess alive after the error. It would then run into `run_scenario`'s 300-second timeout and fail as a `TimeoutExpired`, which is unclear again.\n- **Named constant:** the 120-second wait is now a named constant, `JOIN_TIMEOUT_SECONDS`.\n\nI also ran a short simulation with the wait set to 1 second. Two normal calls returned both results. A call that never returned raised the \"a thread hung\" error, and the process exited straight away.\n\nOne thing I left alone: `ruff format --check` would reformat one line in `tests/concurrent_scenarios/tenancy.py`. That was already the case before this fix and has nothing to do with the finding. `ruff check` passes, which is what CI runs.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_audit_record_event.py tests/test_locking.py tests/test_organization_settings.py tests/test_role_defaults.py tests/test_settings.py\nGREEN: 45 passed in 1.28s\nFILES: tests/concurrent_scenarios/__init__.py\nSURPRISES: The fix only works if the threads are daemon threads, because Python waits for ordinary threads before the process can exit.\nSPEC_IMPACT: none\n\nSEARCHED:\n- race() fails with an unclear error when a thread hangs: I checked every way `race()` can end, in `tests/concurrent_scenarios/__init__.py`. These were a thread still running after the wait (now raises), a thread that ended with no result (now raises), and a broken barrier or a view exception (already reported as status 500). I also checked its only caller, `identical_settings_patch` in `tests/concurrent_scenarios/tenancy.py`, plus `tests/concurrency.py` (`run_scenario`'s exit-code and empty-output checks) and `tests/concurrent_runner.py`. No other file in `tests/` creates or joins threads.\n\nTEST CHANGE REQUIRED: tests/concurrent_scenarios/__init__.py changes for requirement \"SQLite stays the database\". race() now raises a clear RuntimeError when a thread is still running after its join timeout or ended without a result, and uses daemon threads so a hung thread cannot keep the subprocess alive. This is the accepted review finding.",
+    "success": true,
+    "timed_out": false,
+    "commit": "38096747d17b9cef3bbd533e182d19f1101692f8",
+    "searched": [
+      "race() fails with an unclear error when a thread hangs: I checked every way `race()` can end, in `tests/concurrent_scenarios/__init__.py`. These were a thread still running after the wait (now raises), a thread that ended with no result (now raises), and a broken barrier or a view exception (already reported as status 500). I also checked its only caller, `identical_settings_patch` in `tests/concurrent_scenarios/tenancy.py`, plus `tests/concurrency.py` (`run_scenario`'s exit-code and empty-output checks) and `tests/concurrent_runner.py`. No other file in `tests/` creates or joins threads."
+    ],
+    "pass_kind": "fix_on_pass",
+    "kept": true
+  }
+}
