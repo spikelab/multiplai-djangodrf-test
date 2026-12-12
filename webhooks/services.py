@@ -14,6 +14,16 @@ def generate_signing_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
+def _event_payload(entry: AuditLog) -> dict:
+    """The delivery body: the audit row's own snapshot, never a second one."""
+    return {
+        "type": entry.action,
+        "created_at": DateTimeField().to_representation(entry.created_at),
+        "organization": entry.organization.slug,
+        "data": entry.data,
+    }
+
+
 def enqueue_deliveries(entry: AuditLog) -> list[WebhookDelivery]:
     """Store one pending delivery per active endpoint of the entry's organization subscribed to it.
 
@@ -28,12 +38,7 @@ def enqueue_deliveries(entry: AuditLog) -> list[WebhookDelivery]:
     subscribed = [ep for ep in endpoints if entry.action in ep.event_types]
     if not subscribed:
         return []
-    payload = {
-        "type": entry.action,
-        "created_at": DateTimeField().to_representation(entry.created_at),
-        "organization": entry.organization.slug,
-        "data": entry.data,
-    }
+    payload = _event_payload(entry)
     now = timezone.now()
     return WebhookDelivery.objects.bulk_create(
         WebhookDelivery(
