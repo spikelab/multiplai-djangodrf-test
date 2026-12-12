@@ -11,7 +11,7 @@ from invoicing.views import InvoiceViewSet, LineItemViewSet
 from payments.views import CreditNoteViewSet, PaymentViewSet, RefundViewSet
 from subscriptions.views import SubscriptionViewSet
 from tenancy.views import MembershipViewSet, OrganizationViewSet
-from webhooks.views import WebhookDeliveryViewSet
+from webhooks.views import WebhookDeliveryViewSet, WebhookEndpointViewSet
 
 tenant_router = SimpleRouter()
 tenant_router.register("memberships", MembershipViewSet, basename="memberships")
@@ -25,6 +25,7 @@ tenant_router.register("payments", PaymentViewSet, basename="payments")
 tenant_router.register("refunds", RefundViewSet, basename="refunds")
 tenant_router.register("credit-notes", CreditNoteViewSet, basename="credit-notes")
 tenant_router.register("subscriptions", SubscriptionViewSet, basename="subscriptions")
+tenant_router.register("webhook-endpoints", WebhookEndpointViewSet, basename="webhook-endpoints")
 tenant_router.register("webhook-deliveries", WebhookDeliveryViewSet, basename="webhook-deliveries")
 
 organization_settings = OrganizationViewSet.as_view({"get": "retrieve", "patch": "partial_update"})

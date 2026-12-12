@@ -3,3 +3,8 @@
 DELIVERY_NOT_PENDING = "Delivery {id} is {status}; only pending deliveries accept attempts."
 ONLY_FAILED_REDELIVER = "Only failed deliveries can be redelivered."
 DELIVERY_LOCKED = "The delivery is being changed by another request. Try again."
+ENDPOINT_LOCKED = "The webhook endpoint is being changed by another request. Try again."
+EVENT_TYPES_NOT_LIST = "Enter a list of event type names."
+EVENT_TYPES_EMPTY = "Select at least one event type."
+UNKNOWN_EVENT_TYPE = "Unknown event type: {name}."
+DUPLICATE_EVENT_TYPE = "Duplicate event type: {name}."

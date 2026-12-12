@@ -1,4 +1,5 @@
-"""Webhook writes: fan-out of audited events into pending deliveries, attempts and redelivery."""
+"""Webhook writes: endpoint create and edit, fan-out of audited events into pending deliveries,
+attempts and redelivery."""
 
 import secrets
 from datetime import timedelta
@@ -13,13 +14,17 @@ from audit.models import AuditLog
 from tenancy import hooks, locking
 from tenancy.exceptions import Conflict
 from tenancy.guard import recheck_caller
+from tenancy.models import Organization
 from tenancy.roles import Role
 from webhooks.events import EVENT_TYPES
 from webhooks.messages import DELIVERY_NOT_PENDING, ONLY_FAILED_REDELIVER
 from webhooks.models import DeliveryStatus, WebhookDelivery, WebhookEndpoint
-from webhooks.serializers import WebhookDeliverySerializer
+from webhooks.serializers import WebhookDeliverySerializer, WebhookEndpointSerializer
 
 MAX_ATTEMPTS = 5
+
+# Fields an endpoint PUT or PATCH may change.
+ENDPOINT_FIELDS = ("url", "event_types", "active")
 
 
 class DeliveryNotPending(Exception):
@@ -28,6 +33,92 @@ class DeliveryNotPending(Exception):
 
 def generate_signing_secret() -> str:
     return secrets.token_urlsafe(32)
+
+
+def _active_state(endpoint: WebhookEndpoint) -> str:
+    return "active" if endpoint.active else "inactive"
+
+
+def create_endpoint(
+    *, organization: Organization, actor, url: str, event_types: list[str], active: bool = True
+) -> WebhookEndpoint:
+    """Create an endpoint with a generated signing secret; the caller is re-checked under the
+    organization's lock."""
+    hooks.before_transaction("webhooks.create_endpoint", organization_id=organization.pk)
+    with transaction.atomic():
+        locking.lock_row(Organization, organization.pk)
+        recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.ADMIN)
+        endpoint = WebhookEndpoint.objects.create(
+            organization=organization,
+            url=url,
+            event_types=event_types,
+            active=active,
+            signing_secret=generate_signing_secret(),
+        )
+        audit_services.record_event(
+            organization,
+            actor,
+            "webhook_endpoint.created",
+            endpoint,
+            None,
+            _active_state(endpoint),
+            WebhookEndpointSerializer(endpoint).data,
+        )
+        return endpoint
+
+
+def _endpoint_changes(fresh: WebhookEndpoint, data: dict) -> dict:
+    """The fields in `data` that differ from the fresh read; `event_types` is a set of names."""
+    changes = {}
+    for field in ENDPOINT_FIELDS:
+        if field not in data:
+            continue
+        current = getattr(fresh, field)
+        if field == "event_types":
+            differs = set(data[field]) != set(current)
+        else:
+            differs = data[field] != current
+        if differs:
+            changes[field] = data[field]
+    return changes
+
+
+def update_endpoint(*, endpoint: WebhookEndpoint, actor, data: dict) -> WebhookEndpoint:
+    """Apply a PUT or PATCH, compared with the row as it stands under the endpoint's lock.
+
+    A body equal to the stored values writes nothing and no audit row. Existing deliveries are
+    never touched: a change only affects events recorded afterwards.
+    """
+    hooks.before_transaction("webhooks.update_endpoint", endpoint_id=endpoint.pk)
+    with transaction.atomic():
+        locking.lock_row(WebhookEndpoint, endpoint.pk)
+        recheck_caller(organization_id=endpoint.organization_id, user=actor, min_role=Role.ADMIN)
+        fresh = (
+            WebhookEndpoint.objects.select_for_update()
+            .select_related("organization")
+            .filter(pk=endpoint.pk, organization_id=endpoint.organization_id)
+            .first()
+        )
+        if fresh is None:
+            raise NotFound()
+        changes = _endpoint_changes(fresh, data)
+        if not changes:
+            return fresh
+
+        old_state = _active_state(fresh)
+        for field, value in changes.items():
+            setattr(fresh, field, value)
+        fresh.save(update_fields=list(changes))
+        audit_services.record_event(
+            fresh.organization,
+            actor,
+            "webhook_endpoint.updated",
+            fresh,
+            old_state,
+            _active_state(fresh),
+            WebhookEndpointSerializer(fresh).data,
+        )
+        return fresh
 
 
 def _event_payload(entry: AuditLog) -> dict:
