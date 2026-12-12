@@ -25,3 +25,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The spec names no test for a PATCH whose endpoint is deleted after `get_object()` (step 3), for PUT doing full validation, or for create with `active: false`. I added a test for each, following the design text. In the lock-order test for create, no `SELECT` of `webhooks_webhookendpoint` is expected inside the block, because create only inserts. The test requires a membership `SELECT` there, and requires that any endpoint `SELECT` comes after the lock `UPDATE`.
+
+## Block 5 — Webhook endpoint API: create with a one-time secret, read, PUT and PATCH (refactorer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  `update_endpoint` adds `.select_related("organization")` to the fresh re-read the spec gives. This changes no results; it only saves the extra query when `fresh.organization` is passed to `record_event`.

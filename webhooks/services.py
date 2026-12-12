@@ -67,20 +67,20 @@ def create_endpoint(
         return endpoint
 
 
+def _differs(field: str, new, current) -> bool:
+    if field == "event_types":
+        # A set of names: a reordered list is not a change.
+        return set(new) != set(current)
+    return new != current
+
+
 def _endpoint_changes(fresh: WebhookEndpoint, data: dict) -> dict:
-    """The fields in `data` that differ from the fresh read; `event_types` is a set of names."""
-    changes = {}
-    for field in ENDPOINT_FIELDS:
-        if field not in data:
-            continue
-        current = getattr(fresh, field)
-        if field == "event_types":
-            differs = set(data[field]) != set(current)
-        else:
-            differs = data[field] != current
-        if differs:
-            changes[field] = data[field]
-    return changes
+    """The fields in `data` whose value differs from the fresh read."""
+    return {
+        field: data[field]
+        for field in ENDPOINT_FIELDS
+        if field in data and _differs(field, data[field], getattr(fresh, field))
+    }
 
 
 def update_endpoint(*, endpoint: WebhookEndpoint, actor, data: dict) -> WebhookEndpoint:
