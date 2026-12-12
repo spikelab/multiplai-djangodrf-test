@@ -24,6 +24,11 @@ class Organization(models.Model):
                 condition=Q(payment_terms_days__gte=0),
                 name="organization_payment_terms_days_gte_0",
             ),
+            # Writes that skip validation still cannot store terms whose due date overflows.
+            models.CheckConstraint(
+                condition=Q(payment_terms_days__lte=MAX_PAYMENT_TERMS_DAYS),
+                name="organization_payment_terms_days_lte_max",
+            ),
         ]
 
     def __str__(self) -> str:

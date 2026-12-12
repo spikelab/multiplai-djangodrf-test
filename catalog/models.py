@@ -1,5 +1,7 @@
 from django.db import models
 
+from catalog.validation import MAX_PERIOD_MONTHS
+
 
 class Product(models.Model):
     organization = models.ForeignKey(
@@ -44,7 +46,14 @@ class Price(models.Model):
                     interval_count__gte=1,
                 ),
                 name="price_interval_matches_type",
-            )
+            ),
+            # Writes that skip validation still cannot store a period that would overflow.
+            models.CheckConstraint(
+                condition=models.Q(interval_count__isnull=True)
+                | models.Q(interval="month", interval_count__lte=MAX_PERIOD_MONTHS)
+                | models.Q(interval="year", interval_count__lte=MAX_PERIOD_MONTHS // 12),
+                name="price_period_at_most_100_years",
+            ),
         ]
 
     def __str__(self) -> str:

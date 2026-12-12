@@ -59,3 +59,20 @@ def test_organization_with_a_membership_cannot_be_deleted():
 
     assert type(org).objects.filter(pk=org.pk).exists()
     assert type(membership).objects.filter(pk=membership.pk).exists()
+
+
+@pytest.mark.django_db
+def test_payment_terms_above_100_years_are_refused_by_the_database():
+    # Writes that skip validation, like `update`, still cannot store a value whose due
+    # date would overflow.
+    org = make_org(payment_terms_days=30)
+    org_model = type(org)
+
+    with pytest.raises(IntegrityError), transaction.atomic():
+        org_model.objects.filter(pk=org.pk).update(payment_terms_days=36501)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        make_org(slug="other", payment_terms_days=36501)
+    org_model.objects.filter(pk=org.pk).update(payment_terms_days=36500)
+
+    org.refresh_from_db()
+    assert org.payment_terms_days == 36500
