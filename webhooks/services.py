@@ -1,4 +1,4 @@
-"""Webhook writes: fan-out of audited events into pending deliveries, and delivery attempts."""
+"""Webhook writes: fan-out of audited events into pending deliveries, attempts and redelivery."""
 
 import secrets
 from datetime import timedelta
@@ -75,13 +75,14 @@ def _backoff(attempts: int) -> timedelta:
     return timedelta(minutes=2 ** (attempts - 1))
 
 
-def _record_final_outcome(delivery: WebhookDelivery, action: str) -> None:
+def _audit_delivery(delivery: WebhookDelivery, *, actor, action: str, from_state: str) -> None:
+    """Audit a delivery's change to its current status, with its read form as `data`."""
     audit_services.record_event(
         delivery.endpoint.organization,
-        None,
+        actor,
         action,
         delivery,
-        DeliveryStatus.PENDING,
+        from_state,
         delivery.status,
         WebhookDeliverySerializer(delivery).data,
     )
@@ -107,7 +108,12 @@ def record_attempt(
             fresh.status = DeliveryStatus.SUCCEEDED
             fresh.next_attempt_at = None
             fresh.save(update_fields=["attempts", "status", "next_attempt_at"])
-            _record_final_outcome(fresh, "webhook_delivery.succeeded")
+            _audit_delivery(
+                fresh,
+                actor=None,
+                action="webhook_delivery.succeeded",
+                from_state=DeliveryStatus.PENDING,
+            )
             return fresh
 
         fresh.last_error = error or ""
@@ -117,7 +123,12 @@ def record_attempt(
             fresh.status = DeliveryStatus.FAILED
         fresh.save(update_fields=["attempts", "status", "next_attempt_at", "last_error"])
         if fresh.status == DeliveryStatus.FAILED:
-            _record_final_outcome(fresh, "webhook_delivery.failed")
+            _audit_delivery(
+                fresh,
+                actor=None,
+                action="webhook_delivery.failed",
+                from_state=DeliveryStatus.PENDING,
+            )
         return fresh
 
 
@@ -148,13 +159,10 @@ def redeliver(*, delivery: WebhookDelivery, actor) -> WebhookDelivery:
         fresh.last_error = ""
         fresh.next_attempt_at = timezone.now()
         fresh.save(update_fields=["status", "attempts", "last_error", "next_attempt_at"])
-        audit_services.record_event(
-            fresh.endpoint.organization,
-            actor,
-            "webhook_delivery.redelivered",
+        _audit_delivery(
             fresh,
-            DeliveryStatus.FAILED,
-            DeliveryStatus.PENDING,
-            WebhookDeliverySerializer(fresh).data,
+            actor=actor,
+            action="webhook_delivery.redelivered",
+            from_state=DeliveryStatus.FAILED,
         )
         return fresh
