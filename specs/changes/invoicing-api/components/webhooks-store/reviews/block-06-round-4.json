@@ -1,0 +1,146 @@
+{
+  "generated_at": "2026-12-12T09:29:42.261947+00:00",
+  "kind": "review",
+  "block": {
+    "number": 6,
+    "name": "Operator admin for webhooks, and the final build verification report"
+  },
+  "round": 4,
+  "head_sha": "3bab33677373f7ed5d3fa54cc24f24ca2adbe3cb",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every admin bullet in the spec matches webhooks/admin.py line for line: the Meta fields, the CharField+URLValidator, JSONField(required=False), clean_event_types\u2192normalize_event_types, form/fields/list_display/list_select_related, get_readonly_fields, save_model, the ViewOnlyAdmin delivery admin, and its list_display/list_filter/list_select_related. Every admin scenario in the spec has a test with the exact messages and status codes. Each spec scenario maps to a test: registration and check; both changelists unscoped; secret never rendered; secret generated on add; unknown, empty and duplicate event types; invalid and scheme-less URL; organization read-only plus cross-org API visibility; endpoint delete refused with `protected`; organization delete refused; delete allowed without deliveries; delivery view-only; no audit. The verification report is meant to live outside the tree and to be produced after the last commit, so its absence from the diff is expected. It cannot be checked here, which is why confidence is not 1.0.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The admin stays thin and declarative and delegates validation to the single `normalize_event_types` and secret generation to `generate_signing_secret`. It reuses `ViewOnlyAdmin`. The import edges (invoicing.admin, webhooks.events/models/services) are all in `ALLOWED['webhooks']`. The only nit is that the module-level `ENDPOINT_FIELDS` name is also used in webhooks/services.py:27 with different contents.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Admin and API now agree on URL validation (raw-string URLValidator on both sides, pinned by test_api_refuses_the_scheme_less_url_admin_refuses), on event-type messages and on stored order. PROTECT on WebhookDelivery.endpoint and WebhookEndpoint.organization (webhooks/models.py:11-13, 25-27) shows up through Django's own delete view as `protected` for both the endpoint and the organization. The ORM ProtectedError half of those scenarios is already covered in tests/test_webhook_fanout.py:231,243. The GREEN run reports 1142 passed.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 5,
+      "evidence": "This block adds no guarded API write. The spec says admin endpoint edits make no role check and take no write lock, and that deletes use Django's own delete view. The diff follows that and adds no locking code that could be wrong. Delivery state still changes only through `record_attempt` and redeliver, because the delivery admin is ViewOnlyAdmin.",
+      "confidence": 0.7
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "No mocks are used. Every refusal compares before and after values (full-row `_row()` comparisons on the protected delete, specific delivery fields on the view-only test, counts on every form refusal). Edge cases go beyond the spec: missing `event_types`, a duplicate, reordered input on both add and change, two adds getting different secrets, and the forged bulk-delete POST. Test names describe exactly what each test checks.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.741666666666667,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [
+    ".gitleaksignore is a new repo-level config file the spec does not ask for. It now holds three line-pinned suppressions, all pointing at this pipeline's own review JSON artifacts. No implementation-notes entry explains it."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The `.gitleaksignore` that the spec never asked for is still in the diff and has grown from one to three line-pinned entries. All three point at this pipeline's own review artifacts, and no implementation-notes entry explains the file.",
+      "severity": "Minor",
+      "confidence": 0.7,
+      "evidence": "+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16\n+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-2.json:generic-api-key:17\n+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-2.json:generic-api-key:82. None of the three Block 6 notes sections mentions gitleaks. The rest of the repo silences false positives inline with `# gitleaks:allow` (tests/test_auth.py:90, tests/test_webhook_endpoints_api.py:244), so this file departs from that habit. A block-06-round-3.json review file already exists, so each new review round can add another pinned entry. Line 17 of round-2.json is review prose, not a credential. Fix: add an implementation-notes entry saying why the file exists. Better, replace the pinned entries with one path-scoped rule for the generated `reviews/*.json` artifacts (for example in a `.gitleaks.toml` allowlist), or rewrite the review prose so it no longer looks like an API key.",
+      "dimension": "Spec Compliance",
+      "file_path": ".gitleaksignore",
+      "line": 1,
+      "reviewers": [],
+      "finding_id": "B06-R4-F1",
+      "defect_class": "unexplained out-of-scope config, brittle line-pinned suppression",
+      "other_locations": [
+        ".gitleaksignore:2",
+        ".gitleaksignore:3"
+      ],
+      "duplicate_of": "B06-R2-F1",
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The final verification report cannot be checked from this diff. The implementer says it must be written after the pipeline's last commit, and that the `cloc` row will read `not measured` because `cloc` is not installed.",
+      "severity": "Note",
+      "confidence": 0.6,
+      "evidence": "implementation-notes.md (implementer): \"So the report has to be written after the pipeline's last commit... `cloc` is not installed, so the size will be `not measured`.\" The spec puts the report at `<tmp>/verification.md`, outside the tree, so the diff should not contain it. The orchestrator needs to make sure the report is produced after the final commit and has the SHA check, the six rows, and the `cloc: command not found` / exit 127 quote.\nREJECTED: The spec places the report outside the tracked tree at `<tmp>/verification.md`, written after the last code, test and config commit, with nothing committed after it. No diff for this block can contain it. Producing it from a fresh clone at the final head is the orchestrator's post-pipeline step, not a defect in this diff. This restates B06-R1-X1, which was already rejected.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/webhooks-store/implementation-notes.md",
+      "line": 41,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "deferred deliverable outside the diff",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec places the report outside the tracked tree at `<tmp>/verification.md`, written after the last code, test and config commit, with nothing committed after it. No diff for this block can contain it. Producing it from a fresh clone at the final head is the orchestrator's post-pipeline step, not a defect in this diff. This restates B06-R1-X1, which was already rejected."
+    },
+    {
+      "claim": "Possible naming confusion: `webhooks/admin.py` defines a module constant `ENDPOINT_FIELDS` that includes `organization`, while `webhooks/services.py:27` already defines `ENDPOINT_FIELDS = (\"url\", \"event_types\", \"active\")`, meaning the fields a PUT or PATCH may change. Same name, different contents, same app.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "+ENDPOINT_FIELDS = (\"organization\", \"url\", \"event_types\", \"active\") in webhooks/admin.py:17, against `ENDPOINT_FIELDS = (\"url\", \"event_types\", \"active\")` at webhooks/services.py:27. Neither module imports the other's constant, so nothing breaks today. Renaming the admin one (for example `ADMIN_ENDPOINT_FIELDS`) would avoid a future wrong import.\nREJECTED: This is a style preference. Each `ENDPOINT_FIELDS` is a module-scoped constant, and neither module imports the other's. The admin tuple matches the spec's `Meta.fields` and `fields` exactly, and no project standard forbids reusing a constant name across modules. This is the same observation as B06-R1-X2, at `webhooks/admin.py:17`, which was already rejected.",
+      "dimension": "Code Architecture",
+      "file_path": "webhooks/admin.py",
+      "line": 17,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "same name for different constants",
+      "other_locations": [
+        "webhooks/services.py:27"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is a style preference. Each `ENDPOINT_FIELDS` is a module-scoped constant, and neither module imports the other's. The admin tuple matches the spec's `Meta.fields` and `fields` exactly, and no project standard forbids reusing a constant name across modules. This is the same observation as B06-R1-X2, at `webhooks/admin.py:17`, which was already rejected."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The diff adds a repo-level `.gitleaksignore` that the spec does not ask for. It suppresses a gitleaks `generic-api-key` finding pinned to line 16 of a pipeline review artifact, and no implementation-notes entry explains it. Line 16 of that file is review prose (a score `evidence` string), so the hit is very likely a false positive and the suppression is narrow. But it is pinned to a line number, so it breaks as soon as the JSON is regenerated, and it adds an unexplained config file to the merge.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16. That line in the review file is the Spec Compliance `evidence` text, with no credential in it.\nRESTATED: +specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16. That file's line 16 is `\"evidence\": \"Every admin item in the spec is implemented as written (webhooks/admin.py:17-58) ...`. The three Block 6 entries added to implementation-notes.md do not mention gitleaks.\nRESTATED: +specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16\n+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-2.json:generic-api-key:17\n+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-2.json:generic-api-key:82. None of the three Block 6 notes sections mentions gitleaks. The rest of the repo silences false positives inline with `# gitleaks:allow` (tests/test_auth.py:90, tests/test_webhook_endpoints_api.py:244), so this file departs from that habit. A block-06-round-3.json review file already exists, so each new review round can add another pinned entry. Line 17 of round-2.json is review prose, not a credential. Fix: add an implementation-notes entry saying why the file exists. Better, replace the pinned entries with one path-scoped rule for the generated `reviews/*.json` artifacts (for example in a `.gitleaks.toml` allowlist), or rewrite the review prose so it no longer looks like an API key.",
+      "dimension": "Spec Compliance",
+      "file_path": ".gitleaksignore",
+      "line": 1,
+      "reviewers": [],
+      "finding_id": "B06-R2-F1",
+      "defect_class": "unexplained out-of-scope config change",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B06-R2-F1",
+      "status": "still_present",
+      "evidence": "The diff still adds .gitleaksignore, now with three line-pinned entries instead of one: block-06-round-1.json:generic-api-key:16, block-06-round-2.json:generic-api-key:17 and block-06-round-2.json:generic-api-key:82. None of the Block 6 implementation-notes sections (test_writer, implementer, refactorer) explains it. The suppression is still pinned to line numbers in regenerated review artifacts, and it has grown since round 2."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

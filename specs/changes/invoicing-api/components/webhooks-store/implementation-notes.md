@@ -40,3 +40,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The verification report has to check the commit that merges, with nothing committed after it. That commit doesn't exist yet: this change is uncommitted, and the pipeline's commit plus the refactor and fix passes will move the head. So the report has to be written after the pipeline's last commit. In this worktree, ruff, the system check, migrate and makemigrations all pass. `cloc` is not installed, so the size will be `not measured`.
+
+## Block 6 — Operator admin for webhooks, and the final build verification report (refactorer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The "`organization` read-only once added" code is repeated in five admin classes across four apps (customers, catalog, tenancy, webhooks). A shared mixin would remove that, but it is outside this block's scope.
