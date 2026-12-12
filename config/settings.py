@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     "invoicing",
     "payments",
     "subscriptions",
+    "webhooks",
 ]
 
 MIDDLEWARE = [
