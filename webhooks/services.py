@@ -5,13 +5,17 @@ from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
+from rest_framework.exceptions import NotFound
 from rest_framework.serializers import DateTimeField
 
 from audit import services as audit_services
 from audit.models import AuditLog
 from tenancy import hooks, locking
+from tenancy.exceptions import Conflict
+from tenancy.guard import recheck_caller
+from tenancy.roles import Role
 from webhooks.events import EVENT_TYPES
-from webhooks.messages import DELIVERY_NOT_PENDING
+from webhooks.messages import DELIVERY_NOT_PENDING, ONLY_FAILED_REDELIVER
 from webhooks.models import DeliveryStatus, WebhookDelivery, WebhookEndpoint
 from webhooks.serializers import WebhookDeliverySerializer
 
@@ -114,4 +118,43 @@ def record_attempt(
         fresh.save(update_fields=["attempts", "status", "next_attempt_at", "last_error"])
         if fresh.status == DeliveryStatus.FAILED:
             _record_final_outcome(fresh, "webhook_delivery.failed")
+        return fresh
+
+
+def redeliver(*, delivery: WebhookDelivery, actor) -> WebhookDelivery:
+    """Reset a failed delivery to pending, checked against the row under the write lock.
+
+    The organization id comes from the instance: an endpoint's organization never changes.
+    """
+    hooks.before_transaction("webhooks.redeliver", delivery_id=delivery.pk)
+    with transaction.atomic():
+        locking.lock_row(WebhookDelivery, delivery.pk)
+        recheck_caller(
+            organization_id=delivery.endpoint.organization_id, user=actor, min_role=Role.ADMIN
+        )
+        fresh = (
+            WebhookDelivery.objects.select_for_update()
+            .select_related("endpoint__organization")
+            .filter(pk=delivery.pk)
+            .first()
+        )
+        if fresh is None:
+            raise NotFound()
+        if fresh.status != DeliveryStatus.FAILED:
+            raise Conflict(ONLY_FAILED_REDELIVER)
+
+        fresh.status = DeliveryStatus.PENDING
+        fresh.attempts = 0
+        fresh.last_error = ""
+        fresh.next_attempt_at = timezone.now()
+        fresh.save(update_fields=["status", "attempts", "last_error", "next_attempt_at"])
+        audit_services.record_event(
+            fresh.endpoint.organization,
+            actor,
+            "webhook_delivery.redelivered",
+            fresh,
+            DeliveryStatus.FAILED,
+            DeliveryStatus.PENDING,
+            WebhookDeliverySerializer(fresh).data,
+        )
         return fresh
