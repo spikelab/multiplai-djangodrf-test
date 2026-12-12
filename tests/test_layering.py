@@ -1,16 +1,30 @@
 """The import graph of the tenant-foundation apps, read with `ast` (no import-linter dependency).
 
-Layers: tenancy <- customers, catalog <- audit <- invoicing <- payments <- subscriptions. Any
-app may import `audit.services` for its `record_event` calls.
+Layers: tenancy <- customers, catalog <- audit <- invoicing <- payments <- subscriptions <-
+webhooks. Any app may import `audit.services` for its `record_event` calls. The one upward edge
+is `audit` -> `webhooks.services` (design D7): `record_event` imports `enqueue_deliveries` inside
+its body to fan events out to webhook endpoints.
 """
 
 import ast
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-PACKAGES = ("tenancy", "customers", "catalog", "audit", "invoicing", "payments", "subscriptions")
-FIRST_PARTY = (*PACKAGES, "webhooks")
+PACKAGES = (
+    "tenancy",
+    "customers",
+    "catalog",
+    "audit",
+    "invoicing",
+    "payments",
+    "subscriptions",
+    "webhooks",
+)
+FIRST_PARTY = PACKAGES
 SANCTIONED = "audit.services"
+# The single sanctioned upward edge (design D7): audit -> webhooks.services.
+FANOUT_IMPORTER = "audit"
+FANOUT = "webhooks.services"
 
 # Other first-party packages each package may import, besides itself and audit.services.
 ALLOWED = {
@@ -21,6 +35,15 @@ ALLOWED = {
     "invoicing": {"tenancy", "customers", "catalog", "audit"},
     "payments": {"tenancy", "customers", "catalog", "audit", "invoicing"},
     "subscriptions": {"tenancy", "customers", "catalog", "audit", "invoicing", "payments"},
+    "webhooks": {
+        "tenancy",
+        "customers",
+        "catalog",
+        "audit",
+        "invoicing",
+        "payments",
+        "subscriptions",
+    },
 }
 
 
@@ -56,6 +79,8 @@ def _violates(package: str, name: str) -> bool:
     top = name.split(".", 1)[0]
     if top == package or top in ALLOWED[package]:
         return False
+    if package == FANOUT_IMPORTER and (name == FANOUT or name.startswith(FANOUT + ".")):
+        return False
     return not (name == SANCTIONED or name.startswith(SANCTIONED + "."))
 
 
@@ -79,3 +104,8 @@ def test_import_graph_follows_the_layers():
         if _violates(package, name)
     ]
     assert violations == []
+
+
+def test_scan_sees_the_audit_to_webhooks_fanout_edge():
+    audit_edges = {name for _, name in _first_party_edges("audit")}
+    assert "webhooks.services.enqueue_deliveries" in audit_edges, audit_edges

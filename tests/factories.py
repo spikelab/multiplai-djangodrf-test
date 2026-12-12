@@ -170,3 +170,36 @@ def make_subscription(organization, customer, price, **kw):
     return subscriptions.Subscription.objects.create(
         organization=organization, customer=customer, price=price, **kw
     )
+
+
+def make_webhook_endpoint(organization=None, **kw):
+    n = next(_counter)
+    kw.setdefault("url", f"https://example.com/hook-{n}")
+    if "event_types" not in kw:
+        kw["event_types"] = list(require("webhooks.events").EVENT_TYPES)
+    kw.setdefault("active", True)
+    if "signing_secret" not in kw:
+        kw["signing_secret"] = require("webhooks.services").generate_signing_secret()
+    return require("webhooks.models").WebhookEndpoint.objects.create(
+        organization=organization or make_org(), **kw
+    )
+
+
+def make_webhook_delivery(endpoint=None, **kw):
+    from django.utils import timezone
+
+    endpoint = endpoint or make_webhook_endpoint()
+    kw.setdefault("event_type", "invoice.paid")
+    if "payload" not in kw:
+        kw["payload"] = {
+            "type": "invoice.paid",
+            "created_at": "2026-01-01T00:00:00Z",
+            "organization": endpoint.organization.slug,
+            "data": {},
+        }
+    kw.setdefault("status", "pending")
+    kw.setdefault("attempts", 0)
+    if "next_attempt_at" not in kw:
+        kw["next_attempt_at"] = timezone.now()
+    kw.setdefault("last_error", "")
+    return require("webhooks.models").WebhookDelivery.objects.create(endpoint=endpoint, **kw)

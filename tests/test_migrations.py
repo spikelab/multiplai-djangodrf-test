@@ -131,3 +131,19 @@ def test_migrate_on_an_empty_file_creates_the_subscription_table_and_invoice_lin
         graph.node_map[("invoicing", "0002_seed_invoice_sequences")],
         graph.node_map[("subscriptions", "0001_initial")],
     }
+
+
+def test_migrate_on_an_empty_file_creates_the_webhook_tables(tmp_path):
+    result = manage(tmp_path, "migrate", "--noinput")
+    assert result.returncode == 0, result.stderr
+
+    with sqlite3.connect(tmp_path / "empty.sqlite3") as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        applied = set(db.execute("SELECT app, name FROM django_migrations"))
+    assert {"webhooks_webhookendpoint", "webhooks_webhookdelivery"} <= tables
+    assert ("webhooks", "0001_initial") in applied
+
+    graph = MigrationLoader(None, ignore_no_migrations=True).graph
+    assert graph.node_map[("tenancy", "0004_organization_slug_unique")] in set(
+        graph.node_map[("webhooks", "0001_initial")].parents
+    )

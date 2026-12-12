@@ -4,5 +4,6 @@ depends_on:
 - invoices-payments
 - subscriptions-billing
 branch: MLT-68-invoicing-api
-spec_revision: 5f26e8dc1140c24539a2224dc9e984267bc5d50c157bb1f5f05b572f0cb8d0c6
-spec_checked_at: '2026-12-11T10:44:58+00:00'
+spec_revision: 1673e1924a22da477d0ee5d6af4ee6cfe009303095a17d44aae6789b909fd2c5
+spec_checked_at: '2026-12-12T07:59:05+00:00'
+spec_issues: null

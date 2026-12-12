@@ -43,7 +43,7 @@ organization lives at `/api/orgs/<slug>/`. An unknown slug and an organization
 you are not a member of both get the same 404.
 
 Roles rank `owner` > `admin` > `member` > `viewer`. Every member can read
-everything except the audit log.
+everything except the audit log, webhook endpoints and webhook deliveries.
 
 | Path under `/api/orgs/<slug>/` | Methods | Who writes |
 |---|---|---|
@@ -59,6 +59,8 @@ everything except the audit log.
 | `refunds/` | GET, POST | Admins and owners refund part of a `payment` and give a `reason`. Refunds of a payment cannot add up to more than the payment. The invoice's status and amount due stay the same. |
 | `credit-notes/` | GET, POST | Admins and owners take an `amount` off an open `invoice`'s amount due and give a `reason`. A credit note that clears the amount due marks the invoice paid. |
 | `subscriptions/` | GET, POST, PATCH | Admins and owners subscribe a `customer` that is not archived to a `price` that is active, `recurring` and of an active product. The first period starts at once, and its invoice is created and finalized in the same request. Periods last the price's `interval` (`month` or `year`) times its `interval_count` and end on the day of the month the subscription started, or the month's last day when that month is shorter. PATCH accepts only `price`. The new price must have the same `currency`, `interval` and `interval_count` as the current one, and it is billed from the next period on. `POST subscriptions/<id>/cancel/` cancels at the end of the current period by default, or at once with `{"at_period_end": false}`. Neither touches invoices already issued. The newest subscriptions come first. |
+| `webhook-endpoints/` | GET, POST, PUT, PATCH | Only admins and owners can read or write. An endpoint has a `url` (up to 200 characters) and a non-empty list of `event_types`, and is `active` unless created with `{"active": false}`. The organization comes from the path, and a `signing_secret` sent by the client is ignored. Each endpoint gets its own generated signing secret, shown only in the 201 response of its create and never again. PUT needs `url` and `event_types`. PATCH changes any of `url`, `event_types` and `active`. Event types are stored in the order of the list under [Webhooks](#webhooks), whatever order they are sent in. A change affects only events recorded after it, never existing deliveries. Endpoints cannot be deleted. The newest endpoints come first. |
+| `webhook-deliveries/` | GET | Read-only, and only admins and owners can read it. Each delivery shows its `endpoint`, `event_type`, `payload`, `status` (`pending`, `succeeded` or `failed`), `attempts`, `next_attempt_at` and `last_error`. `POST webhook-deliveries/<id>/redeliver/` puts a failed delivery back to `pending` with no attempts, no error and an attempt due at once. The newest deliveries come first. |
 
 Amounts are integers in minor units (cents, for example). The invoice's
 `discount_percent` comes off each line first, then the line's `tax_rate` is
@@ -69,6 +71,8 @@ current status does not allow, gets a 409. So does a request that finds the
 invoice being changed by another request. Changing the price of a canceled
 subscription, canceling it again, or scheduling a cancel that is already
 scheduled also gets a 409, as does a request that finds the subscription being
+changed by another request. Redelivering a delivery that is not `failed` gets a
+409, and so does a request that finds the webhook endpoint or delivery being
 changed by another request.
 
 An invoice made for a subscription period has the subscription's id in its
@@ -76,19 +80,58 @@ read-only `subscription` field and the period in `period_start` and
 `period_end`. Only subscriptions set this field. The invoice API ignores it,
 and each subscription period gets at most one invoice.
 
-No route accepts PUT. Customers, products, prices and subscriptions cannot be
-deleted. Only
+Only webhook endpoints accept PUT. Customers, products, prices, subscriptions
+and webhook endpoints cannot be deleted through the API, and webhook
+deliveries cannot be created, changed or deleted through it. Only
 draft invoices and their lines can be changed or deleted, and payments, refunds
 and credit notes can never be changed or deleted. The audit log records
 organization settings changes, membership changes, customer archives, product
 activation and deactivation, price deactivation, invoices being finalized,
 voided, marked uncollectible or paid, every payment, refund and credit note,
-and subscriptions being created, repriced, scheduled to cancel, canceled and
-renewed. In Django admin, membership changes are audited, but edits to
-customers, products and prices are not. Invoices, invoice lines, invoice
-sequences, payments, refunds, credit notes and subscriptions are view-only in
-Django admin. The one exception is a draft invoice, which can be deleted from
-its own delete page.
+subscriptions being created, repriced, scheduled to cancel, canceled and
+renewed, webhook endpoints being created and changed, and webhook deliveries
+succeeding, failing for good and being redelivered. A webhook endpoint change
+that leaves every value as it was (a reordered `event_types` list included)
+writes nothing and records nothing. In Django admin, membership changes are
+audited, but edits to customers, products, prices and webhook endpoints are
+not. Invoices, invoice lines, invoice sequences, payments, refunds, credit
+notes, subscriptions and webhook deliveries are view-only in Django admin. The
+one exception is a draft invoice, which can be deleted from its own delete
+page. Webhook endpoints can be added, edited and deleted in Django admin under
+the API's rules for `url` and `event_types`. Admin never shows the signing
+secret and generates one for each endpoint it adds. An endpoint's organization
+cannot be changed once it is added, and an endpoint that has deliveries cannot
+be deleted, nor can its organization.
+
+## Webhooks
+
+An endpoint can subscribe to these event types. Each one has the same name as
+the audit log action it reports:
+
+`invoice.finalized`, `invoice.paid`, `invoice.voided`,
+`invoice.marked_uncollectible`, `payment.created`, `refund.created`,
+`credit_note.created`, `subscription.created`, `subscription.renewed`,
+`subscription.canceled`, `membership.created`, `membership.updated`,
+`membership.deleted`
+
+Any other name, an empty list or a repeated name gets a 400. When one of these
+events is recorded in the audit log, including renewals from `run_billing`,
+each active endpoint of that organization that subscribes to it gets one
+`pending` delivery in the same transaction. The delivery's attempt is due at
+once. Its payload is:
+
+```json
+{"type": "invoice.paid", "created_at": "<the audit row's time>", "organization": "acme", "data": {"...": "the audit row's data"}}
+```
+
+The app only stores deliveries and never sends anything over the network.
+Nothing in it calls an endpoint's `url`, so a delivery stays `pending` until a
+sender reports an attempt through `webhooks.services.record_attempt(delivery,
+ok, error=None)`. A successful attempt marks the delivery `succeeded`. After a
+failed attempt the next one is due 1, 2, 4 and 8 minutes later, and the fifth
+failure marks the delivery `failed`. A failed delivery can then be redelivered
+through the API. Reporting an attempt on a delivery that is not `pending`
+raises `DeliveryNotPending`.
 
 ## Bill subscriptions
 

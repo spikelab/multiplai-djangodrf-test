@@ -1,0 +1,153 @@
+{
+  "generated_at": "2026-12-12T08:39:09.780702+00:00",
+  "kind": "review",
+  "block": {
+    "number": 2,
+    "name": "`record_attempt`: success, exponential backoff and the S6 refusal"
+  },
+  "round": 1,
+  "head_sha": "f69437a63bae8ade335f2aa92dfbbf9d3e9902c8",
+  "reviewed_sha": "f69437a63bae8ade335f2aa92dfbbf9d3e9902c8",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 2 scenario has both code and a test with the outcome the spec states. Success sets attempts+1/succeeded/None (lines 101-107). The 1/2/4/8/16 backoff keeps T+16 on failed (109-114). Only the final outcomes are audited, with from=pending, to=succeeded/failed, actor None and the serializer data (74-83, 106, 115-116). The S6 message is byte-exact (messages.py:3; test _not_pending). The stale-instance and lock-first tests are present. The lock-failure test leaves no partial write and does not convert the error. Both concurrency scenarios check the final row state and the succeeded_rows count. The network-blocked fan-out of 13 types and the ast import scan are both present.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "It follows the repo's service pattern: hooks \u2192 atomic \u2192 lock_row \u2192 fresh read \u2192 write \u2192 audit_services.record_event. The message lives in webhooks/messages.py, and the serializer doubles as the audit snapshot. The backoff math sits in a small private helper (_backoff), and _record_final_outcome removes the repeated record_event call. It adds no sender, worker or HTTP scaffolding. The imports stay within ALLOWED['webhooks'].",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "It uses the Block 1 model fields and DeliveryStatus as defined in webhooks/models.py. The audit actions webhook_delivery.succeeded/failed are not in EVENT_TYPES, so enqueue_deliveries returns [] before any query (services.py:44-45). test_final_attempt_outcomes_are_audited asserts that no new delivery appears. The implementer reports the full suite passing (1038 tests). The existing `race` helper is untouched.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 5,
+      "evidence": "The write lock is the first statement, verified with block_statements (UPDATE first, every webhooks_webhookdelivery SELECT after it). The fresh read comes after the lock, with no select_for_update. The OperationalError propagates unchanged, and the test checks there is no partial write or audit row. The file-database scenarios assert exactly one success plus one DeliveryNotPending with the regex-matched message and no OperationalError, then succeeded/attempts=1/succeeded_rows=1. Two concurrent failures leave pending/attempts=2. race_calls has every harness property the rubric lists.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "The tests re-read rows from the database and assert exact tuples, exact messages, audit counts and fields, and that nothing changed after a refusal. The patches only inject faults (the lock_row raiser) or observe (the socket.connect recorder), and each is paired with an assertion on a real outcome. The clock is frozen with tests.clock.freeze, and the concurrency harness uses a Barrier, not sleeps. The fan-out test raises all 13 event types through the real record_event. The ast network scan is real.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.775,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [
+    "tests/test_webhook_delivery_retry.py adds test_failure_without_error_text_stores_an_empty_last_error and test_stale_attempts_count_is_not_used. The spec lists neither; both are harmless and pin down design choices (`error or \"\"`, attempts taken from the fresh row)."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "_record_final_outcome passes `delivery.status` as to_state instead of the spec's literal DeliveryStatus.SUCCEEDED / DeliveryStatus.FAILED. The stored value is the same, since both callers set status just before. But the to_state now depends on the helper's callers always setting the status first.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "webhooks/services.py:80-81: `DeliveryStatus.PENDING,\\n        delivery.status,`; callers at 103-106 and 113-116 set fresh.status before calling.",
+      "dimension": "Code Architecture",
+      "file_path": "webhooks/services.py",
+      "line": 81,
+      "reviewers": [],
+      "finding_id": "B02-R1-F1",
+      "defect_class": "implicit coupling to caller state",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "race_calls copies race's thread, join, hung and missing logic almost line for line, rather than sharing a helper. The spec asks for it to be 'built like the existing race', so this is possible duplicated code that the spec sanctions.",
+      "severity": "Note",
+      "confidence": 0.25,
+      "evidence": "tests/concurrent_scenarios/__init__.py:85-101 repeats lines 42-58 with only the label and the result shape changed.\nREJECTED: The spec asks for `race_calls` to be 'built like the existing race'. The test_writer's notes also record that `race`'s existing lines were deliberately left unchanged. The two functions return different result shapes, so the parallel structure is what the spec asked for. Factoring out a shared helper would mean editing `race`, which is a style preference the project's standards do not ask for.",
+      "dimension": "Code Architecture",
+      "file_path": "tests/concurrent_scenarios/__init__.py",
+      "line": 85,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible duplicated code",
+      "other_locations": [
+        "tests/concurrent_scenarios/__init__.py:42"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The spec asks for `race_calls` to be 'built like the existing race'. The test_writer's notes also record that `race`'s existing lines were deliberately left unchanged. The two functions return different result shapes, so the parallel structure is what the spec asked for. Factoring out a shared helper would mean editing `race`, which is a style preference the project's standards do not ask for."
+    },
+    {
+      "claim": "No test checks that record_attempt calls hooks.before_transaction at the point 'webhooks.record_attempt', so removing or renaming that seam would go unnoticed. The spec requires the call but lists no scenario for it.",
+      "severity": "Minor",
+      "confidence": 0.35,
+      "evidence": "webhooks/services.py:94 `hooks.before_transaction(\"webhooks.record_attempt\", delivery_id=delivery.pk)`; no test in tests/test_webhook_delivery_retry.py patches tenancy.hooks.before_transaction.\nREJECTED: The block's spec gives an explicit, closed list of test scenarios, and none of them exercises the `before_transaction` seam. The seam is a build-wide test hook that concurrency scenarios use where they need it. The implementation calls it exactly as specified (services.py:94). Asking for a test outside the declared scenario set goes beyond the spec rather than pointing out a deviation from it.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_webhook_delivery_retry.py",
+      "line": 249,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "untested seam",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The block's spec gives an explicit, closed list of test scenarios, and none of them exercises the `before_transaction` seam. The seam is a build-wide test hook that concurrency scenarios use where they need it. The implementation calls it exactly as specified (services.py:94). Asking for a test outside the declared scenario set goes beyond the spec rather than pointing out a deviation from it."
+    },
+    {
+      "claim": "The implementer's declared test change (race_calls added to tests/concurrent_scenarios/__init__.py with no existing line changed) matches the diff. Every hunk line is an addition after line 58, and race is unchanged, so no test was weakened.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "Diff hunk `@@ -56,3 +56,46 @@` contains only `+` lines; the current file, lines 20-58, shows the original race body.\nREJECTED: This finding is accurate, but it confirms correctness rather than reporting a defect. The hunk `@@ -56,3 +56,46 @@` contains only additions, and `race` is unchanged. There is nothing to fix.",
+      "dimension": "removed-behavior",
+      "file_path": "tests/concurrent_scenarios/__init__.py",
+      "line": 61,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "verified test-change declaration",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This finding is accurate, but it confirms correctness rather than reporting a defect. The hunk `@@ -56,3 +56,46 @@` contains only additions, and `race` is unchanged. There is nothing to fix."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "_record_final_outcome passes `delivery.status` as to_state instead of the spec's literal DeliveryStatus.SUCCEEDED / DeliveryStatus.FAILED. The stored value is the same, since both callers set status just before. But the to_state now depends on the helper's callers always setting the status first.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "webhooks/services.py:80-81: `DeliveryStatus.PENDING,\\n        delivery.status,`; callers at 103-106 and 113-116 set fresh.status before calling.",
+      "dimension": "Code Architecture",
+      "file_path": "webhooks/services.py",
+      "line": 81,
+      "reviewers": [],
+      "finding_id": "B02-R1-F1",
+      "defect_class": "implicit coupling to caller state",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

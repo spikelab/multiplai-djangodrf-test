@@ -21,8 +21,9 @@ def record_event(
     """Write one row in the caller's transaction.
 
     Pass `object_id` for a delete: Django has already cleared the deleted instance's pk.
+    Events in the webhook event list also get their pending deliveries in the same transaction.
     """
-    return AuditLog.objects.create(
+    entry = AuditLog.objects.create(
         organization=organization,
         actor=actor,
         action=action,
@@ -33,3 +34,8 @@ def record_event(
         # Stored exactly as the API renders it, so dates and decimals match a response body.
         data=json.loads(JSONRenderer().render(data)),
     )
+    # Imported here: the one sanctioned upward edge (design D7), kept out of module load.
+    from webhooks.services import enqueue_deliveries
+
+    enqueue_deliveries(entry)
+    return entry

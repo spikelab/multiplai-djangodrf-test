@@ -1,0 +1,126 @@
+{
+  "generated_at": "2026-12-12T09:23:52.681244+00:00",
+  "kind": "review",
+  "block": {
+    "number": 6,
+    "name": "Operator admin for webhooks, and the final build verification report"
+  },
+  "round": 3,
+  "head_sha": "d52da1c89c133fb6e956109ab892e99e8bfc8d02",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 4,
+      "evidence": "Every admin item in the block matches the spec line for line (webhooks/admin.py:17-58), and every admin scenario has a test asserting the exact codes and strings:\n- registration plus `check` at WARNING\n- unscoped changelists for both models\n- no secret value or `name=\"signing_secret\"` on the changelist, change or add page\n- a generated secret on add\n- `Unknown event type: invoice.deleted.` on add and change, `Select at least one event type.`, `Enter a list of event type names.` and `Duplicate event type: invoice.paid.`\n- canonical order\n- `Enter a valid URL.` for `not a url` and `example.com/hook`\n- `organization` read-only, with no input and unchanged after a forged POST\n- `protected` context for endpoint and organization deletes, with all rows intact\n- 302 when deleting an endpoint with no deliveries\n- 403 on delivery add, change and delete, with fields unchanged\n- no audit rows\n\nNot a 5: the verification-report half of the block is not in this diff (by design it is written after the last commit), and the out-of-scope `.gitleaksignore` remains.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The admin is thin. Validation comes from the single `normalize_event_types`, the secret from the single `generate_signing_secret`, and `ViewOnlyAdmin` is reused rather than re-implemented. No message strings are inlined. Import edges (`invoicing`, `webhooks.*`) are within `ALLOWED` at tests/test_layering.py:38-46. There is no speculative scaffolding. The repeated `get_readonly_fields` follows the existing pattern across apps, and the refactorer's note correctly left a shared mixin out of scope.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "Admin and API agree on URL validation and max_length (admin.py:23 vs serializers.py:39 vs models.py:14), on event-type messages and on canonical ordering. `test_api_refuses_the_scheme_less_url_admin_refuses` pins the API side. PROTECT on `WebhookDelivery.endpoint` (models.py:25-27) behaves the same in the admin endpoint delete, the admin organization delete and the ORM tests. Factories produce the real 4-key payload shape (tests/factories.py:194-199). The implementer reports 1142 tests passing, and the diff changes no existing test.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Largely not applicable. The spec says admin endpoint edits take no lock, make no role check and write no audit row, and the diff adds none of these. Delivery state can change only through `record_attempt` and redeliver, because the delivery admin is view-only. Deletes rely on Django's transactional delete view plus PROTECT. This diff adds no concurrency surface to verify.",
+      "confidence": 0.6
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests assert outcomes against the database and use exact error lists from `context_data[\"adminform\"].form.errors`. They take full-row snapshots for refused deletes and use no mocks. Two pin tests (organization delete under PROTECT, API scheme-less URL) are honestly declared as existing behavior in implementation-notes.md. Minor gaps: no test of malformed-JSON `event_types`, and the delete-refusal assertions check only that `protected` is truthy, not that it names the delivery.",
+      "confidence": 0.75
+    }
+  ],
+  "weighted_average": 4.258333333333334,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.3"
+  },
+  "missing": [],
+  "extra": [
+    "`.gitleaksignore` (new file at the repo root) suppresses a gitleaks `generic-api-key` hit in the pipeline review artifact `reviews/block-06-round-1.json` at line 16. The spec does not ask for it, and the new implementation-notes entries (test_writer, implementer, refactorer) still do not mention it."
+  ],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The diff still adds a repo-level `.gitleaksignore` that the spec does not ask for. It suppresses a `generic-api-key` hit pinned to line 16 of a pipeline review artifact, and no implementation-notes entry in this diff explains it. Line 16 of that file is review prose, a Spec Compliance `evidence` string with no credential in it, so the hit is a false positive and the suppression is narrow. But because it is pinned to a line number, it breaks as soon as that JSON is regenerated. Fix: either add a SURPRISES note explaining the file, or drop it and handle the false positive in the pipeline's artifact handling.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16. That file's line 16 is `\"evidence\": \"Every admin item in the spec is implemented as written (webhooks/admin.py:17-58) ...`. The three Block 6 entries added to implementation-notes.md do not mention gitleaks.",
+      "dimension": "Spec Compliance",
+      "file_path": ".gitleaksignore",
+      "line": 1,
+      "reviewers": [],
+      "finding_id": "B06-R3-F1",
+      "defect_class": "unexplained out-of-scope config change",
+      "other_locations": [],
+      "duplicate_of": "B06-R2-F1",
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "The delete-refusal tests assert only that `response.context_data[\"protected\"]` is truthy. They do not check that it names the protecting delivery. A refusal for some other reason that still filled `protected` would pass. This is low impact, because the row snapshots and existence checks already prove nothing was deleted.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "tests/test_admin_webhooks.py:346 `assert response.context_data[\"protected\"]` and :359 the same, each followed by row and existence checks.\nREJECTED: The tests assert exactly what the spec asks for: 200 with a non-empty `response.context_data[\"protected\"]`. Django's delete view fills `protected` only from PROTECT relations found by the collector, so no unrelated refusal can make it non-empty. Each test also checks rows or existence afterwards: the endpoint test compares full before/after row snapshots, and the organization test checks that the organization, endpoint and delivery all still exist. Together these prove nothing was deleted. Requiring `protected` to name the delivery goes beyond the spec, and the reviewer itself rates the impact as negligible.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_admin_webhooks.py",
+      "line": 346,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "weak assertion on refusal reason",
+      "other_locations": [
+        "tests/test_admin_webhooks.py:359"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The tests assert exactly what the spec asks for: 200 with a non-empty `response.context_data[\"protected\"]`. Django's delete view fills `protected` only from PROTECT relations found by the collector, so no unrelated refusal can make it non-empty. Each test also checks rows or existence afterwards: the endpoint test compares full before/after row snapshots, and the organization test checks that the organization, endpoint and delivery all still exist. Together these prove nothing was deleted. Requiring `protected` to name the delivery goes beyond the spec, and the reviewer itself rates the impact as negligible."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The diff adds a repo-level `.gitleaksignore` that the spec does not ask for. It suppresses a gitleaks `generic-api-key` finding pinned to line 16 of a pipeline review artifact, and no implementation-notes entry explains it. Line 16 of that file is review prose (a score `evidence` string), so the hit is very likely a false positive and the suppression is narrow. But it is pinned to a line number, so it breaks as soon as the JSON is regenerated, and it adds an unexplained config file to the merge.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16. That line in the review file is the Spec Compliance `evidence` text, with no credential in it.\nRESTATED: +specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16. That file's line 16 is `\"evidence\": \"Every admin item in the spec is implemented as written (webhooks/admin.py:17-58) ...`. The three Block 6 entries added to implementation-notes.md do not mention gitleaks.",
+      "dimension": "Spec Compliance",
+      "file_path": ".gitleaksignore",
+      "line": 1,
+      "reviewers": [],
+      "finding_id": "B06-R2-F1",
+      "defect_class": "unexplained out-of-scope config change",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B06-R2-F1",
+      "status": "still_present",
+      "evidence": "The diff still adds `.gitleaksignore` with `+specs/changes/invoicing-api/components/webhooks-store/reviews/block-06-round-1.json:generic-api-key:16`. None of the Block 6 implementation-notes entries in the diff (test_writer, implementer, refactorer) mentions or justifies it."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
