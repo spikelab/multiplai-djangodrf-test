@@ -1,0 +1,98 @@
+{
+  "generated_at": "2026-12-12T12:32:29.637059+00:00",
+  "kind": "review",
+  "block": {
+    "number": 1,
+    "name": "Fix finding 018b1687ef"
+  },
+  "round": 2,
+  "head_sha": "1db0d2db359aeb4fe351cc4d95106da266982439",
+  "reviewed_sha": "1db0d2db359aeb4fe351cc4d95106da266982439",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "1.1: the create and PUT form scenarios are tested with 201/200, `active` true in the response, the stored row re-read, and the audit rows checked (no `to_state='inactive'` for the PUT; the only updated row is `('active','active')`). 1.2: the cause at webhooks/serializers.py:41 (now :52) is fixed. 1.4: every listed location (views.py:47-72, 58-59, 64-70 and serializers.py:41) runs through the one serializer field and is covered by the create, PUT and PATCH tests. 1.3: the catalog flaw outside this component is documented in implementation-notes.md. The update path still keeps the existing no-op / `set(...)` event_types comparison (services.py:70-74).",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "This is an 8-line field subclass in webhooks/serializers.py and nothing else. No view or service logic was added, and the services keep their existing 'only keys present in data' contract. The name `OptionalBooleanField` says what it does. It adds no new import edges beyond `rest_framework.fields.empty`.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "API create, PUT and PATCH now behave the same for JSON and form bodies. The admin form (webhooks/admin.py:20-25) is a Django ModelForm with a rendered checkbox, so the unchecked-is-False rule is correct there and the fix doesn't touch it. The GREEN run reports 1171 passed with no existing test modified.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 5,
+      "evidence": "This block doesn't touch it. `create_endpoint` / `update_endpoint` (webhooks/services.py:42-121) keep `hooks.before_transaction` \u2192 `atomic()` \u2192 `lock_row` \u2192 `recheck_caller` \u2192 fresh re-read \u2192 write \u2192 `record_event`. The fix only changes which keys reach `data`.",
+      "confidence": 1.0
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "No mocks are used, and every test asserts observable outcomes: status codes, the response body, DB state after `refresh_from_db`, and audit row tuples and counts. The tests are parametrized over both form encodings and over PUT/PATCH. The negative/guard case (inactive PUT) checks that the state is unchanged and the audit count is unchanged. The test names describe the behaviour asserted.",
+      "confidence": 1.0
+    }
+  ],
+  "weighted_average": 5.0,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 5.0"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "Spec 1.3 requires the implementer's report to close with a `SEARCHED:` section. The report given to this review contains only RED/GREEN evidence, and no `SEARCHED:` text exists in the component's .md files except the task text itself. The content the section should hold (the catalog/serializers.py search result) does appear in implementation-notes.md.",
+      "severity": "Note",
+      "confidence": 0.3,
+      "evidence": "implementation-notes.md implementer entry: \"`catalog/serializers.py` has the same flaw, outside this PR ... it needs its own follow-up.\" Grep for `SEARCHED` in specs/changes/invoicing-api/components/webhooks-store/*.md matches only findings-r1-tasks.md:9 (the task text).\nREJECTED: This is about how the agent's report is laid out, not about the code in the diff. The search result the SEARCHED: section should hold is recorded in implementation-notes.md: catalog/serializers.py has the same flaw but sits outside this PR, so it was left for a follow-up. That search was also adequate. The PR's only other `active` input is the admin ModelForm, which uses a checkbox where unchecked deliberately means False (test_admin_changes_write_no_audit_row pins that). No other write serializer in the diff declares a BooleanField. Adding the missing heading would change no code and fix no defect.",
+      "dimension": "Spec Compliance",
+      "file_path": "specs/changes/invoicing-api/components/webhooks-store/implementation-notes.md",
+      "line": 59,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "report slot not verifiable",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is about how the agent's report is laid out, not about the code in the diff. The search result the SEARCHED: section should hold is recorded in implementation-notes.md: catalog/serializers.py has the same flaw but sits outside this PR, so it was left for a follow-up. That search was also adequate. The PR's only other `active` input is the admin ModelForm, which uses a checkbox where unchecked deliberately means False (test_admin_changes_write_no_audit_row pins that). No other write serializer in the diff declares a BooleanField. Adding the missing heading would change no code and fix no defect."
+    },
+    {
+      "claim": "webhooks-store tasks.md:466 specifies `active = serializers.BooleanField(required=False)` literally. The field is now `OptionalBooleanField(required=False)`. JSON behaviour is the same, and the finding fix approves the change, but the design text no longer matches the code. The implementers marked SPEC_IMPACT as 'clarify', so a spec note may be expected.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "webhooks/serializers.py:52 `active = OptionalBooleanField(required=False)` vs tasks.md:466 `active = serializers.BooleanField(required=False)`\nREJECTED: Finding 018b1687ef required this change: the literal `serializers.BooleanField(required=False)` is the defect being fixed, because a form body without `active` reads as False. `OptionalBooleanField` subclasses BooleanField and changes only `default_empty_html`. JSON behaviour is unchanged, and the spec's contract is now kept for form bodies too: `active` defaults to true on create, and PUT keeps the stored value. The build does not edit design or spec files. Divergences flagged as SPEC_IMPACT go through the respec proposal. The implementer already marked SPEC_IMPACT `clarify`, so the design-text update is handled by that process, not by a code change in this block.",
+      "dimension": "Spec Compliance",
+      "file_path": "webhooks/serializers.py",
+      "line": 52,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "spec text drift",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "Finding 018b1687ef required this change: the literal `serializers.BooleanField(required=False)` is the defect being fixed, because a form body without `active` reads as False. `OptionalBooleanField` subclasses BooleanField and changes only `default_empty_html`. JSON behaviour is unchanged, and the spec's contract is now kept for form bodies too: `active` defaults to true on create, and PUT keeps the stored value. The build does not edit design or spec files. Divergences flagged as SPEC_IMPACT go through the respec proposal. The implementer already marked SPEC_IMPACT `clarify`, so the design-text update is handled by that process, not by a code change in this block."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
