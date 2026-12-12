@@ -30,3 +30,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   `update_endpoint` adds `.select_related("organization")` to the fresh re-read the spec gives. This changes no results; it only saves the extra query when `fresh.organization` is passed to `record_event`.
+
+## Block 6 — Operator admin for webhooks, and the final build verification report (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The organization-delete-refused scenario and the API's scheme-less URL refusal already pass, because PROTECT and DRF's URLField already behave that way; both tests pin existing behavior. The verification report (fresh clone, five commands, cloc, <tmp>/verification.md) is a post-implementation step and has no test in this file.
