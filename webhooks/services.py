@@ -24,7 +24,7 @@ from webhooks.serializers import WebhookDeliverySerializer, WebhookEndpointSeria
 MAX_ATTEMPTS = 5
 
 # Fields an endpoint PUT or PATCH may change.
-ENDPOINT_FIELDS = ("url", "event_types", "active")
+EDITABLE_FIELDS = ("url", "event_types", "active")
 
 
 class DeliveryNotPending(Exception):
@@ -78,7 +78,7 @@ def _endpoint_changes(fresh: WebhookEndpoint, data: dict) -> dict:
     """The fields in `data` whose value differs from the fresh read."""
     return {
         field: data[field]
-        for field in ENDPOINT_FIELDS
+        for field in EDITABLE_FIELDS
         if field in data and _differs(field, data[field], getattr(fresh, field))
     }
 
