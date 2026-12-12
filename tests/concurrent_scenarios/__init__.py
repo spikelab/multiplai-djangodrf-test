@@ -56,3 +56,46 @@ def race(*calls) -> list[dict]:
     if missing:
         raise RuntimeError(f"race: call(s) {missing} ended without recording a result")
     return results
+
+
+def race_calls(*calls) -> list[dict]:
+    """Release one thread per plain call together on a barrier; report how each one ended.
+
+    Each result is `{"returned": bool, "error_type": str | None, "error": str | None}`. Like
+    `race`, each thread closes its own connection, and a hung thread or a missing result raises
+    RuntimeError.
+    """
+    barrier = threading.Barrier(len(calls))
+    results: list[dict | None] = [None] * len(calls)
+
+    def worker(index, call):
+        try:
+            barrier.wait(timeout=60)
+            call()
+            results[index] = {"returned": True, "error_type": None, "error": None}
+        except Exception as exc:
+            results[index] = {
+                "returned": False,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            }
+        finally:
+            connections.close_all()
+
+    threads = [
+        threading.Thread(target=worker, args=(i, c), daemon=True) for i, c in enumerate(calls)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=JOIN_TIMEOUT_SECONDS)
+
+    hung = [i for i, thread in enumerate(threads) if thread.is_alive()]
+    if hung:
+        raise RuntimeError(
+            f"race_calls: call(s) {hung} still running after {JOIN_TIMEOUT_SECONDS}s; a thread hung"
+        )
+    missing = [i for i, result in enumerate(results) if result is None]
+    if missing:
+        raise RuntimeError(f"race_calls: call(s) {missing} ended without recording a result")
+    return results

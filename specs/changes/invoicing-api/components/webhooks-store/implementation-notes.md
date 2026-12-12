@@ -10,3 +10,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec leaves the amount of the pre-recorded payment `p` open; I used 500 on the 1000 invoice so the refund of 50 is valid and the invoice stays open. `ruff format --check` already reports pre-existing formatting drift in `tests/factories.py` (in `make_payment`); I left it alone because CI runs only `ruff check`.
+
+## Block 2 — `record_attempt`: success, exponential backoff and the S6 refusal (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  tests/concurrent_scenarios/__init__.py existed before this block. I only appended `race_calls` to it and changed none of its existing lines. The network-import `ast` scan passes before the build, because the existing code already holds that rule, so it is not in RED_EXPECTED. For a failure with no error text (`error=None`) I chose to require `last_error == ""`, which matches the design's `error or ""`.
