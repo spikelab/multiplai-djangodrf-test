@@ -75,3 +75,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec's first-match table for "Uniqueness conflict counted as skipped" puts "current_period_start already at or past that period's start → continue from the re-read period" ahead of the refusal checks. Read literally, `resolve_conflict` on these bad rows would return `ADVANCED`. The finding asks for that early exit to be fixed, so the direct `resolve_conflict` test requires `REFUSED` with `REASON_PERIOD_MISMATCH`. The run-level conflict test passes with either fix, because after `ADVANCED` the next `bill_next_period` call refuses. The tests also set the bad rows with ORM writes, which rules out a fix that adds a database check constraint for end > start; the finding's own test recipe requires those writes to succeed. Of the listed locations, the README lines and the migration lines get no test of their own: the README already describes the required behaviour, and the migration is covered only by those ORM writes succeeding.
+
+## Block 1 — Fix finding afb9ad63c8 (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec's first-match table for "Uniqueness conflict counted as skipped" puts "current_period_start already at or past that period's start → continue from the re-read period" before the refusal checks. Read literally, that sends these bad rows through the shortcut. Following the finding, the shortcut now applies only when the re-read period ends after it starts. I added no database check constraint, because the tests set these rows through the ORM.

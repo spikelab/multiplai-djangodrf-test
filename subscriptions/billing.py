@@ -121,6 +121,15 @@ def _lock_and_read(subscription_id: int) -> Subscription:
     )
 
 
+def _already_at_or_past(fresh: Subscription, period_start: datetime) -> bool:
+    """Whether another writer has moved the subscription to or past the period at `period_start`.
+
+    A period that does not end after it starts is no such evidence: it comes from a direct
+    write, and is left to the refusal checks rather than taken as billed.
+    """
+    return fresh.current_period_end > fresh.current_period_start >= period_start
+
+
 def _cancel_at_period_end(fresh: Subscription) -> PeriodOutcome:
     fresh.status = SubscriptionStatus.CANCELED
     services.save_fields(fresh, ["status"])
@@ -190,7 +199,7 @@ def bill_next_period(
         fresh = _lock_and_read(subscription_id)
         if fresh.status != SubscriptionStatus.ACTIVE:
             return PeriodOutcome(OutcomeKind.NOT_ACTIVE)
-        if fresh.current_period_start >= expected_start:
+        if _already_at_or_past(fresh, expected_start):
             return PeriodOutcome(
                 OutcomeKind.SKIPPED_ALREADY_BILLED, current_period_end=fresh.current_period_end
             )
@@ -214,7 +223,7 @@ def resolve_conflict(
         fresh = _lock_and_read(subscription_id)
         if fresh.status != SubscriptionStatus.ACTIVE:
             return PeriodOutcome(OutcomeKind.NOT_ACTIVE)
-        if fresh.current_period_start >= period_start:
+        if _already_at_or_past(fresh, period_start):
             return PeriodOutcome(OutcomeKind.ADVANCED, current_period_end=fresh.current_period_end)
         stopped = _cancel_or_refuse(fresh)
         if stopped is not None:
