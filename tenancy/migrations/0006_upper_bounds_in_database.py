@@ -3,6 +3,20 @@
 from django.db import migrations, models
 
 
+MAX_PAYMENT_TERMS_DAYS = 36500
+
+
+def cap_payment_terms(apps, schema_editor):
+    """Lower terms stored above the limit, so adding the constraint cannot fail.
+
+    Such terms could never be used: finalizing an invoice with them overflows the date.
+    """
+    Organization = apps.get_model("tenancy", "Organization")
+    Organization.objects.filter(payment_terms_days__gt=MAX_PAYMENT_TERMS_DAYS).update(
+        payment_terms_days=MAX_PAYMENT_TERMS_DAYS
+    )
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -10,6 +24,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.RunPython(cap_payment_terms, migrations.RunPython.noop),
         migrations.AddConstraint(
             model_name='organization',
             constraint=models.CheckConstraint(condition=models.Q(('payment_terms_days__lte', 36500)), name='organization_payment_terms_days_lte_max'),

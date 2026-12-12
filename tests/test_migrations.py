@@ -147,3 +147,51 @@ def test_migrate_on_an_empty_file_creates_the_webhook_tables(tmp_path):
     assert graph.node_map[("tenancy", "0004_organization_slug_unique")] in set(
         graph.node_map[("webhooks", "0001_initial")].parents
     )
+
+
+STEPS_BEFORE_UPPER_BOUNDS = [
+    ("tenancy", "0005_payment_terms_days_max"),
+    ("catalog", "0001_initial"),
+]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_upper_bound_migrations_bring_existing_rows_within_the_limits():
+    # Rows stored before the CHECK constraints existed must not stop `migrate`.
+    try:
+        executor = MigrationExecutor(connection)
+        executor.migrate(STEPS_BEFORE_UPPER_BOUNDS)
+        executor.loader.build_graph()
+        apps = executor.loader.project_state(STEPS_BEFORE_UPPER_BOUNDS).apps
+        old_org = apps.get_model("tenancy", "Organization")
+        old_product = apps.get_model("catalog", "Product")
+        old_price = apps.get_model("catalog", "Price")
+        org = old_org.objects.create(name="Acme", slug="acme", payment_terms_days=40000)
+        kept = old_org.objects.create(name="Beta", slug="beta", payment_terms_days=14)
+        product = old_product.objects.create(organization=org, name="Plan")
+        common = {"organization": org, "product": product, "currency": "USD", "unit_amount": 1}
+        yearly = old_price.objects.create(
+            type="recurring", interval="year", interval_count=8000, **common
+        )
+        monthly = old_price.objects.create(
+            type="recurring", interval="month", interval_count=5000, **common
+        )
+        short = old_price.objects.create(
+            type="recurring", interval="month", interval_count=3, **common
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+        from catalog.models import Price
+        from tenancy.models import Organization
+
+        terms = dict(Organization.objects.values_list("pk", "payment_terms_days"))
+        assert terms == {org.pk: 36500, kept.pk: 14}
+        counts = dict(Price.objects.values_list("pk", "interval_count"))
+        assert counts == {yearly.pk: 100, monthly.pk: 1200, short.pk: 3}
+    finally:
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
