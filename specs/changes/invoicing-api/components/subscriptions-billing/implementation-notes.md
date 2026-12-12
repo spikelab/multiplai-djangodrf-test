@@ -80,3 +80,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec's first-match table for "Uniqueness conflict counted as skipped" puts "current_period_start already at or past that period's start → continue from the re-read period" before the refusal checks. Read literally, that sends these bad rows through the shortcut. Following the finding, the shortcut now applies only when the re-read period ends after it starts. I added no database check constraint, because the tests set these rows through the ORM.
+
+## Block 1 — Fix finding afb9ad63c8 (refactorer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  `unfixed-findings.md:8` still lists this finding as "not attempted" even though `06af281` fixed it. Also, the spec's first-match table for "Uniqueness conflict counted as skipped" puts the "at or past" case ahead of the refusal checks. The fix narrows that case to periods that end after they start, which the implementer has already recorded.
