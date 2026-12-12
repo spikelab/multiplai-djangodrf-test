@@ -3,6 +3,21 @@
 from django.db import migrations, models
 
 
+MAX_INTERVAL_COUNT = {"month": 1200, "year": 100}
+
+
+def cap_periods(apps, schema_editor):
+    """Lower periods stored above 100 years, so adding the constraint cannot fail.
+
+    Such prices could never be subscribed to: computing the period end overflows the date.
+    """
+    Price = apps.get_model("catalog", "Price")
+    for interval, longest in MAX_INTERVAL_COUNT.items():
+        Price.objects.filter(interval=interval, interval_count__gt=longest).update(
+            interval_count=longest
+        )
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -11,6 +26,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.RunPython(cap_periods, migrations.RunPython.noop),
         migrations.AddConstraint(
             model_name='price',
             constraint=models.CheckConstraint(condition=models.Q(('interval_count__isnull', True), models.Q(('interval', 'month'), ('interval_count__lte', 1200)), models.Q(('interval', 'year'), ('interval_count__lte', 100)), _connector='OR'), name='price_period_at_most_100_years'),
