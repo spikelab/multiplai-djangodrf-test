@@ -553,8 +553,9 @@ The block then produces the final verification report from a fresh clone of the 
 **`webhooks/admin.py`:**
 - **`WebhookEndpointAdminForm(forms.ModelForm)`:**
   - `Meta.model = WebhookEndpoint` and `Meta.fields = ("organization", "url", "event_types", "active")`.
-  - `url = forms.URLField(max_length=200, assume_scheme="https")`.
-  - `clean_event_types(self)` returns `normalize_event_types(self.cleaned_data["event_types"])`, so admin shows the API's exact messages and stores names in `EVENT_TYPES` order.
+  - `url = forms.CharField(max_length=200, validators=[URLValidator()])`, with `URLValidator` from `django.core.validators`. It validates the raw string as DRF's `URLField` does, so a value without a scheme such as `example.com/hook` gets "Enter a valid URL." (`forms.URLField` would prefix a scheme first and accept it).
+  - `event_types = forms.JSONField(required=False)`, declared explicitly so `[]` and empty input are not stopped by the field's "This field is required." and reach `clean_event_types`.
+  - `clean_event_types(self)` returns `normalize_event_types(self.cleaned_data["event_types"])`, so admin shows the API's exact messages (`EVENT_TYPES_EMPTY` for `[]`, `EVENT_TYPES_NOT_LIST` for empty input, which parses to `None`) and stores names in `EVENT_TYPES` order.
 - **`@admin.register(WebhookEndpoint) class WebhookEndpointAdmin(admin.ModelAdmin)`:**
   - `form = WebhookEndpointAdminForm` and `fields = ("organization", "url", "event_types", "active")`.
   - `list_display = ("__str__", "organization", "url", "active", "created_at")` and `list_select_related = ("organization",)`.
@@ -588,7 +589,9 @@ The block then produces the final verification report from a fresh clone of the 
 - **Admin refuses an unknown event type.**
   - Posting the add form with `event_types` `'["invoice.deleted"]'` returns 200, with `response.context_data["adminform"].form.errors["event_types"] == ["Unknown event type: invoice.deleted."]`. No endpoint is created.
   - Posting the change form of an endpoint on `["invoice.paid"]` with that value shows the same error, and its `event_types` is still `["invoice.paid"]`.
+- **Admin refuses an empty event type list.** Posting the add form with `event_types` `'[]'` returns 200 with `form.errors["event_types"] == ["Select at least one event type."]`, and no endpoint is created.
 - **Admin refuses an invalid URL.** Posting `url` `not a url` returns 200 with `form.errors["url"] == ["Enter a valid URL."]`, and no endpoint is created.
+- **Admin refuses a URL without a scheme.** Posting `url` `example.com/hook` returns 200 with `form.errors["url"] == ["Enter a valid URL."]`, the same error the API gives for that value, and no endpoint is created.
 - **Endpoint organization cannot be changed in admin.** An `acme` endpoint has one delivery.
   - Its change page shows `organization` read-only, with no `name="organization"` input.
   - Posting the change form with `organization` set to `beta`'s id leaves the endpoint in `acme`.
@@ -617,9 +620,9 @@ The block then produces the final verification report from a fresh clone of the 
    - `uv run pytest -q`
    - `DJANGO_DB_PATH=<tmp>/empty.sqlite3 uv run python manage.py migrate --noinput`
    - `DJANGO_DB_PATH=<tmp>/empty.sqlite3 uv run python manage.py makemigrations --check --dry-run`, which must print `No changes detected`
-4. Only if `cloc` is already on `PATH`, run `cloc --include-lang=Python tenancy customers catalog audit invoicing payments subscriptions webhooks config --exclude-dir=migrations,tests`.
+4. Always run `cloc --include-lang=Python tenancy customers catalog audit invoicing payments subscriptions webhooks config --exclude-dir=migrations,tests` exactly once, and record its exit code, stdout and stderr.
    - Never install `cloc`, and never add it to `pyproject.toml`.
-   - If `cloc` is missing or fails, mark the size `not measured`, quote the error output, and do not claim the 3,000-line goal.
+   - If `cloc` is missing or fails, mark the size `not measured`, quote the error output (when it is missing, the shell's `cloc: command not found` line, exit 127), and do not claim the 3,000-line goal.
    - If the Python `code` figure is below 3,000, state the exact figure and the shortfall, and add no scope or padding.
 5. Write the report:
    - It states the checked SHA.
