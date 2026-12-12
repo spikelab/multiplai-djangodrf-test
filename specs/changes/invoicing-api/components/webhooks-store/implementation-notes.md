@@ -35,3 +35,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   The organization-delete-refused scenario and the API's scheme-less URL refusal already pass, because PROTECT and DRF's URLField already behave that way; both tests pin existing behavior. The verification report (fresh clone, five commands, cloc, <tmp>/verification.md) is a post-implementation step and has no test in this file.
+
+## Block 6 — Operator admin for webhooks, and the final build verification report (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The verification report has to check the commit that merges, with nothing committed after it. That commit doesn't exist yet: this change is uncommitted, and the pipeline's commit plus the refactor and fix passes will move the head. So the report has to be written after the pipeline's last commit. In this worktree, ruff, the system check, migrate and makemigrations all pass. `cloc` is not installed, so the size will be `not measured`.
