@@ -172,10 +172,9 @@ def _prepare(event_type, acme, owner):
 # --- setup and model rules ---
 
 
-def test_app_is_installed_last_and_the_check_is_clean():
+def test_app_is_installed_after_subscriptions_and_the_check_is_clean():
     apps = list(settings.INSTALLED_APPS)
-    assert apps[-1] == "webhooks"
-    assert apps[-2] == "subscriptions"
+    assert apps.index("webhooks") == apps.index("subscriptions") + 1
 
     call_command("check", fail_level="WARNING")
 

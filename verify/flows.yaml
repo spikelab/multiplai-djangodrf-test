@@ -1,0 +1,185 @@
+# User flows that `scripts/verify.py` runs against the real HTTP server.
+#
+# Each flow: name, who (a user from `manage.py seed_demo`), description, steps.
+# Each step: name, method, path, and optionally:
+#   as:     another seeded user for this step only
+#   json:   the request body; a string that is exactly "{var}" is replaced by the
+#           saved value itself (an id stays a number), other strings use {var} in place
+#   expect: status, and optionally json (dotted keys and their exact values) and
+#           present (dotted keys that must hold a value that is not null)
+#   save:   var: dotted key in the response JSON (list items by index, e.g. results.0.id)
+
+- name: owner-invoice-paid-in-full
+  who: north-owner
+  description: An owner drafts an invoice, adds a line, finalizes it and records a payment for all of it.
+  steps:
+    - name: find-customer
+      method: GET
+      path: /api/orgs/north-demo/customers/?email=customer@example.com
+      expect: {status: 200, json: {count: 1}}
+      save: {customer: results.0.id}
+    - name: create-draft
+      method: POST
+      path: /api/orgs/north-demo/invoices/
+      json: {customer: "{customer}", currency: USD}
+      expect: {status: 201, json: {status: draft, total: 0}}
+      save: {invoice: id}
+    - name: add-line
+      method: POST
+      path: /api/orgs/north-demo/invoice-lines/
+      json: {invoice: "{invoice}", description: Consulting, quantity: 2, unit_amount: 2500}
+      expect: {status: 201, json: {total: 5000}}
+    - name: finalize
+      method: POST
+      path: /api/orgs/north-demo/invoices/{invoice}/finalize/
+      expect: {status: 200, json: {status: open, amount_due: 5000}, present: [number, issued_at, due_at]}
+    - name: pay-in-full
+      method: POST
+      path: /api/orgs/north-demo/payments/
+      json: {invoice: "{invoice}", amount: 5000, method: card}
+      expect: {status: 201, json: {amount: 5000, currency: USD}}
+    - name: read-paid-invoice
+      method: GET
+      path: /api/orgs/north-demo/invoices/{invoice}/
+      expect: {status: 200, json: {status: paid, amount_paid: 5000, amount_due: 0}}
+
+- name: member-partial-payment-admin-refund
+  who: north-member
+  description: A member records part of an invoice's payment, an admin refunds part of that payment, and the invoice still shows the same amount due.
+  steps:
+    - name: find-customer
+      method: GET
+      path: /api/orgs/north-demo/customers/?email=customer@example.com
+      expect: {status: 200, json: {count: 1}}
+      save: {customer: results.0.id}
+    - name: create-draft
+      method: POST
+      path: /api/orgs/north-demo/invoices/
+      json: {customer: "{customer}", currency: USD}
+      expect: {status: 201, json: {status: draft}}
+      save: {invoice: id}
+    - name: add-line
+      method: POST
+      path: /api/orgs/north-demo/invoice-lines/
+      json: {invoice: "{invoice}", description: Support, quantity: 1, unit_amount: 10000}
+      expect: {status: 201, json: {total: 10000}}
+    - name: finalize-as-admin
+      method: POST
+      path: /api/orgs/north-demo/invoices/{invoice}/finalize/
+      as: north-admin
+      expect: {status: 200, json: {status: open, amount_due: 10000}}
+    - name: record-partial-payment
+      method: POST
+      path: /api/orgs/north-demo/payments/
+      json: {invoice: "{invoice}", amount: 4000, method: bank_transfer}
+      expect: {status: 201, json: {amount: 4000}}
+      save: {payment: id}
+    - name: refund-part-as-admin
+      method: POST
+      path: /api/orgs/north-demo/refunds/
+      as: north-admin
+      json: {payment: "{payment}", amount: 1500, reason: Service credit}
+      expect: {status: 201, json: {amount: 1500}}
+    - name: read-invoice
+      method: GET
+      path: /api/orgs/north-demo/invoices/{invoice}/
+      expect: {status: 200, json: {status: open, amount_paid: 4000, amount_refunded: 1500, amount_due: 6000}}
+
+- name: admin-credit-note-clears-invoice
+  who: north-admin
+  description: An admin issues a credit note for the whole amount due, and the invoice is paid.
+  steps:
+    - name: find-customer
+      method: GET
+      path: /api/orgs/north-demo/customers/?email=customer@example.com
+      expect: {status: 200, json: {count: 1}}
+      save: {customer: results.0.id}
+    - name: create-draft
+      method: POST
+      path: /api/orgs/north-demo/invoices/
+      json: {customer: "{customer}", currency: USD}
+      expect: {status: 201, json: {status: draft}}
+      save: {invoice: id}
+    - name: add-line
+      method: POST
+      path: /api/orgs/north-demo/invoice-lines/
+      json: {invoice: "{invoice}", description: Setup, quantity: 1, unit_amount: 3000}
+      expect: {status: 201, json: {total: 3000}}
+    - name: finalize
+      method: POST
+      path: /api/orgs/north-demo/invoices/{invoice}/finalize/
+      expect: {status: 200, json: {status: open, amount_due: 3000}}
+    - name: issue-credit-note
+      method: POST
+      path: /api/orgs/north-demo/credit-notes/
+      json: {invoice: "{invoice}", amount: 3000, reason: Goodwill}
+      expect: {status: 201, json: {amount: 3000}}
+    - name: read-invoice
+      method: GET
+      path: /api/orgs/north-demo/invoices/{invoice}/
+      expect: {status: 200, json: {status: paid, amount_credited: 3000, amount_due: 0}}
+
+- name: viewer-reads-but-cannot-write
+  who: north-viewer
+  description: A viewer can list invoices but is refused when creating a customer.
+  steps:
+    - name: list-invoices
+      method: GET
+      path: /api/orgs/north-demo/invoices/
+      expect: {status: 200, present: [count, results]}
+    - name: create-customer-refused
+      method: POST
+      path: /api/orgs/north-demo/customers/
+      json: {name: Viewer Customer, email: viewer-customer@example.com}
+      expect: {status: 403}
+
+- name: other-organization-gets-404
+  who: south-owner
+  description: The owner of another organization asks for this organization's invoices and gets the same 404 as an unknown organization.
+  steps:
+    - name: list-other-orgs-invoices
+      method: GET
+      path: /api/orgs/north-demo/invoices/
+      expect: {status: 404}
+    - name: list-own-invoices
+      method: GET
+      path: /api/orgs/south-demo/invoices/
+      expect: {status: 200, json: {count: 0}}
+
+- name: void-paid-invoice-refused
+  who: north-owner
+  description: An owner pays an invoice in full and is then refused when voiding it.
+  steps:
+    - name: find-customer
+      method: GET
+      path: /api/orgs/north-demo/customers/?email=customer@example.com
+      expect: {status: 200, json: {count: 1}}
+      save: {customer: results.0.id}
+    - name: create-draft
+      method: POST
+      path: /api/orgs/north-demo/invoices/
+      json: {customer: "{customer}", currency: USD}
+      expect: {status: 201}
+      save: {invoice: id}
+    - name: add-line
+      method: POST
+      path: /api/orgs/north-demo/invoice-lines/
+      json: {invoice: "{invoice}", description: Hardware, quantity: 1, unit_amount: 1200}
+      expect: {status: 201}
+    - name: finalize
+      method: POST
+      path: /api/orgs/north-demo/invoices/{invoice}/finalize/
+      expect: {status: 200, json: {status: open}}
+    - name: pay-in-full
+      method: POST
+      path: /api/orgs/north-demo/payments/
+      json: {invoice: "{invoice}", amount: 1200, method: card}
+      expect: {status: 201}
+    - name: void-refused
+      method: POST
+      path: /api/orgs/north-demo/invoices/{invoice}/void/
+      expect: {status: 409}
+    - name: still-paid
+      method: GET
+      path: /api/orgs/north-demo/invoices/{invoice}/
+      expect: {status: 200, json: {status: paid}}
