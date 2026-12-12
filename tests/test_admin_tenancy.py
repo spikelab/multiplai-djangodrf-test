@@ -261,6 +261,27 @@ def test_inline_delete_of_the_only_owner_is_allowed_and_audited(admin_client, ro
     )
 
 
+def test_inline_delete_audits_the_stored_role_not_the_submitted_one(admin_client, root):
+    org = make_org(name="Acme", slug="acme")
+    only_owner = make_membership(organization=org, role="owner")
+    owner_pk = only_owner.pk
+
+    page, data = _page(admin_client, _org_change(org))
+    row = _membership_formset(page).forms[0]
+    data[row.add_prefix("DELETE")] = "on"
+    # The same row also submits a different role; the deletion must not record it.
+    data[row.add_prefix("role")] = "admin"
+    response = admin_client.post(_org_change(org), data)
+
+    assert response.status_code == 302, response.content.decode()[:2000]
+    assert not org.memberships.exists()
+    audit = _audit_rows().get()
+    assert (audit.action, audit.object_id, audit.from_state, audit.to_state) == (
+        "membership.deleted", owner_pk, "owner", None,
+    )  # fmt: skip
+    assert audit.data["role"] == "owner"
+
+
 def _bulk_delete(client, *memberships):
     return client.post(
         MEMBERSHIP_CHANGELIST,
