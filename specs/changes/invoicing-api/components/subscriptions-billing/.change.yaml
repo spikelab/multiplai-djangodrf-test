@@ -4,4 +4,4 @@ depends_on:
 - invoices-payments
 branch: MLT-68-invoicing-api
 spec_revision: 0cdd1e86cd4591452f6c22a83462e6b2ab6e6e68f5a809a81b162aba8956961f
-spec_checked_at: '2026-12-11T10:44:58+00:00'
+spec_checked_at: '2026-12-12T07:59:05+00:00'
