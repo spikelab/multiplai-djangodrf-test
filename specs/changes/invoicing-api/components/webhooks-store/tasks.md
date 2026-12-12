@@ -174,12 +174,12 @@ Only the final outcomes are audited. Run `uv run pytest tests/test_webhook_deliv
   6. If `ok`:
      - set `status = SUCCEEDED` and `next_attempt_at = None`;
      - save with `update_fields=["attempts", "status", "next_attempt_at"]`;
-     - call `audit_services.record_event(fresh.endpoint.organization, None, "webhook_delivery.succeeded", fresh, "pending", "succeeded", WebhookDeliverySerializer(fresh).data)`.
+     - call `audit_services.record_event(fresh.endpoint.organization, None, "webhook_delivery.succeeded", fresh, DeliveryStatus.PENDING, DeliveryStatus.SUCCEEDED, WebhookDeliverySerializer(fresh).data)`.
   7. If not `ok`:
      - set `last_error = error or ""` and `next_attempt_at = timezone.now() + timedelta(minutes=2 ** (fresh.attempts - 1))`;
      - if `fresh.attempts >= MAX_ATTEMPTS`, set `status = FAILED` and keep `next_attempt_at`;
      - save with `update_fields=["attempts", "status", "next_attempt_at", "last_error"]`;
-     - only on the move to `failed`, call `record_event(..., "webhook_delivery.failed", fresh, "pending", "failed", ...)` with a `None` actor. Failures 1–4 write no audit row.
+     - only on the move to `failed`, call `record_event(..., "webhook_delivery.failed", fresh, DeliveryStatus.PENDING, DeliveryStatus.FAILED, ...)` with a `None` actor. Failures 1–4 write no audit row.
   8. Return `fresh`.
 - `record_attempt` never catches or converts `OperationalError`. A locked database reaches the caller unchanged.
 
@@ -315,7 +315,7 @@ This block adds `POST /api/orgs/<slug>/webhook-deliveries/<id>/redeliver/` for a
 4. Re-read with `fresh = WebhookDelivery.objects.select_for_update().select_related("endpoint__organization").filter(pk=delivery.pk).first()`. If it is `None`, raise `NotFound()`.
 5. If `fresh.status != DeliveryStatus.FAILED`, raise `tenancy.exceptions.Conflict(ONLY_FAILED_REDELIVER)`.
 6. Set `status = PENDING`, `attempts = 0`, `last_error = ""` and `next_attempt_at = timezone.now()`. Save with `update_fields=["status", "attempts", "last_error", "next_attempt_at"]`.
-7. Call `audit_services.record_event(fresh.endpoint.organization, actor, "webhook_delivery.redelivered", fresh, "failed", "pending", WebhookDeliverySerializer(fresh).data)`.
+7. Call `audit_services.record_event(fresh.endpoint.organization, actor, "webhook_delivery.redelivered", fresh, DeliveryStatus.FAILED, DeliveryStatus.PENDING, WebhookDeliverySerializer(fresh).data)`.
 8. Return `fresh`.
 
 **`webhooks/views.py`.** `WebhookDeliveryViewSet` gains `@action(detail=True, methods=["post"]) def redeliver(self, request, *args, **kwargs)`:
@@ -597,8 +597,8 @@ The block then produces the final verification report from a fresh clone of the 
 *No audit rows:*
 - A superuser adds an endpoint, then posts its change form with `active` unchecked. Both changes are stored, and the `AuditLog` count is unchanged.
 
-**Final verification report.** Write it to `specs/changes/invoicing-api/components/webhooks-store/verification.md`. Take these steps:
-1. `git clone` the repository into a new temporary directory and check out the head of the webhooks-store branch. Record `git rev-parse HEAD` as the checked SHA.
+**Final verification report.** The report is kept out of the tracked tree, so the checked SHA stays the branch head that merges. Write it to `<tmp>/verification.md`, outside the repository, and post it as a comment on the webhooks-store PR. Commit nothing to the branch after the check. Take these steps:
+1. After the last code, test and config commit is pushed, clone from the local repository with no network: `git clone <path of this repository> <tmp>/clone && git -C <tmp>/clone checkout <webhooks-store branch>`. Record `git -C <tmp>/clone rev-parse HEAD` as the checked SHA, and confirm that it equals the pushed head of the webhooks-store branch.
 2. Run `uv sync --locked`. This is the only step allowed to use the network.
 3. With `UV_OFFLINE=1` set and network services unavailable, run each of these and record its exit code and the output line that proves the result:
    - `uv run ruff check .`
@@ -619,7 +619,7 @@ The block then produces the final verification report from a fresh clone of the 
 
 Interfaces:
 - Produces: `webhooks.admin.WebhookEndpointAdminForm(forms.ModelForm)`, `webhooks.admin.WebhookEndpointAdmin(admin.ModelAdmin)`, `webhooks.admin.WebhookDeliveryAdmin(ViewOnlyAdmin)`
-- Produces: `specs/changes/invoicing-api/components/webhooks-store/verification.md` (checked SHA plus a six-row pass/fail table)
+- Produces: the verification report, written to `<tmp>/verification.md` outside the repository and posted as a webhooks-store PR comment (checked SHA plus a six-row pass/fail table). No commit follows the checked SHA.
 - Consumes: Block 5: `webhooks.events.normalize_event_types(value: object) -> list[str]` (raises `django.core.exceptions.ValidationError`)
 - Consumes: Block 3: `webhooks.views.WebhookDeliveryViewSet`, routes `GET /api/orgs/<slug>/webhook-deliveries/` and `GET /api/orgs/<slug>/webhook-deliveries/<id>/`
 - Consumes: Block 1: `webhooks.services.generate_signing_secret() -> str`
