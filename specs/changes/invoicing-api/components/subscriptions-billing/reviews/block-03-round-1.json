@@ -1,0 +1,172 @@
+{
+  "generated_at": "2026-12-11T21:26:49.766731+00:00",
+  "kind": "review",
+  "block": {
+    "number": 3,
+    "name": "Subscription list, retrieve and create with a finalized first invoice"
+  },
+  "round": 1,
+  "head_sha": "c7078608e67158af78ef33901c7f5069f030cc01",
+  "reviewed_sha": "c7078608e67158af78ef33901c7f5069f030cc01",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 3 scenario has an implementation and a named test. Viewer list/detail, non-member 404, DELETE 405, member/viewer 403 then admin 201, the month-end anchor (Jan 31 \u2192 Feb 28, anchor 31), ignored server fields, all six refusals with exact bodies plus order cases, one open numbered invoice with issued_at == period_start, the invoice API showing subscription and period, line and totals with the U+2013 description and due_at + 14 days, finalize-failure rollback, both audit rows with the admin as actor, lock order, the demote/archive/deactivate hooks, and the bump_sequence lock giving 409. The service steps match the numbered list exactly (services.py:104-143). The global `Invalid pk` body is used for the foreign and unknown cases.",
+      "confidence": 0.88
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Service, serializer and view are cleanly separated. The view only delegates to the service inside `api_lock_conflict`. Invoices go through builders and finalize_invoice, messages live in messages.py, and layering passes. Minor points: the `period_end` parameter of `build_period_invoice` (services.py:43) shadows the module-level `period_end` import used at services.py:118. `_fresh_customer`/`_fresh_price` partly repeat `invoicing.services._invoiceable_customer`/`_linkable_price`, though the spec's check order (both existence checks before the archived check) justifies keeping them separate. `price.type != \"recurring\"` is a string literal, but catalog defines no enum and uses the same literal (catalog/validation.py:26), so this follows the repo norm.",
+      "confidence": 0.75
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The route is registered on `tenant_router` with basename `subscriptions` (config/urls.py:26). The queryset is scoped to `self.organization`, so cross-org reads 404. The service takes `UPDATE \"tenancy_organization\"` before any membership, customer, price or product SELECT. finalize_invoice receives the requesting user as `actor`, which writes the `invoice.finalized` row with that actor. A locked database inside `bump_sequence` propagates as a raw OperationalError (documented at invoicing/services.py:345) and becomes 409 through api_lock_conflict. The audit `data` is the serializer read form, the same form used everywhere else. All datetimes come from `timezone.now()` imported as `from django.utils import timezone`.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "Assertions are on outcomes (DB rows, InvoiceSequence, audit rows, exact bodies), and the faults are realistic (`OperationalError(\"database is locked\")` from `bump_sequence`, `RuntimeError` from `finalize_invoice`), each followed by unchanged-state checks. Gaps: the service-level `INVALID_PK` branches (services.py:70-71, 81-82) are never reached because `TenantPrimaryKeyRelatedField` rejects foreign and unknown ids during validation, so every refusal test exercises only the serializer path. No test retrieves another organization's subscription id through acme's URL as an acme member.",
+      "confidence": 0.72
+    }
+  ],
+  "weighted_average": 4.452500000000001,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.5"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The service's fresh-read `INVALID_PK` branches for customer and price are not exercised by any test. Every foreign or unknown id case is refused earlier by `TenantPrimaryKeyRelatedField` during serializer validation, so a regression in `_fresh_customer`/`_fresh_price` (for example, dropping the `organization_id` filter) would not be caught.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "services.py:68-71 `customer = Customer.objects.filter(pk=customer_id, organization_id=organization_id).first()\\n if customer is None: raise ValidationError({\"customer\": [INVALID_PK.format(pk=customer_id)]})`. In the tests, `_foreign_customer`, `_foreign_price` and `test_unknown_customer_and_price_ids_get_invalid_pk` all send ids the serializer field rejects first, because tenancy/fields.py:8-9 filters by `organization=self.context[\"organization\"]`.",
+      "dimension": "Test Quality",
+      "file_path": "subscriptions/services.py",
+      "line": 70,
+      "reviewers": [],
+      "finding_id": "B03-R1-F1",
+      "defect_class": "untested defensive branch",
+      "other_locations": [
+        "subscriptions/services.py:81"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "No test checks that a member of acme gets 404 when retrieving a subscription id that belongs to another organization through acme's URL. The non-member test only covers a user outside acme, so a regression in `get_queryset`'s `filter(organization=self.organization)` would go unnoticed.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "views.py:28-33 `Subscription.objects.filter(organization=self.organization)`. In `test_non_member_gets_404_on_list_and_detail`, the outsider is a member of `other_org` requesting acme's URL, and that 404 comes from `resolve_tenant`, not from the queryset scope.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_create.py",
+      "line": 168,
+      "reviewers": [],
+      "finding_id": "B03-R1-F2",
+      "defect_class": "missing tenant-scope negative test",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "In `build_period_invoice`, the keyword parameter `period_end` shadows the module-level import `from subscriptions.periods import period_end`. That makes the function unable to call the period function and could confuse a later edit (Block 6 calls `period_end(...)` near `build_period_invoice`).",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "services.py:24 `from subscriptions.periods import period_end` and services.py:43 `*, subscription: Subscription, price: Price, period_start: datetime, period_end: datetime`. The parameter name is fixed by the spec's interface, so the fix is to import the module instead (`from subscriptions import periods` and call `periods.period_end(...)` at services.py:118).\nREJECTED: The shadowing exists but causes no defect. `build_period_invoice` never needs to call the period function, and the spec's interface fixes the keyword name `period_end`. `create_subscription` calls the module-level `period_end` correctly, as spec step 8 writes it. The worry about a future Block 6 edit is speculative, and no project lint rule (ruff A002 covers builtins only) asks for the change, so this is a style preference.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/services.py",
+      "line": 43,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "name shadowing",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "The shadowing exists but causes no defect. `build_period_invoice` never needs to call the period function, and the spec's interface fixes the keyword name `period_end`. `create_subscription` calls the module-level `period_end` correctly, as spec step 8 writes it. The worry about a future Block 6 edit is speculative, and no project lint rule (ruff A002 covers builtins only) asks for the change, so this is a style preference."
+    },
+    {
+      "claim": "`finalize_invoice` calls `hooks.before_transaction(\"invoicing.finalize_invoice\", ...)` while it is already inside `create_subscription`'s atomic block. A test hook registered at that point would therefore run under the organization write lock, not before any transaction. This does not cause a bug today (the tests filter by point name), but the seam's meaning differs on this path.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "invoicing/services.py:347 `hooks.before_transaction(\"invoicing.finalize_invoice\", invoice_id=invoice.pk)`, called from subscriptions/services.py:134 `invoicing_services.finalize_invoice(invoice, actor=actor, issued_at=start)` inside the `with transaction.atomic():` at services.py:110.\nREJECTED: This is intended. Spec step 10 tells `create_subscription` to call `invoicing_services.finalize_invoice` inside its `transaction.atomic()`, so the first invoice is finalized in the same guarded transaction as the subscription. The nested `invoicing.finalize_invoice` hook point is a consequence of that design, and the reviewer agrees nothing breaks because hooks filter by point name.",
+      "dimension": "Integration Coherence",
+      "file_path": "subscriptions/services.py",
+      "line": 134,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "hook seam semantics under nested transaction",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This is intended. Spec step 10 tells `create_subscription` to call `invoicing_services.finalize_invoice` inside its `transaction.atomic()`, so the first invoice is finalized in the same guarded transaction as the subscription. The nested `invoicing.finalize_invoice` hook point is a consequence of that design, and the reviewer agrees nothing breaks because hooks filter by point name."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The service's fresh-read `INVALID_PK` branches for customer and price are not exercised by any test. Every foreign or unknown id case is refused earlier by `TenantPrimaryKeyRelatedField` during serializer validation, so a regression in `_fresh_customer`/`_fresh_price` (for example, dropping the `organization_id` filter) would not be caught.",
+      "severity": "Minor",
+      "confidence": 0.6,
+      "evidence": "services.py:68-71 `customer = Customer.objects.filter(pk=customer_id, organization_id=organization_id).first()\\n if customer is None: raise ValidationError({\"customer\": [INVALID_PK.format(pk=customer_id)]})`. In the tests, `_foreign_customer`, `_foreign_price` and `test_unknown_customer_and_price_ids_get_invalid_pk` all send ids the serializer field rejects first, because tenancy/fields.py:8-9 filters by `organization=self.context[\"organization\"]`.",
+      "dimension": "Test Quality",
+      "file_path": "subscriptions/services.py",
+      "line": 70,
+      "reviewers": [],
+      "finding_id": "B03-R1-F1",
+      "defect_class": "untested defensive branch",
+      "other_locations": [
+        "subscriptions/services.py:81"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    },
+    {
+      "claim": "No test checks that a member of acme gets 404 when retrieving a subscription id that belongs to another organization through acme's URL. The non-member test only covers a user outside acme, so a regression in `get_queryset`'s `filter(organization=self.organization)` would go unnoticed.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "views.py:28-33 `Subscription.objects.filter(organization=self.organization)`. In `test_non_member_gets_404_on_list_and_detail`, the outsider is a member of `other_org` requesting acme's URL, and that 404 comes from `resolve_tenant`, not from the queryset scope.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_create.py",
+      "line": 168,
+      "reviewers": [],
+      "finding_id": "B03-R1-F2",
+      "defect_class": "missing tenant-scope negative test",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": "Fix review issues: The block passed review. The judge accepted these findings and they are still open: fix them, and change nothing else.\n\n## Adjudicated findings (accepted \u2014 fix these)\n- [Minor] The service's fresh-read `INVALID_PK` branches for customer and price are not exercised by any test. Every foreign or unknown id case is refused earlier by `TenantPrimaryKeyRelatedField` during serializer validation, so a regression in `_fresh_customer`/`_fresh_price` (for example, dropping the `organization_id` filter) would not be caught. (subscriptions/services.py:70)\n  evidence: services.py:68-71 `customer = Customer.objects.filter(pk=customer_id, organization_id=organization_id).first()\\n if customer is None: raise ValidationError({\"customer\": [INVALID_PK.format(pk=customer_id)]})`. In the tests, `_foreign_customer`, `_foreign_price` and `test_unknown_customer_and_price_ids_get_invalid_pk` all send ids the serializer field rejects first, because tenancy/fields.py:8-9 filters by `organization=self.context[\"organization\"]`.\n  class: untested defensive branch; also at: subscriptions/services.py:81\n- [Minor] No test checks that a member of acme gets 404 when retrieving a subscription id that belongs to another organization through acme's URL. The non-member test only covers a user outside acme, so a regression in `get_queryset`'s `filter(organization=self.organization)` would go unnoticed. (tests/test_subscription_create.py:168)\n  evidence: views.py:28-33 `Subscription.objects.filter(organization=self.organization)`. In `test_non_member_gets_404_on_list_and_detail`, the outsider is a member of `other_org` requesting acme's URL, and that 404 comes from `resolve_tenant`, not from the queryset scope.\n  class: missing tenant-scope negative test\n\n## Before you finish\n\n1. For each finding, check the other branches of the same function, and the\n   rest of this block's diff, for the same mistake. Fix every instance you find.\n2. Re-read `git diff` of your own changes and look for new bugs you introduced.\n3. End your report with a `SEARCHED:` section: one line per finding, saying\n   where you looked for the same mistake. For example:\n\nSEARCHED:\n- <finding>: <the functions, branches and files you checked>\n\n4. Declare each test file you change, also when you only add lines to it,\n   after the `SEARCHED:` section, as the Output section below says. A changed\n   or removed line of a test file (an import line counts) that you do not\n   declare makes the pipeline throw the whole fix away.\n",
+  "fix": {
+    "report": "Now the service fresh-read tests, driven through the hook so the serializer accepts the ids and the service's own re-read is what refuses them.Now I'll check that the new tests actually catch the regressions they target. I'll temporarily drop the organization filters and then the queryset scope.With the filters removed, exactly the targeted tests failed. Both files are restored. Final run:I added tests for both findings in `tests/test_subscription_create.py`. No application code changed, and the file only gained lines (no line was changed or removed). All 32 tests in the file pass, and ruff lint and format are clean.\n\n**Finding 1: the service's own \"invalid id\" check was never tested.** The serializer always refused foreign or unknown ids first, so the service's re-read of the customer and price was never reached. The new test lets the serializer accept the ids. Then, just before the service's transaction starts, a test hook either moves the customer or price to another organization or deletes it. Each of the four cases expects a 400 with the exact `Invalid pk \"<id>\" - object does not exist.` body on the right field. It also checks that the subscription and invoice counts, the `InvoiceSequence` row and the audit count are unchanged.\n- **Checked the tests catch the bug:** I temporarily removed the `organization_id` filter from both re-reads. The \"moved to another organization\" cases for customer and price failed, then I restored the file.\n\n**Finding 2: no test of a member reading another organization's subscription.** The new test makes a member of acme and puts subscriptions in both acme and a second organization. Through acme's URL, the list returns only acme's subscription and the other organization's detail returns 404 with `{\"detail\": \"Not found.\"}`. With the organization filter removed from `get_queryset` the test failed, and passed again once restored.\n\n**Same gap elsewhere in `create_subscription`:** the \"caller no longer a member\" branch of the fresh-read check had no create test either (only demotion to member was tested). I added one: the hook deletes the admin's membership, and the request must get 404 `Not found.` with nothing changed.\n\nSTATUS: DONE\nTESTS_RUN: uv run pytest -q tests/test_subscription_create.py\nGREEN: 32 passed in 0.36s\nFILES: tests/test_subscription_create.py\nSURPRISES: none\nSPEC_IMPACT: none\n\nSEARCHED:\n- Untested service fresh-read `INVALID_PK` branches: `subscriptions/services.py`: `_fresh_customer`, `_fresh_price`, `_checked_create_inputs` and every fresh-read branch of `create_subscription` (caller removed \u2192 404, untested before and now covered; demotion \u2192 403, archived customer and inactive price, already covered). Also checked `tenancy/fields.py` to confirm the serializer refuses every foreign or unknown id first, which is why the new tests change the rows through the `before_transaction` hook.\n- Missing tenant-scope negative test: `subscriptions/views.py` `get_queryset`, which both list and retrieve use. The list was also never checked against another organization's rows, so the new test covers list and detail. `perform_create` uses `self.organization` from `resolve_tenant` and the service re-reads within that organization, so it has no separate scope gap.\n\nTEST CHANGE REQUIRED: tests/test_subscription_create.py gains tests (additive only) for requirement \"Subscription writes are checked against a fresh read and lose races cleanly\" and requirement \"Subscription endpoints and roles\"",
+    "success": true,
+    "timed_out": false,
+    "commit": "6b1ca2aa40e06de466eca9ad8605194759953802",
+    "searched": [
+      "Untested service fresh-read `INVALID_PK` branches: `subscriptions/services.py`: `_fresh_customer`, `_fresh_price`, `_checked_create_inputs` and every fresh-read branch of `create_subscription` (caller removed \u2192 404, untested before and now covered; demotion \u2192 403, archived customer and inactive price, already covered). Also checked `tenancy/fields.py` to confirm the serializer refuses every foreign or unknown id first, which is why the new tests change the rows through the `before_transaction` hook.",
+      "Missing tenant-scope negative test: `subscriptions/views.py` `get_queryset`, which both list and retrieve use. The list was also never checked against another organization's rows, so the new test covers list and detail. `perform_create` uses `self.organization` from `resolve_tenant` and the service re-reads within that organization, so it has no separate scope gap."
+    ],
+    "pass_kind": "fix_on_pass",
+    "kept": true
+  }
+}

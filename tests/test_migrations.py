@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.loader import MigrationLoader
 
 from tests.factories import make_org
 
@@ -95,3 +96,38 @@ def test_final_schema_enforces_unique_slugs():
 
     with pytest.raises(IntegrityError), transaction.atomic():
         make_org(name="Acme again", slug="acme")
+
+
+def test_migrate_on_an_empty_file_creates_the_subscription_table_and_invoice_link(tmp_path):
+    result = manage(tmp_path, "migrate", "--noinput")
+    assert result.returncode == 0, result.stderr
+
+    with sqlite3.connect(tmp_path / "empty.sqlite3") as db:
+        schema = {
+            name: sql or ""
+            for name, sql in db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )
+        }
+        invoice_columns = {row[1] for row in db.execute("PRAGMA table_info(invoicing_invoice)")}
+        applied = set(db.execute("SELECT app, name FROM django_migrations"))
+    assert "subscriptions_subscription" in schema
+    assert "subscription_id" in invoice_columns
+    assert {
+        ("subscriptions", "0001_initial"),
+        ("invoicing", "0003_invoice_subscription"),
+    } <= applied
+    assert "subscription_due_idx" in schema
+    assert "subscription_anchor_day_1_31" in schema["subscriptions_subscription"]
+    assert any("invoice_one_per_subscription_period" in sql for sql in schema.values())
+
+    graph = MigrationLoader(None, ignore_no_migrations=True).graph
+    assert set(graph.node_map[("subscriptions", "0001_initial")].parents) >= {
+        graph.node_map[("tenancy", "0004_organization_slug_unique")],
+        graph.node_map[("customers", "0001_initial")],
+        graph.node_map[("catalog", "0001_initial")],
+    }
+    assert set(graph.node_map[("invoicing", "0003_invoice_subscription")].parents) >= {
+        graph.node_map[("invoicing", "0002_seed_invoice_sequences")],
+        graph.node_map[("subscriptions", "0001_initial")],
+    }

@@ -1,0 +1,121 @@
+{
+  "generated_at": "2026-12-11T21:36:15.737599+00:00",
+  "kind": "fix_on_pass_review",
+  "block": {
+    "number": 4,
+    "name": "Change a subscription's price with PATCH"
+  },
+  "round": 2,
+  "head_sha": "2724e02b1f3fd2aa1e0a286f5a84a1b29b6ff8d9",
+  "reviewed_sha": null,
+  "reviewed_sha_unknown": "uncommitted changes in the project (or git status failed): HEAD is not the tree the reviewer read",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 4 scenario has both an implementation and a named test. Valid change: `test_valid_price_change_leaves_invoices_alone_and_is_audited`. Same price: `test_same_price_is_a_no_op_with_no_audit_row`. Deactivated same price: `test_same_price_since_deactivated_is_still_a_no_op`. Canceled no-op: `test_canceled_subscription_without_a_price_change_gets_200[empty-body/current-price]`. Other fields ignored: `test_other_fields_sent_are_not_applied`. Scheduled-to-cancel: `test_price_change_allowed_on_a_subscription_scheduled_to_cancel`. Mismatch \u00d73. Inactive product. Foreign and unknown id on active and canceled subscriptions: `test_foreign_or_unknown_price_gets_invalid_pk_never_409`. Canceled 409. Member/viewer 403 alongside an admin 200. Lock order. Locked database 409. Demoted admin 403. The check order in services.py:170-181 matches spec steps 5-10. The run half of the scheduled-cancel scenario is explicitly left to Block 6.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 4,
+      "evidence": "Business rules live in services.py, and the view only wraps the service call in `api_lock_conflict`. It reuses `ReadFormPatchMixin`, `PatchUpdateMixin`, `TenantPrimaryKeyRelatedField`, `_fresh_price` and `check_subscribable_price`. Messages live in messages.py, and status checks use `SubscriptionStatus.CANCELED`. The only new import is `tenancy.exceptions`, which the allow-list permits. There is one possible Duplicated Code: the hook \u2192 atomic \u2192 lock_row \u2192 recheck_caller preamble is repeated in `create_subscription` (services.py:112-120) and `change_price` (163-168), and Block 5 will add a third copy. The spec prescribes these steps per service, so this is minor.",
+      "confidence": 0.8
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "PATCH is offered through the shared `PatchUpdateMixin` (no PUT) with `min_roles[\"partial_update\"] = Role.ADMIN`, and the tenant guard and queryset stay unchanged. The lock UPDATE on `subscriptions_subscription` is the first statement, followed by SELECTs of membership, subscription and price, as `test_price_change_takes_the_subscription_write_lock_before_its_re_reads` verifies. A locked database maps to a 409 with SUBSCRIPTION_LOCKED. The audit vocabulary (`subscription.price_changed`, string ids, `SubscriptionSerializer` data) matches create. Invoices are untouched, which the test verifies.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Tests assert response bodies, full DB state including `updated_at`, audit row fields and counts, and invoice and line snapshots. The `save_fields` fault injection uses a realistic `OperationalError` and checks state afterwards. Races are driven through `before_transaction` hooks, never sleeps. The clock is frozen with `tests.clock.freeze`, and lock order is checked with `block_statements`. A service-level stale-instance test covers the `update_fields` guarantee. One small gap is noted in the findings: the canceled-plus-foreign-price ordering inside the service is reachable only in a race, and no test exercises it.",
+      "confidence": 0.8
+    }
+  ],
+  "weighted_average": 4.575,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.6"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [
+    {
+      "claim": "The service-level order 'tenant pk check before canceled 409' is never exercised on a canceled subscription. `test_foreign_or_unknown_price_gets_invalid_pk_never_409` sends the foreign or unknown id through the API, where `TenantPrimaryKeyRelatedField` rejects it during serializer validation before `change_price` runs. The race test that does reach `_fresh_price` (`price-left-the-org`) uses an active subscription. If someone swapped services.py lines 174 and 177, no test would fail.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_subscription_price_change.py:389-405 sends `beta_price.pk`/`MISSING_ID` via `_patch`, which the serializer rejects. tests/test_subscription_price_change.py:519-545 runs the `price-left-the-org` case only against the active `sub` fixture. services.py:172-178 holds the comment and code order the test is meant to pin.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_price_change.py",
+      "line": 519,
+      "reviewers": [],
+      "finding_id": "B04-R2-F1",
+      "defect_class": "untested branch ordering",
+      "other_locations": [
+        "subscriptions/services.py:174"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "rejected": [
+    {
+      "claim": "`change_price` repeats the hook \u2192 `atomic()` \u2192 `lock_row` \u2192 `recheck_caller` \u2192 fresh re-read preamble already used by `create_subscription`, and Block 5's `cancel_subscription` is specified to repeat it again. This is possible Duplicated Code, but the spec prescribes each service's steps explicitly, so the impact is low.",
+      "severity": "Note",
+      "confidence": 0.35,
+      "evidence": "services.py:112-120 (create: hook, atomic, lock_row(Organization), recheck_caller) and services.py:163-169 (change_price: hook, atomic, lock_row(Subscription), recheck_caller, re-read)\nREJECTED: This restates the earlier rejected B04-R1-X1: the duplicated hook \u2192 atomic \u2192 lock_row \u2192 recheck_caller preamble in `change_price`, at the same location. The spec prescribes this sequence for each service, through deliberate seams, with a different lock target and hook point each time. Folding it into a helper is a style preference, not a defect.",
+      "dimension": "Code Architecture",
+      "file_path": "subscriptions/services.py",
+      "line": 163,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "possible duplicated code",
+      "other_locations": [
+        "subscriptions/services.py:112"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates the earlier rejected B04-R1-X1: the duplicated hook \u2192 atomic \u2192 lock_row \u2192 recheck_caller preamble in `change_price`, at the same location. The spec prescribes this sequence for each service, through deliberate seams, with a different lock target and hook point each time. Folding it into a helper is a style preference, not a defect."
+    }
+  ],
+  "open_findings": [
+    {
+      "claim": "The service-level order 'tenant pk check before canceled 409' is never exercised on a canceled subscription. `test_foreign_or_unknown_price_gets_invalid_pk_never_409` sends the foreign or unknown id through the API, where `TenantPrimaryKeyRelatedField` rejects it during serializer validation before `change_price` runs. The race test that does reach `_fresh_price` (`price-left-the-org`) uses an active subscription. If someone swapped services.py lines 174 and 177, no test would fail.",
+      "severity": "Minor",
+      "confidence": 0.55,
+      "evidence": "tests/test_subscription_price_change.py:389-405 sends `beta_price.pk`/`MISSING_ID` via `_patch`, which the serializer rejects. tests/test_subscription_price_change.py:519-545 runs the `price-left-the-org` case only against the active `sub` fixture. services.py:172-178 holds the comment and code order the test is meant to pin.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_price_change.py",
+      "line": 519,
+      "reviewers": [],
+      "finding_id": "B04-R2-F1",
+      "defect_class": "untested branch ordering",
+      "other_locations": [
+        "subscriptions/services.py:174"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": ""
+    }
+  ],
+  "prior_assessments": [
+    {
+      "finding_id": "B04-R1-F1",
+      "status": "resolved",
+      "evidence": "implementation-notes.md:29-32 now has `## Block 4 \u2014 Change a subscription's price with PATCH (test_writer)` with `SPEC_IMPACT: clarify`, and its SURPRISES list three concrete clarifications: (1) a subscribable-rule refusal wins over a mismatch, citing `test_unsubscribable_price_gets_the_create_messages[inactive-price]`; (2) a no-op leaves `updated_at` unchanged; (3) `price_changed` data is the read form after the change. The respec step can act on these."
+    }
+  ],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

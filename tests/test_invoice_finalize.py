@@ -170,7 +170,7 @@ def test_draft_with_a_line_finalizes_to_open():
     assert body["status"] == "open"
     assert body["number"] == "INV-000001"
     assert body["id"] == draft.pk
-    assert len(body) == 22 and len(body["lines"]) == 1
+    assert len(body) == 23 and len(body["lines"]) == 1
     fresh = _snapshot(draft)
     assert (fresh["status"], fresh["number"]) == ("open", "INV-000001")
     assert fresh["issued_at"] is not None and fresh["due_at"] is not None

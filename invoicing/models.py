@@ -36,6 +36,14 @@ class Invoice(models.Model):
     due_at = models.DateTimeField(null=True, blank=True)
     period_start = models.DateTimeField(null=True, blank=True)
     period_end = models.DateTimeField(null=True, blank=True)
+    # Set only by subscriptions-billing; read-only on the invoice API and in admin.
+    subscription = models.ForeignKey(
+        "subscriptions.Subscription",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="invoices",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -48,6 +56,11 @@ class Invoice(models.Model):
             models.CheckConstraint(
                 condition=Q(discount_percent__gte=0, discount_percent__lte=100),
                 name="invoice_discount_percent_0_100",
+            ),
+            # NULL subscriptions never clash, so only subscription invoices are constrained.
+            models.UniqueConstraint(
+                fields=["subscription", "period_start"],
+                name="invoice_one_per_subscription_period",
             ),
         ]
 

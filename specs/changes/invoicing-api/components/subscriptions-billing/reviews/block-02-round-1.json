@@ -1,0 +1,93 @@
+{
+  "generated_at": "2026-12-11T21:21:32.053176+00:00",
+  "kind": "review",
+  "block": {
+    "number": 2,
+    "name": "Subscription model, invoice period link, view-only admin and factory"
+  },
+  "round": 1,
+  "head_sha": "2062903b4bed93ec3dd576fb0b8bd63fa84f7ea2",
+  "reviewed_sha": "2062903b4bed93ec3dd576fb0b8bd63fa84f7ea2",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every Block 2 item is present and matches the spec text: the model and its Meta, both migrations with the exact dependencies, the FK, the unique constraint, `subscription` as the last read-form key, SubscriptionAdmin's list_display and list_select_related, and the make_subscription defaults. Each of the Block 2 test bullets maps to a named test in tests/test_subscription_model.py or test_migrations.py. The run_billing half of the 'client-sent link ignored' scenarios and the first-invoice half of 'link shown on invoice reads' belong to Blocks 6 and 3. The implementer's GREEN evidence shows 845 tests passing, with the existing `makemigrations --check` test among them.",
+      "confidence": 0.88
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The diff reuses ViewOnlyAdmin rather than writing a new read-only admin. Cross-app relations use string references, so the layering allow-list is untouched. SubscriptionStatus is a TextChoices enum and the factory defaults to it rather than a raw string. The factory follows the existing `require(...)` pattern and its function-local imports. The diff contains no business logic beyond the schema.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The invoice link arrives in an invoicing migration that depends on subscriptions.0001_initial. It uses PROTECT and the (subscription, period_start) unique constraint, and it is the read-only last key of InvoiceReadSerializer. The write serializers are unchanged, so the link cannot be written through the API. Invoice admin is view-only, so posted values are not applied. The full suite stays green, and `record_event` in invoicing/services.py:267 now picks up the new key through InvoiceReadSerializer with no other change needed.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 4,
+      "evidence": "The tests check database state, full row snapshots and response bodies, and the clock is frozen with tests.clock.freeze. One weakness: test_subscription_link_is_read_only_in_invoice_admin does not check the status codes of its two POSTs (test_subscription_model.py:325-330). The implementer's notes acknowledge this. Because the 403 is not checked, a regression that made the form accept the post without saving the link would still pass, as would one that turned the response into a 500.",
+      "confidence": 0.75
+    }
+  ],
+  "weighted_average": 4.679375,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.7"
+  },
+  "missing": [],
+  "extra": [],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "In test_subscription_link_is_read_only_in_invoice_admin, the Invoice admin change and add POSTs never check their HTTP status. The test therefore cannot tell a 403 refusal apart from a 200 re-rendered form or a 500.",
+      "severity": "Minor",
+      "confidence": 0.45,
+      "evidence": "`root_client.post(change_url, {**form, **sent})` and `root_client.post(\"/admin/invoicing/invoice/add/\", {...})` are called without capturing or checking the response. Only `_link(draft.pk)`, the invoice count and `subscription.invoices.exists()` are checked afterwards. InvoiceAdmin inherits ViewOnlyAdmin.has_add_permission and has_change_permission, both of which return False (invoicing/admin.py:28-32), so both POSTs should return 403 today.\nREJECTED: This contradicts a recorded decision. For the Invoice admin, the spec asks only that a fresh read of the draft shows null and that no linked invoice is created. It sets no status code, unlike the Subscription admin test, where it explicitly requires 403. The test_writer notes in the diff say so directly: 'the add and change posts don't assert a status code; the spec only requires that nothing is linked, so the test checks the database instead.' The test checks exactly what the spec asks: `_link(draft.pk)`, the invoice count and `subscription.invoices.exists()`. It also checks that the change page HTML has no link inputs. The reviewer is also wrong that a 500 would go unnoticed. Django's test Client re-raises view exceptions by default, so a server error would fail the test anyway.",
+      "dimension": "Test Quality",
+      "file_path": "tests/test_subscription_model.py",
+      "line": 325,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "unasserted response status",
+      "other_locations": [
+        "tests/test_subscription_model.py:326"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This contradicts a recorded decision. For the Invoice admin, the spec asks only that a fresh read of the draft shows null and that no linked invoice is created. It sets no status code, unlike the Subscription admin test, where it explicitly requires 403. The test_writer notes in the diff say so directly: 'the add and change posts don't assert a status code; the spec only requires that nothing is linked, so the test checks the database instead.' The test checks exactly what the spec asks: `_link(draft.pk)`, the invoice count and `subscription.invoices.exists()`. It also checks that the change page HTML has no link inputs. The reviewer is also wrong that a 500 would go unnoticed. Django's test Client re-raises view exceptions by default, so a server error would fail the test anyway."
+    },
+    {
+      "claim": "The implementer removed the autogenerated `customers` and `tenancy` dependencies from invoicing/migrations/0003_invoice_subscription.py. This is behaviourally safe: subscriptions 0001_initial already depends on tenancy 0004 and customers 0001, so the graph still orders them before invoicing 0003.",
+      "severity": "Note",
+      "confidence": 0.8,
+      "evidence": "invoicing/migrations/0003_invoice_subscription.py lists only `('invoicing', '0002_seed_invoice_sequences')` and `('subscriptions', '0001_initial')`. subscriptions/migrations/0001_initial.py lists `('catalog', '0001_initial')`, `('customers', '0001_initial')` and `('tenancy', '0004_organization_slug_unique')`. tests/test_migrations.py's new test checks both parent sets in the graph and runs migrate on an empty file.\nREJECTED: This reports no defect; the reviewer itself concludes the change is safe. The spec says invoicing/0003 depends on exactly ('invoicing', '0002_seed_invoice_sequences') and ('subscriptions', '0001_initial'), and the diff matches that. subscriptions/0001 already depends on tenancy 0004, customers 0001 and catalog 0001, so the ordering holds. The new migration test checks both parent sets in the graph and runs migrate on an empty database. There is nothing to fix.",
+      "dimension": "Integration Coherence",
+      "file_path": "invoicing/migrations/0003_invoice_subscription.py",
+      "line": 9,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "hand-edited migration dependencies (benign)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This reports no defect; the reviewer itself concludes the change is safe. The spec says invoicing/0003 depends on exactly ('invoicing', '0002_seed_invoice_sequences') and ('subscriptions', '0001_initial'), and the diff matches that. subscriptions/0001 already depends on tenancy 0004, customers 0001 and catalog 0001, so the ordering holds. The new migration test checks both parent sets in the graph and runs migrate on an empty database. There is nothing to fix."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}

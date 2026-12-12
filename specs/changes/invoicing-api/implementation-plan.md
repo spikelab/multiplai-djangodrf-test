@@ -642,7 +642,7 @@ Admin follows D11: all six models are view-only, and only draft invoices can be 
 | `subscriptions.services.create_subscription` | `(*, organization, customer_id, price_id, actor) -> Subscription` | API |
 | `subscriptions.services.change_price` | `(*, subscription, price_id: int \| None, actor) -> Subscription` | API |
 | `subscriptions.services.cancel_subscription` | `(*, subscription, at_period_end: bool, actor, require_role: str \| None = "admin") -> Subscription`; uses only `subscription.pk` | API, tests with a stale instance |
-| `subscriptions.billing.bill_next_period` | `(*, subscription_id: int, now: datetime, expected_start: datetime) -> PeriodOutcome`, where `PeriodOutcome` is an enum: `BILLED`, `CANCELED`, `SKIPPED_ALREADY_BILLED`, `NOT_ACTIVE`, `NOT_DUE`, `REFUSED`; `REFUSED` carries a reason | command, tests |
+| `subscriptions.billing.bill_next_period` | `(*, subscription_id: int, now: datetime, expected_start: datetime) -> PeriodOutcome`, where `OutcomeKind(enum.Enum)` has `BILLED`, `ADVANCED`, `CANCELED`, `SKIPPED_ALREADY_BILLED`, `NOT_ACTIVE`, `NOT_DUE`, `REFUSED`, and `PeriodOutcome` is a frozen dataclass `(kind: OutcomeKind, current_period_end: datetime \| None = None, reason: str \| None = None)`; `REFUSED` carries a reason; only `resolve_conflict` returns `ADVANCED` | command, tests |
 | `subscriptions.billing.run` | `(*, now: datetime, stdout, stderr) -> Summary`, where `Summary` holds `billed_ids`, `invoices_created`, `canceled` and `skipped` | command |
 
 ### Create, PATCH and cancel (spec `subscription-api`, `subscription-invoicing`)
@@ -692,6 +692,7 @@ loop:
         hooks.before_transaction("subscriptions.billing_conflict", subscription_id=sid)
         outcome = resolve_conflict(subscription_id=sid, period_start=expected, now=now)
     BILLED → invoices_created += 1, billed_ids.add(sid); expected = new current_period_end; continue
+    ADVANCED → expected = outcome.current_period_end; continue   (counts nothing: the skip was counted at the IntegrityError)
     SKIPPED_ALREADY_BILLED → skipped += 1; expected = re-read current_period_end; continue
     CANCELED → canceled += 1; break
     REFUSED → stderr line; break
@@ -710,7 +711,7 @@ loop:
 
 Any other exception propagates. That rolls back only the current period and ends the run, which delivers the S1 and S2 scenarios and the "transition refusal ends the run" scenario.
 
-**`resolve_conflict`** runs in a new `atomic()` with `lock_row` first. It applies the spec's ordered cases. "Accepted" means: same organization and customer, currency equal to the current price's currency, and status in `{open, paid, uncollectible}`. An accepted invoice advances the period without creating an invoice and records `subscription.renewed`. An unusable invoice writes `run_billing: subscription <id> not billed: invoice <invoice id> for period <period_start> cannot be used`.
+**`resolve_conflict`** runs in a new `atomic()` with `lock_row` first. It applies the spec's ordered cases. "Accepted" means: same organization and customer, currency equal to the current price's currency, and status in `{open, paid, uncollectible}`. Its outcomes: now canceled → `NOT_ACTIVE`; `current_period_start` already at or past the period's start → `ADVANCED` with the re-read end; `cancel_at_period_end` → `CANCELED`; a failed check → `REFUSED`. An accepted invoice advances the period without creating an invoice, records `subscription.renewed` and returns `ADVANCED` with the new end. An unusable invoice writes `run_billing: subscription <id> not billed: invoice <invoice id> for period <period_start> cannot be used`.
 
 **Output.** The summary is printed once with `self.stdout.write`. The four counts come from `Summary`: `subscriptions_billed` is `len(billed_ids)`.
 

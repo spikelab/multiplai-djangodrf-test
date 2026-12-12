@@ -29,7 +29,7 @@ INVOICE_KEYS = {
     "id", "organization", "customer", "currency", "discount_percent", "number", "status",
     "subtotal", "discount", "tax", "total", "amount_paid", "amount_credited", "amount_refunded",
     "amount_due", "issued_at", "due_at", "period_start", "period_end", "created_at",
-    "updated_at", "lines",
+    "updated_at", "lines", "subscription",
 }  # fmt: skip
 LINE_KEYS = {
     "id", "invoice", "description", "quantity", "unit_amount", "price", "tax_rate",
@@ -433,7 +433,7 @@ def test_invoice_read_keys_on_create_detail_and_list():
         "id", "organization", "customer", "currency", "discount_percent", "number", "status",
         "subtotal", "discount", "tax", "total", "amount_paid", "amount_credited",
         "amount_refunded", "amount_due", "issued_at", "due_at", "period_start", "period_end",
-        "created_at", "updated_at", "lines",
+        "created_at", "updated_at", "lines", "subscription",
     ]  # fmt: skip
 
 

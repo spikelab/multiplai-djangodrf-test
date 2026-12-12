@@ -151,3 +151,22 @@ def make_credit_note(invoice=None, **kw):
     )
     invoice.refresh_from_db()
     return credit_note
+
+
+def make_subscription(organization, customer, price, **kw):
+    """An active subscription whose first period starts now (or at `current_period_start`) and
+    ends where the period rules put it for `price`."""
+    from django.utils import timezone
+
+    subscriptions = require("subscriptions.models")
+    period_end = require("subscriptions.periods").period_end
+    start = kw.setdefault("current_period_start", timezone.now())
+    anchor = kw.setdefault("billing_anchor_day", start.day)
+    if "current_period_end" not in kw:
+        kw["current_period_end"] = period_end(
+            start, interval=price.interval, interval_count=price.interval_count, anchor_day=anchor
+        )
+    kw.setdefault("status", subscriptions.SubscriptionStatus.ACTIVE)
+    return subscriptions.Subscription.objects.create(
+        organization=organization, customer=customer, price=price, **kw
+    )
