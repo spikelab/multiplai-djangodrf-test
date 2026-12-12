@@ -20,3 +20,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   `race_calls` and `tests/concurrent_scenarios/webhooks.py` were already written by the test pass, so this block needed only the three app modules.
+
+## Block 5 — Webhook endpoint API: create with a one-time secret, read, PUT and PATCH (test_writer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  The spec names no test for a PATCH whose endpoint is deleted after `get_object()` (step 3), for PUT doing full validation, or for create with `active: false`. I added a test for each, following the design text. In the lock-order test for create, no `SELECT` of `webhooks_webhookendpoint` is expected inside the block, because create only inserts. The test requires a membership `SELECT` there, and requires that any endpoint `SELECT` comes after the lock `UPDATE`.

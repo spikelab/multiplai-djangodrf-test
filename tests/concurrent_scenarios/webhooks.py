@@ -69,3 +69,30 @@ def concurrent_redelivers() -> dict:
             object_id=delivery.pk,
         ).count(),
     }
+
+
+def concurrent_endpoint_deactivations() -> dict:
+    from tests.api import client_for
+    from tests.concurrent_scenarios import race
+    from tests.factories import make_membership, make_org, make_webhook_endpoint
+
+    endpoint_model = require("webhooks.models").WebhookEndpoint
+    audit_log = require("audit.models").AuditLog
+    org = make_org(name="Acme", slug="acme")
+    endpoint = make_webhook_endpoint(organization=org, active=True)
+    clients = [client_for(make_membership(organization=org, role="admin").user) for _ in range(2)]
+    url = f"/api/orgs/acme/webhook-endpoints/{endpoint.pk}/"
+
+    responses = race(
+        *((lambda c=c: c.patch(url, {"active": False}, format="json")) for c in clients)
+    )
+
+    rows = audit_log.objects.filter(
+        action="webhook_endpoint.updated", object_type="webhookendpoint", object_id=endpoint.pk
+    ).order_by("id")
+    return {
+        "statuses": [r["status"] for r in responses],
+        "bodies": [r["body"] for r in responses],
+        "active": endpoint_model.objects.get(pk=endpoint.pk).active,
+        "updated_rows": [[row.from_state, row.to_state] for row in rows],
+    }
