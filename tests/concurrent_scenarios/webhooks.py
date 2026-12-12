@@ -36,3 +36,36 @@ def concurrent_final_attempts() -> dict:
 def concurrent_failures() -> dict:
     _, results, fresh = _race_attempts(ok=False, error="x")
     return {"results": results, "status": str(fresh.status), "attempts": fresh.attempts}
+
+
+def concurrent_redelivers() -> dict:
+    from tests.api import client_for
+    from tests.concurrent_scenarios import race
+    from tests.factories import make_membership, make_org, make_webhook_endpoint
+
+    delivery_model = require("webhooks.models").WebhookDelivery
+    audit_log = require("audit.models").AuditLog
+    org = make_org(name="Acme", slug="acme")
+    delivery = make_webhook_delivery(
+        endpoint=make_webhook_endpoint(organization=org),
+        status="failed",
+        attempts=5,
+        last_error="timeout 5",
+    )
+    clients = [client_for(make_membership(organization=org, role="admin").user) for _ in range(2)]
+    url = f"/api/orgs/acme/webhook-deliveries/{delivery.pk}/redeliver/"
+
+    responses = race(*((lambda c=c: c.post(url)) for c in clients))
+
+    fresh = delivery_model.objects.get(pk=delivery.pk)
+    return {
+        "statuses": [r["status"] for r in responses],
+        "bodies": [r["body"] for r in responses],
+        "status": str(fresh.status),
+        "attempts": fresh.attempts,
+        "redelivered_rows": audit_log.objects.filter(
+            action="webhook_delivery.redelivered",
+            object_type="webhookdelivery",
+            object_id=delivery.pk,
+        ).count(),
+    }
