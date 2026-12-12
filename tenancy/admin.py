@@ -52,6 +52,9 @@ class OrganizationAdmin(admin.ModelAdmin):
         actor = request.user
         # Deletes first, as Django's own formset.save() does, so a re-added user cannot clash.
         for membership in formset.deleted_objects:
+            # Validation copied the row's submitted values onto the instance; the audit
+            # row must record the membership as stored.
+            membership.refresh_from_db(fields=["role"])
             audit_membership_deleted(membership, actor)
         for row in formset.initial_forms:
             if row in formset.deleted_forms:
