@@ -55,3 +55,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: clarify
 - SURPRISES:
   The spec doesn't say what a PUT without `active` should do. I assumed it keeps the stored value, which is what JSON does today and what the finding describes. Under that assumption, `default=True` on the serializer field would be a regression for inactive endpoints, so the guard test pins it down.
+
+## Block 1 — Fix finding 018b1687ef (implementer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  `catalog/serializers.py` has the same flaw, outside this PR. `ProductSerializer` and `PriceSerializer` build `active` from the model's `BooleanField(default=True)`, so DRF gives it `required=False` with no default. A form-encoded product or price create without `active` therefore stores `active=False`. That code belongs to tenancy-core, which is not in this PR's diff, so I left it alone; it needs its own follow-up.
