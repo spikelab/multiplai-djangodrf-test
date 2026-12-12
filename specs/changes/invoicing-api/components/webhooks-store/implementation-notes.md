@@ -50,3 +50,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   gitleaks' `generic-api-key` rule matched reviewer prose and a quoted commit SHA in buildme's generated review records (`reviews/block-06-round-*.json`), none of them a credential. The first answer, a `.gitleaksignore` pinned to file and line, broke whenever a record was regenerated and needed a new entry for every review round. It is replaced by `.gitleaks.toml`, which extends the default rules and skips only `generic-api-key`, only for `specs/changes/*/components/*/reviews/*.json`. Every other rule still scans those files, and test fakes keep the inline `gitleaks:allow` comments. The spec asks for none of this. It exists only so the repository's secret scan passes on the review artifacts the pipeline commits.
+
+## Block 1 — Fix finding 018b1687ef (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec doesn't say what a PUT without `active` should do. I assumed it keeps the stored value, which is what JSON does today and what the finding describes. Under that assumption, `default=True` on the serializer field would be a regression for inactive endpoints, so the guard test pins it down.
