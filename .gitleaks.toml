@@ -1,0 +1,10 @@
+# buildme writes its review records (specs/changes/<change>/components/<component>/reviews/*.json)
+# as generated JSON. Reviewer prose and quoted commit SHAs in them trip generic-api-key, so that
+# one rule is skipped for those files only; every other rule still scans them.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated buildme review records: prose and SHAs, no credentials"
+targetRules = ["generic-api-key"]
+paths = ['''^specs/changes/[^/]+/components/[^/]+/reviews/[^/]+\.json$''']
