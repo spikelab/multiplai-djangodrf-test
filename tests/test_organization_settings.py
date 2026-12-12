@@ -1,5 +1,6 @@
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
@@ -178,6 +179,47 @@ def test_zero_payment_terms_are_allowed():
     assert response.status_code == 200
     assert response.json()["payment_terms_days"] == 0
     assert _state(org) == ("Acme", "acme", 0)
+
+
+def test_payment_terms_above_100_years_are_refused():
+    # A larger value can push `due_at` past the last date Python can hold, so finalizing
+    # an invoice, creating a subscription and run_billing would fail with an overflow.
+    org = _acme()
+    owner = make_membership(organization=org, role="owner").user
+
+    response = client_for(owner).patch(
+        "/api/orgs/acme/", {"payment_terms_days": 36501}, format="json"
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "payment_terms_days": ["Ensure this value is less than or equal to 36500."]
+    }
+    assert _state(org) == ("Acme", "acme", 30)
+    assert not _settings_rows().exists()
+
+
+def test_payment_terms_of_100_years_are_allowed():
+    org = _acme()
+    owner = make_membership(organization=org, role="owner").user
+
+    response = client_for(owner).patch(
+        "/api/orgs/acme/", {"payment_terms_days": 36500}, format="json"
+    )
+
+    assert response.status_code == 200
+    assert _state(org) == ("Acme", "acme", 36500)
+
+
+def test_model_validation_refuses_payment_terms_above_100_years():
+    # Django admin validates through the model field, so the same limit applies there.
+    org = _acme()
+    org.payment_terms_days = 36501
+
+    with pytest.raises(ValidationError) as excinfo:
+        org.full_clean()
+
+    assert list(excinfo.value.message_dict) == ["payment_terms_days"]
 
 
 def test_slug_in_body_is_ignored():

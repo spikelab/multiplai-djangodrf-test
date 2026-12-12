@@ -1,14 +1,21 @@
 from django.conf import settings
+from django.core.validators import MaxValueValidator
 from django.db import models
 from django.db.models import Q
 
 from tenancy.roles import Role
 
+# 100 years.
+MAX_PAYMENT_TERMS_DAYS = 36500
+
 
 class Organization(models.Model):
     name = models.CharField(max_length=200)
     slug = models.SlugField(max_length=50, unique=True)
-    payment_terms_days = models.PositiveIntegerField(default=30)
+    # The upper limit keeps `issued_at + payment_terms_days` inside what a date can hold.
+    payment_terms_days = models.PositiveIntegerField(
+        default=30, validators=[MaxValueValidator(MAX_PAYMENT_TERMS_DAYS)]
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
