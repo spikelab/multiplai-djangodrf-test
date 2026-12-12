@@ -1,0 +1,12 @@
+# Implementation Notes
+
+Surprises reported by the build's agents in their `SURPRISES:` / `SPEC_IMPACT:`
+slots, appended as they happened. `contradicts` means the block could only be
+built by doing something the spec/design does not say (or says otherwise).
+These notes are the input to the end-of-build respec proposal (`respec.md`);
+no spec file is edited from them automatically.
+
+## Block 1 — Webhooks app and fan-out: one pending delivery per active subscribed endpoint (test_writer)
+- SPEC_IMPACT: clarify
+- SURPRISES:
+  The spec leaves the amount of the pre-recorded payment `p` open; I used 500 on the 1000 invoice so the refund of 50 is valid and the invoice stays open. `ruff format --check` already reports pre-existing formatting drift in `tests/factories.py` (in `make_payment`); I left it alone because CI runs only `ruff check`.
