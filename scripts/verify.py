@@ -139,8 +139,15 @@ def run_flow(client: httpx.Client, flow: dict, tokens: dict[str, str]) -> dict:
         result["observed"] = observed
         if not passed:
             return result
+        missing = {}
         for var, key in (step.get("save") or {}).items():
             variables[var] = lookup(data, key)
+            if variables[var] is MISSING:
+                missing[var] = f"{key} is missing"
+        if missing:
+            # A later step must never send the placeholder as if it were a value.
+            observed["save"] = missing
+            return result
     result["passed"] = True
     return result
 

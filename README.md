@@ -212,7 +212,7 @@ Each step has a `name`, `method` and `path`, and optionally `as` (another
 seeded user for that step), a `json` body, `expect` (`status`, and `json` with
 dotted keys and their exact values, or `present` with keys that must have a
 value) and `save` (a variable taken from a dotted key of the response, such as
-`invoice: id` or `customer: results.0.id`). Later steps use a saved value as
+`invoice: id` or `customer: results.0.id`; the step fails when that key is missing). Later steps use a saved value as
 `{invoice}` in a path, or as `"{invoice}"` in a body to keep its type. The
 comment at the top of the file lists the same keys.
 

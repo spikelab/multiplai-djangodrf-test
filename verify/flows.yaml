@@ -7,7 +7,8 @@
 #           saved value itself (an id stays a number), other strings use {var} in place
 #   expect: status, and optionally json (dotted keys and their exact values) and
 #           present (dotted keys that must hold a value that is not null)
-#   save:   var: dotted key in the response JSON (list items by index, e.g. results.0.id)
+#   save:   var: dotted key in the response JSON (list items by index, e.g. results.0.id);
+#           the step fails when the key is missing
 
 - name: owner-invoice-paid-in-full
   who: north-owner

@@ -16,6 +16,7 @@ from catalog.models import Price, Product
 from customers.models import Customer
 from tenancy.models import Membership, Organization
 from tenancy.roles import Role
+from tenancy.services import audit_membership_created
 
 ORGANIZATIONS = [("north-demo", "North Demo"), ("south-demo", "South Demo")]
 
@@ -56,9 +57,12 @@ class Command(BaseCommand):
             elif created:
                 user.set_unusable_password()
                 user.save(update_fields=["password"])
-            Membership.objects.get_or_create(
+            membership, created = Membership.objects.get_or_create(
                 user=user, organization=organizations[slug], defaults={"role": role}
             )
+            if created:
+                # Every membership creation writes its `membership.created` row.
+                audit_membership_created(membership, None)
             Token.objects.get_or_create(user=user)
             self.stdout.write(f"seed_demo: {username} {role} in {slug}")
 

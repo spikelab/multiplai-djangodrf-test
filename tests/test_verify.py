@@ -17,6 +17,7 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from rest_framework.authtoken.models import Token
 
+from audit.models import AuditLog
 from catalog.models import Price, Product
 from customers.models import Customer
 from tenancy.models import Membership, Organization
@@ -74,6 +75,23 @@ def test_a_changed_expected_value_fails_and_names_the_flow_and_step(tmp_path):
     assert failed[0]["observed"]["json"]["amount_due"] == 6000
 
 
+def test_a_value_missing_from_the_response_fails_the_step_that_saves_it(tmp_path):
+    flows = yaml.safe_load(FLOWS.read_text())
+    flow = next(f for f in flows if f["name"] == "void-paid-invoice-refused")
+    step = next(s for s in flow["steps"] if s["name"] == "create-draft")
+    step["save"] = {"invoice": "no_such_key"}
+    broken = tmp_path / "flows.yaml"
+    broken.write_text(yaml.safe_dump([flow], sort_keys=False))
+
+    completed = run_verify("--flows", str(broken), "--all")
+
+    assert completed.returncode == 1
+    [result] = result_lines(completed.stdout)
+    assert result["passed"] is False
+    assert result["step"] == "create-draft"
+    assert result["observed"]["save"] == {"invoice": "no_such_key is missing"}
+
+
 def test_an_unknown_flow_name_exits_2():
     completed = run_verify("no-such-flow")
 
@@ -124,6 +142,7 @@ def test_s3_seed_demo_twice_creates_nothing_new(monkeypatch):
     call_command("seed_demo")
 
     assert {model.__name__: model.objects.count() for model in SEEDED_MODELS} == counts
+    assert AuditLog.objects.filter(action="membership.created").count() == 5
     assert counts == {
         "User": 5,
         "Organization": 2,
