@@ -175,6 +175,47 @@ uv run pytest -q
 
 CI runs the same checks on every pull request that is not a draft.
 
+## Verify
+
+`scripts/verify.py` runs user flows through the real HTTP server:
+
+```bash
+uv run python scripts/verify.py --all
+uv run python scripts/verify.py owner-invoice-paid-in-full
+```
+
+Each run migrates a new SQLite file in a temporary directory, seeds it with
+`manage.py seed_demo`, starts `runserver` on a free port of `127.0.0.1` and
+runs the flows in `verify/flows.yaml`. It prints one JSON line per flow:
+
+```json
+{"flow": "viewer-reads-but-cannot-write", "passed": true, "step": "create-customer-refused", "expected": {"status": 403}, "observed": {"status": 403}}
+```
+
+`step` is the first step that failed, or the last step when the flow passed.
+`expected` is that step's `expect` from the flows file, and `observed` is what
+the server answered for the same keys. The command exits 0 only when every flow
+passed, and 2 for an unknown flow name. `--flows <file>` runs another flows file.
+The server is stopped and the temporary directory removed when the run ends,
+also on Ctrl-C.
+
+`seed_demo` creates the organizations `north-demo` (the users `north-owner`,
+`north-admin`, `north-member` and `north-viewer`, one per role) and
+`south-demo` (`south-owner`), a customer `customer@example.com` and a product
+with a one-off and a monthly price, all in USD. Running it again creates nothing
+new. Passwords come from the `DEMO_PASSWORD` environment variable, which
+`verify.py` sets to a new random value on each run.
+
+To add a flow, append an entry to `verify/flows.yaml` with a `name`, the
+seeded user it runs as (`who`), a one-sentence `description` and its `steps`.
+Each step has a `name`, `method` and `path`, and optionally `as` (another
+seeded user for that step), a `json` body, `expect` (`status`, and `json` with
+dotted keys and their exact values, or `present` with keys that must have a
+value) and `save` (a variable taken from a dotted key of the response, such as
+`invoice: id` or `customer: results.0.id`; the step fails when that key is missing). Later steps use a saved value as
+`{invoice}` in a path, or as `"{invoice}"` in a body to keep its type. The
+comment at the top of the file lists the same keys.
+
 ## Settings
 
 | Variable | Default | Meaning |

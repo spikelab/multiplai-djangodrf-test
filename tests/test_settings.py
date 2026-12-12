@@ -106,7 +106,7 @@ TENANT_FOUNDATION_APPS = [
 ]
 
 
-LATER_COMPONENT_APPS = ["invoicing", "payments", "subscriptions", "webhooks"]
+LATER_COMPONENT_APPS = ["invoicing", "payments", "subscriptions", "webhooks", "demo"]
 
 
 def test_installed_apps_are_the_tenant_foundation_then_later_apps_in_order():

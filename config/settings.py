@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "payments",
     "subscriptions",
     "webhooks",
+    "demo",
 ]
 
 MIDDLEWARE = [
