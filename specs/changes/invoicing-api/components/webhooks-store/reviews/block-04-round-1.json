@@ -1,0 +1,121 @@
+{
+  "generated_at": "2026-12-12T08:46:11.406415+00:00",
+  "kind": "review",
+  "block": {
+    "number": 4,
+    "name": "Redeliver a failed webhook delivery"
+  },
+  "round": 1,
+  "head_sha": "2d2b9393d3059106073faad9d8ac709f774341c4",
+  "reviewed_sha": "2d2b9393d3059106073faad9d8ac709f774341c4",
+  "scores": [
+    {
+      "dimension": "Spec Compliance",
+      "weight": 3,
+      "score": 5,
+      "evidence": "Every redeliver scenario is implemented and tested with exact bodies. Reset: services.py:157-161, test lines 146-166. Re-attempt after reset: test lines 169-183. Audit with owner actor and failed\u2192pending: test lines 186-200. 409 for pending/succeeded with captured fields unchanged: test lines 206-219. 403 for member/viewer: lines 237-246. Foreign-id 404: lines 249-262. Lock-first, demote\u2192403, remove\u2192404, lock timeout\u2192409 DELIVERY_LOCKED, concurrent [200, 409] with one audit row: lines 268-364. Both message constants match the spec byte for byte (webhooks/messages.py:4-5). The read-only 405 scenarios are covered by the existing tests/test_webhook_deliveries_api.py:204-229.",
+      "confidence": 0.9
+    },
+    {
+      "dimension": "Code Architecture",
+      "weight": 2,
+      "score": 5,
+      "evidence": "It follows the repo's service pattern exactly (hooks \u2192 atomic \u2192 lock_row \u2192 recheck_caller \u2192 fresh select_for_update read \u2192 write \u2192 record_event), the same shape as invoicing/payments services. Messages live in webhooks/messages.py, and the view imports DELIVERY_LOCKED from there. The view is thin. The `_audit_delivery` helper is a small generalisation that removes three duplicated record_event calls. New imports (tenancy.exceptions, tenancy.guard, tenancy.roles, rest_framework.exceptions) are tenancy and DRF imports like the existing ones. Nothing speculative is added.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Integration Coherence",
+      "weight": 2,
+      "score": 5,
+      "evidence": "The route comes from `@action(detail=True, url_path=\"redeliver\")` on the already-registered viewset, so no URL change is needed. `webhook_delivery.redelivered` is not in EVENT_TYPES, so enqueue_deliveries returns [] before any query (services.py:48-49), and the test asserts the delivery count is unchanged. The redeliver response uses the same WebhookDeliverySerializer as list and retrieve, and a redelivered row goes back to record_attempt (test lines 169-183). Existing record_attempt callers are unchanged. The implementer reports the full suite at 1066 passing.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Transactional Integrity & Concurrency",
+      "weight": 1,
+      "score": 5,
+      "evidence": "The write lock is the first statement in the transaction (services.py:142), and the block_statements test verifies it. The membership and the delivery are both re-read after the lock. The reset and the audit row share one `atomic()`. A lock timeout is turned into a 409 by `api_lock_conflict`, which catches only the 'database is locked' OperationalError (tenancy/locking.py:29-36). The file-DB race asserts [200, 409], no 500, the loser's exact body, final state pending/0, and exactly one redelivered row. In the view, `get_object()` reads before `atomic()` in autocommit, so the transaction never upgrades from a shared lock, which avoids SQLite's busy-upgrade deadlock.",
+      "confidence": 0.85
+    },
+    {
+      "dimension": "Test Quality",
+      "weight": 1,
+      "score": 5,
+      "evidence": "Outcomes are asserted from DB re-reads and exact JSON, and the clock is frozen via tests.clock.freeze. Monkeypatches only inject faults or observation points and are paired with outcome assertions. The tests cover the stale instance, demote, remove, delivery deletion and lock timeout, and the concurrency test uses a barrier, not sleeps. Test names describe what they assert.",
+      "confidence": 0.85
+    }
+  ],
+  "weighted_average": 4.800000000000001,
+  "gate": {
+    "passed": true,
+    "reason": "Review passed: weighted average 4.8"
+  },
+  "missing": [],
+  "extra": [
+    "tests/test_webhook_redelivery.py:286-334 adds `test_delivery_removed_before_the_transaction_gets_404`, which covers spec check 3 (delivery gone \u2192 404) through the hook. The spec's test list does not ask for it, but it is a consistent, useful addition, not scope creep."
+  ],
+  "misunderstood": [],
+  "accepted": [],
+  "rejected": [
+    {
+      "claim": "The fresh delivery re-read in `redeliver` filters by pk only, not by organization. This is safe only because an endpoint's organization never changes, and the code relies on that.",
+      "severity": "Note",
+      "confidence": 0.4,
+      "evidence": "webhooks/services.py:143-151: `recheck_caller(organization_id=delivery.endpoint.organization_id, ...)` then `WebhookDelivery.objects.select_for_update().select_related(\"endpoint__organization\").filter(pk=delivery.pk).first()`. The docstring at 136-139 states the assumption, and spec step 4 prescribes this exact query.\nREJECTED: This restates a deliberate spec decision rather than finding a deviation. Spec step 3 says taking the organization id from the instance is safe because an endpoint's organization never changes. Spec step 4 prescribes this exact pk-only `select_for_update().select_related(\"endpoint__organization\").filter(pk=delivery.pk).first()` re-read. Cross-tenant access is already blocked at `self.get_object()` in the view, which the foreign-id 404 test covers.",
+      "dimension": "Transactional Integrity & Concurrency",
+      "file_path": "webhooks/services.py",
+      "line": 146,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "invariant held by a comment (spec-sanctioned)",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "This restates a deliberate spec decision rather than finding a deviation. Spec step 3 says taking the organization id from the instance is safe because an endpoint's organization never changes. Spec step 4 prescribes this exact pk-only `select_for_update().select_related(\"endpoint__organization\").filter(pk=delivery.pk).first()` re-read. Cross-tenant access is already blocked at `self.get_object()` in the view, which the foreign-id 404 test covers."
+    },
+    {
+      "claim": "The `_audit_delivery` refactor keeps the earlier behaviour of `_record_final_outcome`: both existing callers pass actor=None and from_state=PENDING, and to_state is still `delivery.status`.",
+      "severity": "Note",
+      "confidence": 0.9,
+      "evidence": "The removed lines `None,` and `DeliveryStatus.PENDING,` are replaced by `actor,` and `from_state,` (services.py:82-85). The callers at services.py:111-116 and 126-131 pass `actor=None, from_state=DeliveryStatus.PENDING`. Redeliver passes `from_state=DeliveryStatus.FAILED`, and to_state comes from `fresh.status`, which equals PENDING after line 157, matching spec step 7's literal `DeliveryStatus.PENDING`.\nREJECTED: No defect is claimed. The finding confirms the `_audit_delivery` refactor preserves behaviour. Both existing callers pass `actor=None, from_state=DeliveryStatus.PENDING`, and to_state is still `delivery.status`. For redeliver, `fresh.status` is PENDING after the save, which matches spec step 7. Nothing needs fixing.",
+      "dimension": "removed-behavior",
+      "file_path": "webhooks/services.py",
+      "line": 78,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "refactor verified, no invariant lost",
+      "other_locations": [
+        "webhooks/services.py:111",
+        "webhooks/services.py:126",
+        "webhooks/services.py:162"
+      ],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "No defect is claimed. The finding confirms the `_audit_delivery` refactor preserves behaviour. Both existing callers pass `actor=None, from_state=DeliveryStatus.PENDING`, and to_state is still `delivery.status`. For redeliver, `fresh.status` is PENDING after the save, which matches spec step 7. Nothing needs fixing."
+    },
+    {
+      "claim": "The view docstring change keeps its invariant: `write_min_role()` now reads the minimum from the unsafe `redeliver` action (admin) instead of the read actions (also admin), so unoffered methods still give 403 below admin and 405 from admin up.",
+      "severity": "Note",
+      "confidence": 0.8,
+      "evidence": "webhooks/views.py:24 `min_roles = {..., \"redeliver\": Role.ADMIN}`. tenancy/viewsets.py:54-74: `_unsafe_actions` includes extra actions with non-safe methods, and `_lowest(self.min_roles.get(a, Role.OWNER) ...)` returns admin. Existing tests in tests/test_webhook_deliveries_api.py:204-229 assert the 405 and 403-before-405 bodies.\nREJECTED: No defect is claimed. The finding confirms that adding `\"redeliver\": Role.ADMIN` to `min_roles` keeps the write minimum at admin. Unoffered methods therefore still get 403 below admin and 405 from admin up, as the updated docstring says. This is a correct observation with no actionable problem.",
+      "dimension": "removed-behavior",
+      "file_path": "webhooks/views.py",
+      "line": 24,
+      "reviewers": [],
+      "finding_id": "",
+      "defect_class": "docstring rewrite verified, no invariant lost",
+      "other_locations": [],
+      "duplicate_of": null,
+      "in_fix_scope": null,
+      "earlier_judge_reason": "",
+      "judge_reason": "No defect is claimed. The finding confirms that adding `\"redeliver\": Role.ADMIN` to `min_roles` keeps the write minimum at admin. Unoffered methods therefore still get 403 below admin and 405 from admin up, as the updated docstring says. This is a correct observation with no actionable problem."
+    }
+  ],
+  "open_findings": [],
+  "prior_assessments": [],
+  "outside_fix_scope": [],
+  "fix_brief": null,
+  "fix": null
+}
