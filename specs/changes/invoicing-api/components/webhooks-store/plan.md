@@ -91,4 +91,4 @@
 7. Redelivering a failed delivery leaves it `pending` with attempts 0. Editing or deactivating an endpoint leaves its existing deliveries listed.
 8. Member and viewer get 403 on both webhook viewsets, and a non-member gets 404.
 9. The `cloc` output line shows at least 3,000 lines of Python app code, or the shortfall is reported with the count.
-10. A pass/fail table lists each overall Done-means command, run from a fresh clone of `main` after merge, with the output line that proves it.
+10. A pass/fail table lists each overall Done-means command, run from a fresh clone of the webhooks-store branch head (its SHA recorded), with the output line that proves it. The fresh-clone check of `main` after the merge is done by the whole-repo review before `base-v1`.
