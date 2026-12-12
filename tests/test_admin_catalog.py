@@ -303,6 +303,21 @@ def test_recurring_price_without_interval_is_refused(admin_client, acme):
     assert _price_model().objects.count() == count
 
 
+def test_recurring_price_longer_than_100_years_is_refused(admin_client, acme):
+    product = make_product(organization=acme)
+    count = _price_model().objects.count()
+
+    response = admin_client.post(
+        PRICE_ADD,
+        _price_add_data(acme, product, type="recurring", interval="year", interval_count="101"),
+    )
+
+    assert _form_errors(response)["interval_count"] == [
+        "A billing period cannot be longer than 100 years."
+    ]
+    assert _price_model().objects.count() == count
+
+
 def test_price_for_a_product_of_another_organization_is_refused(admin_client, acme, beta):
     beta_product = make_product(organization=beta)
     count = _price_model().objects.count()
