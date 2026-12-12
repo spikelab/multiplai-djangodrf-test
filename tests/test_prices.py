@@ -845,3 +845,17 @@ def test_two_deactivations_at_the_same_time(tmp_path):
     assert result["deactivated_rows"] == [{"from_state": "active", "to_state": "inactive"}]
     assert result["active"] is False
     assert result["unit_amount"] == 1999
+
+
+@pytest.mark.parametrize(
+    ("interval", "too_long", "longest"), [("month", 1201, 1200), ("year", 101, 100)]
+)
+def test_periods_over_100_years_are_refused_by_the_database(interval, too_long, longest):
+    product = make_product(organization=_acme())
+    recurring = {"type": "recurring", "interval": interval}
+
+    with pytest.raises(IntegrityError), transaction.atomic():
+        make_price(product, interval_count=too_long, **recurring)
+    price = make_price(product, interval_count=longest, **recurring)
+
+    assert _fields(price)["interval_count"] == longest
