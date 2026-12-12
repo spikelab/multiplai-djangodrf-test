@@ -785,7 +785,7 @@ Any other exception propagates. That rolls back only the current period and ends
 
 ### Final verification (spec `build-verification`)
 
-1. Run `uv sync` on a fresh clone of `main`.
+1. Run `uv sync` on a fresh clone of the head of the webhooks-store branch, and record its SHA. The report makes no claim about `main` after the merge; the whole-repo review checks that before `base-v1`.
 2. With `UV_OFFLINE=1`, run the five commands.
 3. Run `cloc --include-lang=Python tenancy customers catalog audit invoicing payments subscriptions webhooks config --exclude-dir=migrations,tests`, but only if `cloc` is already installed. If not, mark the size `not measured` and quote the error.
 4. Produce the six-row table.
