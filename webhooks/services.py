@@ -1,13 +1,25 @@
-"""Webhook writes: fan-out of audited events into pending deliveries."""
+"""Webhook writes: fan-out of audited events into pending deliveries, and delivery attempts."""
 
 import secrets
+from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.serializers import DateTimeField
 
+from audit import services as audit_services
 from audit.models import AuditLog
+from tenancy import hooks, locking
 from webhooks.events import EVENT_TYPES
+from webhooks.messages import DELIVERY_NOT_PENDING
 from webhooks.models import DeliveryStatus, WebhookDelivery, WebhookEndpoint
+from webhooks.serializers import WebhookDeliverySerializer
+
+MAX_ATTEMPTS = 5
+
+
+class DeliveryNotPending(Exception):
+    """An attempt was recorded on a delivery that is already succeeded or failed."""
 
 
 def generate_signing_secret() -> str:
@@ -52,3 +64,54 @@ def enqueue_deliveries(entry: AuditLog) -> list[WebhookDelivery]:
         )
         for endpoint in subscribed
     )
+
+
+def _backoff(attempts: int) -> timedelta:
+    """Wait after failure number `attempts`: 1, 2, 4, 8 and 16 minutes."""
+    return timedelta(minutes=2 ** (attempts - 1))
+
+
+def _record_final_outcome(delivery: WebhookDelivery, action: str) -> None:
+    audit_services.record_event(
+        delivery.endpoint.organization,
+        None,
+        action,
+        delivery,
+        DeliveryStatus.PENDING,
+        delivery.status,
+        WebhookDeliverySerializer(delivery).data,
+    )
+
+
+def record_attempt(
+    delivery: WebhookDelivery, ok: bool, error: str | None = None
+) -> WebhookDelivery:
+    """Record one delivery attempt, checked against the row as it stands under the write lock.
+
+    Only `delivery.pk` is used: a stale instance cannot bypass the pending check. A lock that
+    cannot be taken in time raises the raw `OperationalError` to the caller.
+    """
+    hooks.before_transaction("webhooks.record_attempt", delivery_id=delivery.pk)
+    with transaction.atomic():
+        locking.lock_row(WebhookDelivery, delivery.pk)
+        fresh = WebhookDelivery.objects.select_related("endpoint__organization").get(pk=delivery.pk)
+        if fresh.status != DeliveryStatus.PENDING:
+            raise DeliveryNotPending(DELIVERY_NOT_PENDING.format(id=fresh.pk, status=fresh.status))
+
+        fresh.attempts += 1
+        if ok:
+            fresh.status = DeliveryStatus.SUCCEEDED
+            fresh.next_attempt_at = None
+            fresh.save(update_fields=["attempts", "status", "next_attempt_at"])
+            _record_final_outcome(fresh, "webhook_delivery.succeeded")
+            return fresh
+
+        fresh.last_error = error or ""
+        # Kept on a failed delivery: it records when the next attempt would have been due.
+        fresh.next_attempt_at = timezone.now() + _backoff(fresh.attempts)
+        if fresh.attempts >= MAX_ATTEMPTS:
+            fresh.status = DeliveryStatus.FAILED
+        fresh.save(update_fields=["attempts", "status", "next_attempt_at", "last_error"])
+        if fresh.status == DeliveryStatus.FAILED:
+            _record_final_outcome(fresh, "webhook_delivery.failed")
+        return fresh

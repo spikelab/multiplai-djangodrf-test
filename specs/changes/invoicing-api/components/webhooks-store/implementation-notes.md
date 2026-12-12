@@ -15,3 +15,8 @@ no spec file is edited from them automatically.
 - SPEC_IMPACT: none
 - SURPRISES:
   tests/concurrent_scenarios/__init__.py existed before this block. I only appended `race_calls` to it and changed none of its existing lines. The network-import `ast` scan passes before the build, because the existing code already holds that rule, so it is not in RED_EXPECTED. For a failure with no error text (`error=None`) I chose to require `last_error == ""`, which matches the design's `error or ""`.
+
+## Block 2 — `record_attempt`: success, exponential backoff and the S6 refusal (implementer)
+- SPEC_IMPACT: none
+- SURPRISES:
+  `race_calls` and `tests/concurrent_scenarios/webhooks.py` were already written by the test pass, so this block needed only the three app modules.
