@@ -1,0 +1,42 @@
+{
+  "approved": [],
+  "binding": "0e35358762ead69105e87af813ba81d31c461429d822fae37d87aa8eeb9e528a",
+  "change": "service-info",
+  "component": "app-version",
+  "content_digest": "5c2ca00fec95447b8add5b2b17524d7f0297957e5f988798cfa0713c19978031",
+  "repo": "multiplai-djangodrf-test",
+  "revision": "b462ce8043c1c1bc4ac6a3b597b13b3e63e0b6959062efbf455cd55a2daeb5fc",
+  "rows": [
+    {
+      "expected": "The response is 200, `name` is `multiplai-djangodrf-test` and `version` is a text that is not empty.",
+      "id": "app-version / app-version / The app says its version / Version without a login",
+      "input": "`GET /api/version/` sent with no login",
+      "reach": "api",
+      "sources": [
+        "app-version / app-version / The app says its version / Version without a login"
+      ],
+      "status": "specified"
+    },
+    {
+      "expected": "The response is 405.",
+      "id": "app-version / app-version / The app says its version / Only reading is allowed",
+      "input": "`POST /api/version/`",
+      "reach": "api",
+      "sources": [
+        "app-version / app-version / The app says its version / Only reading is allowed"
+      ],
+      "status": "specified"
+    },
+    {
+      "expected": "`README.md` names `/api/version/` and says that it needs no login.",
+      "id": "app-version / app-version / The README names the endpoint / A reader finds the endpoint",
+      "input": "A person reads `README.md` on GitHub",
+      "reach": "unreachable",
+      "sources": [
+        "app-version / app-version / The README names the endpoint / A reader finds the endpoint"
+      ],
+      "status": "specified"
+    }
+  ],
+  "spec_sha": "23e1f5d2121c30cf2d258ae25e58bcb88c63a4cb"
+}
