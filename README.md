@@ -49,7 +49,7 @@ everything except the audit log, webhook endpoints and webhook deliveries.
 |---|---|---|
 | (the organization) | GET, PATCH | Owners change `name` and `payment_terms_days`. |
 | `memberships/` | GET, POST, PATCH, DELETE | Admins and owners add existing users by `username` and change roles. Admins can manage only members and viewers. Anyone can remove their own membership. The organization always keeps at least one owner. |
-| `customers/` | GET, POST, PATCH | Members and above. `POST customers/<id>/archive/` archives a customer. By default the list leaves archived customers out. `?include_archived=true` adds them, and `?archived=true` or `?archived=false` lists only archived or only active customers. `?email=` matches regardless of case. |
+| `customers/` | GET, POST, PATCH | Members and above. `POST customers/<id>/archive/` archives a customer. `POST customers/import/` [imports a CSV](#import-customers). By default the list leaves archived customers out. `?include_archived=true` adds them, and `?archived=true` or `?archived=false` lists only archived or only active customers. `?email=` matches regardless of case. |
 | `products/` | GET, POST, PATCH | Admins and owners. |
 | `prices/` | GET, POST, PATCH | Admins and owners. After creation, a price only accepts `{"active": false}`. |
 | `audit-log/` | GET | Read-only, and only admins and owners can read it. Filter with `?object_type=` and `?object_id=`. |
@@ -102,6 +102,39 @@ the API's rules for `url` and `event_types`. Admin never shows the signing
 secret and generates one for each endpoint it adds. An endpoint's organization
 cannot be changed once it is added, and an endpoint that has deliveries cannot
 be deleted, nor can its organization.
+
+## Import customers
+
+Members and above can import a CSV through the API, and an operator can do it
+from the command line:
+
+```bash
+curl -X POST -H "Authorization: Token <key>" -H "Content-Type: application/json" \
+  -d '{"csv": "name,email\nAna,ana@example.com\n"}' \
+  localhost:8000/api/orgs/acme/customers/import/
+# {"created": 1, "updated": 0, "unchanged": 0}
+uv run python manage.py import_customers acme customers.csv --dry-run
+uv run python manage.py import_customers acme customers.csv
+# created=1 updated=0 unchanged=0
+```
+
+The first line must be the header `name,email`. The command reads UTF-8 files.
+Blank lines are skipped, and spaces around a name or an email are dropped. A row
+whose email belongs to a customer of the organization, regardless of case, gives
+that customer the row's name and keeps the email as it was stored. Any other row
+creates a customer. Importing the same file again changes nothing.
+
+If any row is invalid, nothing is saved. A row is invalid when it does not have
+exactly two columns, its name or email would be refused for a new customer, its
+email is on an earlier row, or its email is that of an archived customer. The
+API answers 400 with one entry per invalid row, and the command exits 1 with the
+same lines on stderr. The header is line 1:
+
+```json
+{"errors": [{"line": 3, "message": "email: Enter a valid email address."}]}
+```
+
+With `--dry-run` the command checks and counts the rows but saves nothing.
 
 ## Webhooks
 
