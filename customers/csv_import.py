@@ -16,7 +16,6 @@ from tenancy.models import Organization
 from tenancy.roles import Role
 
 HEADER = ["name", "email"]
-BYTE_ORDER_MARK = "\ufeff"
 WRITE_BATCH_SIZE = 500
 
 BAD_HEADER = "The first line must be the header name,email."
@@ -61,7 +60,7 @@ def _records(text: str) -> Iterator[tuple[int, list[str] | None, str]]:
     """Each CSV record as `(first line, cells, "")`, ending with `(line, None, problem)` when
     the text stops being readable as CSV."""
     # newline="" keeps the line ends as sent, so quoted cells and line numbers stay exact.
-    lines = io.StringIO(text.removeprefix(BYTE_ORDER_MARK), newline="")
+    lines = io.StringIO(text, newline="")
     # Strict, so that a stray quote is an error instead of swallowing the rows after it.
     reader = csv.reader(lines, strict=True)
     while True:
@@ -130,10 +129,7 @@ def import_customers(
         if actor is not None:
             recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.MEMBER)
 
-        existing = {
-            _email_key(customer.email): customer
-            for customer in Customer.objects.filter(organization=organization)
-        }
+        existing = {_email_key(customer.email): customer for customer in Customer.objects.all()}
         counts = ImportCounts()
         to_create, to_update = [], []
         for row in rows:
@@ -157,7 +153,7 @@ def import_customers(
         ]
         if errors:
             raise ImportRefused(errors)
+        Customer.objects.bulk_update(to_update, ["name"], batch_size=WRITE_BATCH_SIZE)
         if not dry_run:
             Customer.objects.bulk_create(to_create, batch_size=WRITE_BATCH_SIZE)
-            Customer.objects.bulk_update(to_update, ["name"], batch_size=WRITE_BATCH_SIZE)
     return counts

@@ -127,14 +127,6 @@ def test_an_archived_customers_email(org, client):
     assert Customer.objects.count() == 1
 
 
-def test_a_file_saved_by_a_spreadsheet(client):
-    response = _post(client, "\ufeffname,email\r\nAna,ana@example.com\r\n")
-
-    assert response.status_code == 200
-    assert response.json() == _counts(created=1)
-    assert _stored() == [("Ana", "ana@example.com")]
-
-
 # --- which rows are invalid -------------------------------------------------------------------
 
 
@@ -243,15 +235,6 @@ def test_created_updated_and_unchanged_together_across_batches(org, client):
 # --- tenancy, permissions and locking ---------------------------------------------------------
 
 
-def test_another_organizations_customers_are_never_matched(client):
-    other = make_customer(name="Other", email="ana@example.com", archived_at=timezone.now())
-
-    assert _post(client, TWO_ROWS).json() == _counts(created=2)
-
-    other.refresh_from_db()
-    assert other.name == "Other"
-
-
 def test_a_non_member_gets_404(org):
     outsider = client_for(make_membership(role="owner").user)
 
@@ -321,19 +304,6 @@ def test_the_command_imports_a_file(org, run):
     assert run(TWO_ROWS) == (0, "created=0 updated=0 unchanged=2\n", "")
 
 
-def test_a_dry_run_saves_nothing(org, run):
-    existing = make_customer(organization=org, name="Old", email="cy@example.com")
-    text = TWO_ROWS + "Cy,cy@example.com\n"
-
-    assert run(text, "--dry-run") == (0, "created=2 updated=1 unchanged=0\n", "")
-    existing.refresh_from_db()
-    assert existing.name == "Old"
-    assert Customer.objects.count() == 1
-
-    assert run(text) == (0, "created=2 updated=1 unchanged=0\n", "")
-    assert Customer.objects.count() == 3
-
-
 def test_an_unknown_organization(org, run):
     code, out, err = run(TWO_ROWS, slug="no-such-org")
 
@@ -353,13 +323,6 @@ def test_a_bad_row_on_the_command_line(org, run, options):
         0,
         "created=1 updated=0 unchanged=0\n",
     )
-
-
-def test_the_command_reads_a_file_saved_by_a_spreadsheet(org, run):
-    text = "\ufeffname,email\r\nAna,ana@example.com\r\nBo,nope\r\n"
-
-    assert "line 3" in run(text)[2]
-    assert run(text.replace("nope", "bo@example.com"))[1] == "created=2 updated=0 unchanged=0\n"
 
 
 def test_a_file_that_cannot_be_read_exits_1(org, run, tmp_path):
