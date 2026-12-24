@@ -28,3 +28,6 @@ budget:
 
 epic:
   max_usd: 750
+
+models:
+  default: claude-sonnet-5-6

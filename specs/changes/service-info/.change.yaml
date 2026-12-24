@@ -1,0 +1,10 @@
+branch: MLT-0-service-info
+ticket_refs:
+  epic: MLT-0
+  children: []
+children:
+- app-version
+- price-limits
+spec_status: ready
+spec_revision: aea660511a0c7f6f75c3db9971c5a97c411f9bbfd9b38cbd7d13edb05e546e3e
+spec_checked_at: '2026-12-24T11:19:51+00:00'

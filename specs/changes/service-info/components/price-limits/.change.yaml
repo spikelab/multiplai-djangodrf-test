@@ -1,0 +1,6 @@
+branch: MLT-0-service-info
+depends_on:
+- app-version
+spec_status: ready
+spec_revision: fd264f2b66078f3626e5cec26e47d6d67a6c9900838e88defb05903eb77d0322
+spec_checked_at: '2026-12-24T11:19:51+00:00'
