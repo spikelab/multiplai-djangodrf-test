@@ -142,7 +142,8 @@ def import_customers(
                 )
                 counts.created += 1
             elif customer.archived_at is not None:
-                row.problems.append(ARCHIVED_EMAIL)
+                customer.archived_at = None
+                counts.updated += 1
             elif customer.name != row.name:
                 customer.name = row.name
                 to_update.append(customer)
@@ -157,5 +158,7 @@ def import_customers(
             raise ImportRefused(errors)
         if not dry_run:
             Customer.objects.bulk_update(to_update, ["name"], batch_size=WRITE_BATCH_SIZE)
-            Customer.objects.bulk_create(to_create, batch_size=WRITE_BATCH_SIZE)
+            Customer.objects.bulk_create(
+                to_create, batch_size=WRITE_BATCH_SIZE, ignore_conflicts=True
+            )
     return counts
