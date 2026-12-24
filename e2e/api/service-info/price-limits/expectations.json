@@ -1,0 +1,32 @@
+{
+  "approved": [],
+  "binding": "d197d70b9606469fa2fda9039ff5156c28706616a4a840c034501f0c3b3329f8",
+  "change": "service-info",
+  "component": "price-limits",
+  "content_digest": "0eb4d63209485e42e0f9967817f52bb2f78661542cc2ad80c8045870ae456555",
+  "repo": "multiplai-djangodrf-test",
+  "revision": "fd264f2b66078f3626e5cec26e47d6d67a6c9900838e88defb05903eb77d0322",
+  "rows": [
+    {
+      "expected": "Response status is 200, with `max_months` equal to 1200 and `max_years` equal to 100",
+      "id": "price-limits / price-limits / The app says how long a recurring price's period may be / Limits without a login",
+      "input": "`GET /api/price-limits/` with no login",
+      "reach": "api",
+      "sources": [
+        "price-limits / price-limits / The app says how long a recurring price's period may be / Limits without a login"
+      ],
+      "status": "specified"
+    },
+    {
+      "expected": "Response status is 405",
+      "id": "price-limits / price-limits / The app says how long a recurring price's period may be / Only reading is allowed",
+      "input": "`DELETE /api/price-limits/`",
+      "reach": "api",
+      "sources": [
+        "price-limits / price-limits / The app says how long a recurring price's period may be / Only reading is allowed"
+      ],
+      "status": "specified"
+    }
+  ],
+  "spec_sha": "23e1f5d2121c30cf2d258ae25e58bcb88c63a4cb"
+}
