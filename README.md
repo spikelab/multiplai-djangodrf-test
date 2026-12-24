@@ -21,6 +21,10 @@ uv run python manage.py runserver
 
 ## Use the API
 
+`GET /api/version/` needs no login and returns the app's `name` and `version`
+from `pyproject.toml`, as in
+`{"name": "multiplai-djangodrf-test", "version": "0.1.0"}`.
+
 Organizations are created only in Django admin, so start with an operator
 account:
 
