@@ -25,6 +25,10 @@ uv run python manage.py runserver
 from `pyproject.toml`, as in
 `{"name": "multiplai-djangodrf-test", "version": "0.1.0"}`.
 
+`GET /api/price-limits/` needs no login and returns the longest period a
+recurring price may have: `{"max_months": 1200, "max_years": 100}`, the limit on
+`interval_count` when `interval` is `month` or `year`. It takes no other method.
+
 Organizations are created only in Django admin, so start with an operator
 account:
 

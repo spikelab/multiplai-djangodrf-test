@@ -5,7 +5,7 @@ from rest_framework.routers import SimpleRouter
 
 from audit.views import AuditLogViewSet
 from catalog.views import PriceViewSet, ProductViewSet
-from config.views import health, version
+from config.views import health, price_limits, version
 from customers.views import CustomerViewSet
 from invoicing.views import InvoiceViewSet, LineItemViewSet
 from payments.views import CreditNoteViewSet, PaymentViewSet, RefundViewSet
@@ -34,6 +34,7 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/health/", health, name="health"),
     path("api/version/", version, name="version"),
+    path("api/price-limits/", price_limits, name="price-limits"),
     path("api/auth/token/", obtain_auth_token, name="auth-token"),
     # Before the router include: both share the api/orgs/<slug>/ prefix.
     path("api/orgs/<slug:org_slug>/", organization_settings, name="org-settings"),
