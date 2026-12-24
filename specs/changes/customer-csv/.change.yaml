@@ -1,0 +1,5 @@
+name: customer-csv
+branch: check-customer-csv
+spec_status: ready
+spec_revision: fc105d3455cbcb86d80be7595f4b5eb75aae910f633a3e9cd6112c47dd598958
+spec_checked_at: '2026-12-24T11:38:31+00:00'
