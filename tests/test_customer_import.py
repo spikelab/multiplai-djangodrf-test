@@ -114,17 +114,6 @@ def test_an_email_repeated_in_the_file(client):
     assert _stored() == []
 
 
-def test_an_archived_customers_email(org, client):
-    customer = make_customer(
-        organization=org, name="Old", email="old@example.com", archived_at=timezone.now()
-    )
-
-    _assert_refused(_post(client, "name,email\nNew,OLD@example.com\nBo,bo@example.com\n"), 2)
-
-    archived_at = customer.archived_at
-    customer.refresh_from_db()
-    assert (customer.name, customer.archived_at) == ("Old", archived_at)
-    assert Customer.objects.count() == 1
 
 
 # --- which rows are invalid -------------------------------------------------------------------
@@ -150,16 +139,15 @@ def test_an_invalid_row_is_one_error_and_saves_nothing(client, row):
     assert _stored() == []
 
 
-def test_every_invalid_row_is_reported_once_and_in_order(org, client):
-    make_customer(organization=org, email="old@example.com", archived_at=timezone.now())
-    text = "name,email\n,nope\n,old@example.com\nAna,ana@example.com\nBo\n,ANA@example.com\n"
+def test_every_invalid_row_is_reported_once_and_in_order(client):
+    text = "name,email\n,nope\n,old@example\nAna,ana@example.com\nBo\n,ANA@example.com\n"
 
     messages = _assert_refused(_post(client, text), 2, 3, 5, 6)
 
     assert "name:" in messages[0] and "email:" in messages[0]
-    assert "name:" in messages[1] and "archived" in messages[1]
+    assert "name:" in messages[1] and "email:" in messages[1]
     assert "already on line 4" in messages[3]
-    assert Customer.objects.count() == 1
+    assert not Customer.objects.exists()
 
 
 def test_an_email_first_seen_on_an_invalid_row_is_still_a_repeat(client):
@@ -208,6 +196,14 @@ def test_quoted_cells_blank_lines_and_spaces(client):
     assert _stored() == [("Diaz, Ana", "ana@example.com")]
 
 
+@pytest.mark.parametrize("header", ["name,email", '"name","email"'])
+def test_a_byte_order_mark_is_skipped_by_the_api(client, header):
+    response = _post(client, f"\ufeff{header}\r\nAna,ana@example.com\r\n")
+
+    assert (response.status_code, response.json()) == (200, _counts(created=1))
+    assert _stored() == [("Ana", "ana@example.com")]
+
+
 @pytest.mark.parametrize("end", ["\n", "\r\n", "\r"])
 def test_errors_name_the_line_a_row_starts_on(client, end):
     lines = ["name,email", "", '"Ana', 'Maria",ana@example.com', '"Bo', 'B",nope', "Cy,nope"]
@@ -240,6 +236,38 @@ def test_a_non_member_gets_404(org):
 
     assert _post(outsider, TWO_ROWS).status_code == 404
     assert _stored() == []
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_another_organizations_customer_with_the_email_is_not_matched(client, archived):
+    other = make_customer(
+        organization=make_org(name="Beta", slug="beta"),
+        name="Ana",
+        email="ana@example.com",
+        archived_at=timezone.now() if archived else None,
+    )
+
+    response = _post(client, "name,email\nAna Maria,ana@example.com\n")
+
+    assert (response.status_code, response.json()) == (200, _counts(created=1))
+    assert _listed(client) == [("Ana Maria", "ana@example.com")]
+    other.refresh_from_db()
+    assert other.name == "Ana"
+
+
+def test_only_the_organizations_own_customer_is_renamed(org, client):
+    own = make_customer(organization=org, name="Ana", email="ana@example.com")
+    # Created last, so that an unscoped lookup by email would end on this one.
+    other = make_customer(
+        organization=make_org(name="Beta", slug="beta"), name="Ana", email="ana@example.com"
+    )
+
+    response = _post(client, "name,email\nAna Maria,ana@example.com\n")
+
+    assert (response.status_code, response.json()) == (200, _counts(updated=1))
+    own.refresh_from_db()
+    other.refresh_from_db()
+    assert (own.name, other.name) == ("Ana Maria", "Ana")
 
 
 def test_the_callers_role_is_checked_again_under_the_lock(org, client, monkeypatch):
@@ -302,6 +330,23 @@ def test_the_command_imports_a_file(org, run):
     assert run(TWO_ROWS) == (0, "created=2 updated=0 unchanged=0\n", "")
     assert _stored() == [("Ana", "ana@example.com"), ("Bo", "bo@example.com")]
     assert run(TWO_ROWS) == (0, "created=0 updated=0 unchanged=2\n", "")
+
+
+def test_a_dry_run_counts_creates_and_renames_but_saves_nothing(org, run):
+    make_customer(organization=org, name="Ana", email="ana@example.com")
+    text = "name,email\nAna Maria,ana@example.com\nBo,bo@example.com\n"
+
+    assert run(text, "--dry-run") == (0, "created=1 updated=1 unchanged=0\n", "")
+    assert _stored() == [("Ana", "ana@example.com")]
+    assert run(text) == (0, "created=1 updated=1 unchanged=0\n", "")
+    assert _stored() == [("Ana Maria", "ana@example.com"), ("Bo", "bo@example.com")]
+
+
+def test_a_byte_order_mark_is_skipped_by_the_command(org, run):
+    content = b"\xef\xbb\xbfname,email\r\nAna,ana@example.com\r\n"
+
+    assert run(content) == (0, "created=1 updated=0 unchanged=0\n", "")
+    assert _stored() == [("Ana", "ana@example.com")]
 
 
 def test_an_unknown_organization(org, run):

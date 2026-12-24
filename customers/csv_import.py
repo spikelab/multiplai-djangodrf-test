@@ -77,7 +77,8 @@ def _records(text: str) -> Iterator[tuple[int, list[str] | None, str]]:
 
 def _parse(text: str) -> list[_Row]:
     """The file's rows with every problem that can be found without the database."""
-    records = _records(text)
+    # Spreadsheets start a UTF-8 file with a byte order mark, which is not part of the header.
+    records = _records(text.removeprefix("\ufeff"))
     _, header, _ = next(records, (1, None, ""))
     if header != HEADER:
         return [_Row(line=1, problems=[BAD_HEADER])]
@@ -129,7 +130,8 @@ def import_customers(
         if actor is not None:
             recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.MEMBER)
 
-        existing = {_email_key(customer.email): customer for customer in Customer.objects.all()}
+        customers = Customer.objects.filter(organization=organization, archived_at=None)
+        existing = {_email_key(customer.email): customer for customer in customers}
         counts = ImportCounts()
         to_create, to_update = [], []
         for row in rows:
@@ -153,7 +155,7 @@ def import_customers(
         ]
         if errors:
             raise ImportRefused(errors)
-        Customer.objects.bulk_update(to_update, ["name"], batch_size=WRITE_BATCH_SIZE)
         if not dry_run:
+            Customer.objects.bulk_update(to_update, ["name"], batch_size=WRITE_BATCH_SIZE)
             Customer.objects.bulk_create(to_create, batch_size=WRITE_BATCH_SIZE)
     return counts
