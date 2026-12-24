@@ -130,7 +130,7 @@ def import_customers(
         if actor is not None:
             recheck_caller(organization_id=organization.pk, user=actor, min_role=Role.MEMBER)
 
-        customers = Customer.objects.filter(organization=organization, archived_at=None)
+        customers = Customer.objects.filter(organization=organization)
         existing = {_email_key(customer.email): customer for customer in customers}
         counts = ImportCounts()
         to_create, to_update = [], []

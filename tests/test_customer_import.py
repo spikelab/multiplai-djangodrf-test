@@ -114,6 +114,27 @@ def test_an_email_repeated_in_the_file(client):
     assert _stored() == []
 
 
+def test_an_archived_customers_email(org, client):
+    archived_at = timezone.now()
+    customer = make_customer(
+        organization=org, name="Old", email="old@example.com", archived_at=archived_at
+    )
+    client.raise_request_exception = False  # a crash is answered with a 500, as in production
+
+    response = _post(client, "name,email\nNew,OLD@example.com\nBo,bo@example.com\n")
+
+    assert "archived" in _assert_refused(response, 2)[0]
+    customer.refresh_from_db()
+    assert (customer.name, customer.archived_at) == ("Old", archived_at)
+    assert Customer.objects.count() == 1
+
+
+def test_an_archived_customers_email_is_reported_with_the_rows_other_problems(org, client):
+    make_customer(organization=org, email="old@example.com", archived_at=timezone.now())
+
+    messages = _assert_refused(_post(client, "name,email\n,old@example.com\nBo,nope\n"), 2, 3)
+
+    assert "name:" in messages[0] and "archived" in messages[0]
 
 
 # --- which rows are invalid -------------------------------------------------------------------
@@ -368,6 +389,17 @@ def test_a_bad_row_on_the_command_line(org, run, options):
         0,
         "created=1 updated=0 unchanged=0\n",
     )
+
+
+def test_an_archived_customers_email_on_the_command_line(org, run):
+    make_customer(organization=org, name="Old", email="old@example.com", archived_at=timezone.now())
+
+    for options in (["--dry-run"], []):
+        code, out, err = run("name,email\nNew,old@example.com\n", *options)
+
+        assert (code, out) == (1, "")
+        assert "line 2" in err
+    assert _stored() == [("Old", "old@example.com")]
 
 
 def test_a_file_that_cannot_be_read_exits_1(org, run, tmp_path):
